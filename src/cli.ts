@@ -26,7 +26,8 @@ import { buildChatInfo, formatChatInfo, formatChatInfoFull, formatChatInfoJson, 
 import { formatDetailedSessionListingHtml } from './session/detailed-listing.ts';
 import { compressDetailedListingHtml } from './session/compressed-listing.ts';
 import { defaultListingHtmlPath, writeListingHtml, writeListingReportDirectory } from './session/listing-report.ts';
-import { listingScopeBanner, selectListingSessions } from './session/listing-selection.ts';
+import { selectListingSessions } from './session/listing-selection.ts';
+import { formatListingCsv, formatListingJson, listingScopeObject } from './session/listing-output.ts';
 import { writeArchive } from './archive-writer.ts';
 import type { CompanionArtifact } from './export-policy.ts';
 import {
@@ -271,6 +272,7 @@ const {
   fullIds: fullIdsMode, subagents: subagentsMode, find: findText, noHtml: noHtmlMode, detailed: detailedMode,
   compression: compressionMode, workspaces, minSize, maxSize,
   exportable: exportableMode, notExportable: notExportableMode, open: openMode,
+  sort, archived: archivedMode, active: activeMode, format: listingFormat,
   golden: goldenAction, snapshot: snapshotAction,
   installSkill: installSkillTarget,
   workspaceRoot: workspaceRootArg, outDir: outDirArg, positionals: positionalArgs, htmlOutput: htmlOutputArg, reportDir: reportDirArg,
@@ -394,10 +396,9 @@ try {
   if (listMode) {
     if (selectedRoot === undefined)
       throw new Error('Listing requires a resolved user-data root.');
-    const needsSelectionEvidence = workspaces.length > 0 || minSize !== null || maxSize !== null;
     const inventoryStarted = performance.now();
     const inventory = await inventorySessions(selectedRoot, {
-      retainListingParses: detailedMode || reportDirArg !== null || needsSelectionEvidence,
+      retainListingParses: true,
     });
     const inventoryMs = performance.now() - inventoryStarted;
     const generatedAt = new Date();
@@ -412,6 +413,8 @@ try {
       ...(maxSize === null ? {} : { maxSize }),
       ...(exportableMode ? { exportable: true } : notExportableMode ? { exportable: false } : {}),
       dateField,
+      sort,
+      ...(archivedMode ? { archived: true } : activeMode ? { archived: false } : {}),
       clients,
       kinds,
       workspaces,
@@ -425,9 +428,9 @@ try {
       diagnostics: inventory.diagnostics,
     };
     const selectionEvidenceStarted = performance.now();
-    const selectionEvidence = needsSelectionEvidence
-      ? await collectListingEvidence(inventory.occurrences, { fileCache: inventory.fileCache, detail: 'core' })
-      : undefined;
+    const selectionEvidence = await collectListingEvidence(inventory.occurrences, {
+      fileCache: inventory.fileCache, detail: 'core',
+    });
     const selectionEvidenceMs = performance.now() - selectionEvidenceStarted;
     const selectionStarted = performance.now();
     const selection = selectListingSessions(inventory.occurrences, listingOptions, selectionEvidence);
@@ -463,48 +466,56 @@ try {
       }
     }
     const renderMs = performance.now() - renderStarted;
+    const conversationsJson = formatListingJson(selection, listingOptions);
+    const conversationsCsv = formatListingCsv(selection, listingOptions);
     if (reportDirArg !== null) {
       const writeStarted = performance.now();
       const basis = Object.fromEntries(selection.selectedGroups.map((group) => [group.key,
         selection.dates.get(group.key)?.basis ?? 'unknown']));
       const selectionSizes = Object.fromEntries(selection.selectedGroups.map((group) => [group.key, selection.sizes.get(group.key)]));
+      const scope = listingScopeObject(selection, listingOptions);
       const manifest = `${JSON.stringify({
-        schemaVersion: 1,
+        schemaVersion: 2,
         generatedAt: generatedAt.toISOString(),
         userDataRoot: inventory.userDataRoot,
         flags: {
-          limit, since, until, past, dateField, clients, kinds, workspaces, minSize, maxSize,
+          limit, since, until, past, dateField, sort, format: listingFormat,
+          archived: archivedMode, active: activeMode, clients, kinds, workspaces, minSize, maxSize,
           exportable: exportableMode, notExportable: notExportableMode, open: openMode, find: findText,
           last25: last25Mode, showIgnored: showIgnoredMode, subagents: subagentsMode, fullIds: fullIdsMode,
         },
-        scope: listingScopeBanner(selection, listingOptions),
-        counts: {
-          inventoryOccurrences: selection.inventoryOccurrences,
-          inventoryConversations: selection.inventoryConversations,
-          eligibleConversations: selection.eligibleConversations,
-          matchingConversations: selection.matchingConversations,
-          selectedConversations: selection.selectedConversations,
-        },
+        scope,
+        scopeBanner: scope.banner,
+        counts: scope.counts,
+        totals: scope.totals,
         selectionBasis: basis,
-        selectionSizes: minSize !== null || maxSize !== null ? selectionSizes : undefined,
+        selectionSizes,
         timingsMs: { inventory: inventoryMs, selection: selectionMs, evidence: evidenceMs, render: renderMs },
       }, null, 2)}\n`;
       const result = await writeListingReportDirectory(reportDirArg, {
         terminal: `VS Code user-data root: ${inventory.userDataRoot}\n\n${terminal}\n`,
-        regularHtml: regularHtml!, detailedHtml: detailedHtml!, manifest,
+        regularHtml: regularHtml!, detailedHtml: detailedHtml!, manifest, conversationsJson, conversationsCsv,
       }, overwriteMode, [inventory.userDataRoot]);
       const totalWriteMs = performance.now() - writeStarted;
       openPath = path.join(result.directory, 'regular.html');
-      console.log(`Listing report directory: ${result.directory}`);
-      result.files.forEach((file) => console.log(`  ${file}`));
-      console.log(`Report timings: inventory ${inventoryMs.toFixed(0)} ms, selection ${selectionMs.toFixed(0)} ms, evidence ${evidenceMs.toFixed(0)} ms, render ${renderMs.toFixed(0)} ms, write ${totalWriteMs.toFixed(0)} ms.`);
+      const log = listingFormat === 'text' ? console.log : console.error;
+      log(`Listing report directory: ${result.directory}`);
+      result.files.forEach((file) => log(`  ${file}`));
+      log(`Report timings: inventory ${inventoryMs.toFixed(0)} ms, selection ${selectionMs.toFixed(0)} ms, evidence ${evidenceMs.toFixed(0)} ms, render ${renderMs.toFixed(0)} ms, write ${totalWriteMs.toFixed(0)} ms.`);
     }
     openMode && openPath && await openListingHtml(openPath);
-    console.log(`VS Code user-data root: ${inventory.userDataRoot}\n`);
-    console.log(terminal);
+    const machine = listingFormat !== 'text';
+    const log = machine ? console.error : console.log;
+    log(`VS Code user-data root: ${inventory.userDataRoot}\n`);
+    if (listingFormat === 'json')
+      console.log(conversationsJson.trimEnd());
+    else if (listingFormat === 'csv')
+      console.log(conversationsCsv.trimEnd());
+    else
+      console.log(terminal);
     detailedMode && noHtmlMode && console.warn('Invalid flag combination: --detailed requests an HTML report but --no-html suppresses it. Only the compact console listing was produced.');
-    htmlPath && console.log(`HTML report: ${htmlPath}`);
-    process.stdout.isTTY && console.log(`\n${'-'.repeat(60)}\n`);
+    htmlPath && log(`HTML report: ${htmlPath}`);
+    process.stdout.isTTY && !machine && console.log(`\n${'-'.repeat(60)}\n`);
     process.exit(0);
   }
   if (infoMode) {

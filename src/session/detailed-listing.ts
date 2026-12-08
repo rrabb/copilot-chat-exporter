@@ -193,7 +193,7 @@ export function formatDetailedSessionListingHtml (
 ): string {
   if (!Number.isFinite(Date.parse(generatedAt)))
     throw new Error('Detailed report generatedAt must be a valid timestamp.');
-  const selection = selectionOverride ?? selectListingSessions(occurrences, options, new Map());
+  const selection = selectionOverride ?? selectListingSessions(occurrences, options, evidence);
   const groups = selection.selectedGroups;
   const selectedOccurrences = selection.occurrences;
   const normalizedMetadata = listingMetadataMap(groups, evidence);

@@ -19,7 +19,7 @@ test('report directory writes terminal, regular, detailed and manifest from one 
   const directory = path.join(home, 'latest-two');
   const result = invoke('--list', '--limit', '2', '--report-dir', directory, '--user-data-root', root);
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual((await fs.readdir(directory)).sort(), ['detailed.html', 'manifest.json', 'regular.html', 'terminal.txt']);
+  assert.deepEqual((await fs.readdir(directory)).sort(), ['conversations.csv', 'conversations.json', 'detailed.html', 'manifest.json', 'regular.html', 'terminal.txt']);
   const [terminal, regular, detailed, manifestText] = await Promise.all([
     fs.readFile(path.join(directory, 'terminal.txt'), 'utf8'),
     fs.readFile(path.join(directory, 'regular.html'), 'utf8'),
@@ -36,12 +36,33 @@ test('report directory writes terminal, regular, detailed and manifest from one 
   const blocked = invoke('--list', '--report-dir', path.join(root, 'private-report'), '--user-data-root', root);
   assert.equal(blocked.status, 1);
   assert.match(blocked.stderr, /outside native session stores/u);
-  assert.match(manifest.scope, /2 newest of 3 conversations/u);
+  assert.match(manifest.scope.banner, /2 newest of 3 conversations/u);
+  const conversations = JSON.parse(await fs.readFile(path.join(directory, 'conversations.json'), 'utf8'));
+  assert.equal(conversations.scope.counts.selectedConversations, 2);
+  assert.equal(conversations.conversations.length, 2);
+  assert.match(await fs.readFile(path.join(directory, 'conversations.csv'), 'utf8'), /^selector,itemId,chatId,sdkSessionId/u);
   for (const output of [terminal, regular, detailed]) {
     assert.match(output, /2 newest of 3 conversations/u);
     assert.match(output, /GUI title/u);
     assert.doesNotMatch(output, /Provider row/u);
   }
+});
+
+test('machine listing formats keep stdout clean and diagnostics on stderr', async (context) => {
+  const { invoke } = await fixture(context);
+  const json = invoke('--list', '--format', 'json', '--limit', '1', '--no-html');
+  assert.equal(json.status, 0, json.stderr);
+  const parsed = JSON.parse(json.stdout);
+  assert.equal(parsed.conversations.length, 1);
+  assert.equal(parsed.scope.counts.selectedConversations, 1);
+  assert.match(json.stderr, /VS Code user-data root:/u);
+  assert.doesNotMatch(json.stdout, /VS Code user-data root:|\u001b\[/u);
+
+  const csv = invoke('--list', '--format', 'csv', '--limit', '1', '--no-html');
+  assert.equal(csv.status, 0, csv.stderr);
+  assert.match(csv.stdout, /^selector,itemId,chatId,sdkSessionId,title,client/u);
+  assert.match(csv.stderr, /VS Code user-data root:/u);
+  assert.doesNotMatch(csv.stdout, /VS Code user-data root:|\u001b\[/u);
 });
 
 test('detailed listing writes only a detailed report while retaining compact console output', async (context) => {
@@ -1019,9 +1040,9 @@ test('report manifest and scope banner retain every new filter', async (context)
   assert.equal(manifest.flags.minSize, '1B');
   assert.equal(manifest.flags.maxSize, '10MB');
   assert.equal(manifest.flags.notExportable, true);
-  assert.match(manifest.scope, /workspace: missing-workspace/u);
-  assert.match(manifest.scope, /min size 1B/u);
-  assert.match(manifest.scope, /max size 10MB/u);
-  assert.match(manifest.scope, /not exportable/u);
+  assert.match(manifest.scope.banner, /workspace: missing-workspace/u);
+  assert.match(manifest.scope.banner, /min size 1B/u);
+  assert.match(manifest.scope.banner, /max size 10MB/u);
+  assert.match(manifest.scope.banner, /not exportable/u);
   assert.equal(manifest.counts.selectedConversations, 0);
 });

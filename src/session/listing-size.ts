@@ -15,3 +15,17 @@ export function parseListingByteSize (value: string): number | null {
   const bytes = amount * factor;
   return Number.isSafeInteger(bytes) ? bytes : null;
 }
+
+
+export function formatListingByteSize (bytes: number): string {
+  if (!Number.isSafeInteger(bytes) || bytes < 0)
+    throw new RangeError('Listing byte size must be a nonnegative safe integer.');
+  const units = [
+    ['GiB', 1024 ** 3], ['MiB', 1024 ** 2], ['KiB', 1024],
+  ] as const;
+  for (const [unit, factor] of units) {
+    if (bytes >= factor)
+      return `${(bytes / factor).toFixed(1)} ${unit}`;
+  }
+  return `${bytes} B`;
+}

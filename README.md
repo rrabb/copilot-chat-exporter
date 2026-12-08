@@ -144,16 +144,17 @@ The [HTML report design guide](docs/HTML-REPORT-DESIGN.md) documents the page/ca
 
 Use `--detailed` alone or with `--list` to generate the detailed HTML report instead of basic HTML. Console output stays compact and uses the same selected conversations. The default filename is `copilot-chat-sessions-detailed-listing-<timestamp>.html` in the invoking directory; `--html-output`, `--overwrite`, ignored-session rules and root selection behave as before. `--detailed --no-html` produces only the console listing and prints an explicit conflicting-flags warning. Detailed mode is listing-only, not an export format.
 
-Listing filters apply in this order: merge duplicates, apply visibility and child policy, search, then filter by client, kind, workspace, size, exportability and date. The shared policy sorts by the chosen date and applies the limit last. Unknown dates sort last and never match a bounded range. Selector prefixes are still checked against the complete inventory.
+Listing filters apply in this order: merge duplicates, apply visibility and child policy, search, filter by client, kind, workspace, size, exportability, archive state and date, then sort and limit. Every sort is descending. `--sort updated` and `--sort created` choose that date directly. `--date-field` controls only `--since`, `--until` and `--past`. For size and turn ties, updated date and then selector or ID decide the order. Unknown values sort last. Bounded date ranges don't match unknown dates. Selector prefixes are checked against the complete inventory.
 
 | Flag | Behavior |
 | --- | --- |
-| `--limit N` | Keep the newest `N` matching conversations after every filter. |
+| `--limit N` | Keep the first `N` conversations after the selected sort. |
 | `--last25` | Compatibility alias for `--limit 25`. It conflicts with `--limit`. |
 | `--since YYYY-MM-DD` | Include the chosen date on or after this local calendar day. |
 | `--until YYYY-MM-DD` | Include the chosen date through this local calendar day. |
 | `--past <n><h|d|w>` | Include a rolling period from the current time. It conflicts with `--since`. |
-| `--date-field updated|created` | Choose `updated` (default) or `created` for filtering and sorting. |
+| `--date-field updated|created` | Choose `updated` (default) or `created` for date filters only. |
+| `--sort updated|created|size|turns` | Sort matching conversations descending before `--limit`. Default: `updated`. |
 | `--client <value[,value]>` | Match normalized client values, including `copilot-app`, `copilot-cli`, `vscode-local` and `vscode-agent-host`. |
 | `--kind <value[,value]>` | Match `chat`, `agent-session`, `project`, `cli-session` or `sub-agent`. |
 | `--workspace <text[,text]>` | Match a workspace folder, repository, project or branch. Repeat the flag or pass comma-separated text. Queries combine with OR. |
@@ -161,12 +162,17 @@ Listing filters apply in this order: merge duplicates, apply visibility and chil
 | `--max-size <size>` | Keep conversations at or below the selected storage byte count. |
 | `--exportable` | Keep conversations with a non-null exact export selector. |
 | `--not-exportable` | Keep conversations without an exact selector and show the reason. It conflicts with `--exportable`. |
+| `--archived` / `--active` | Keep only known archived or active rows. The flags conflict, and unknown rows match neither. |
+| `--format text|json|csv` | Choose terminal output. Machine formats keep stdout clean and send diagnostics to stderr. |
 | `--open` | Open the regular HTML output after writing it. With `--report-dir`, this opens `regular.html`. |
-| `--report-dir <folder>` | Write `terminal.txt`, `regular.html`, `detailed.html` and `manifest.json` from one inventory and one selection. |
+| `--report-dir <folder>` | Write `terminal.txt`, both HTML reports, `conversations.json`, `conversations.csv` and `manifest.json` from one inventory and selection. |
 
 Byte sizes accept plain nonnegative bytes and `KB`, `MB`, `GB`, `KiB`, `MiB` or `GiB`. `KB` through `GB` use 1024-based units. For each conversation, the filter sums distinct readable verified journal files and scoped SDK event records. A Local journal includes separators, while SDK bytes exclude separators and unrelated scopes. If only some backings were measured, the filter uses the known subtotal and marks that size partial in selection metadata. A conversation with no measured backing bytes never matches.
 
-The console and both HTML reports start with the same scope banner. Excluded conversations aren't embedded in HTML. `--open` refuses `--no-html` without a report directory and never runs for a failed write. `--report-dir` refuses output inside native session stores and can't be combined with `--detailed`, `--html-output`, `--no-html` or compression.
+
+`--format json` writes `{ scope, conversations }`. Each conversation has these stable keys: `selector`, `itemId`, `chatId`, `sdkSessionId`, `title`, `client`, `kind`, `storage`, `route`, `execution`, `workspace`, `created`, `updated`, `dateBasis`, `sizeBytes`, `turns`, `exportable`, `unavailableReason` and `archived`. Dates are ISO timestamps. Unknown values are `null`. `scope` contains the banner, filters, counts and storage totals. CSV uses the same conversation columns in that order, RFC 4180 quoting, a header row and UTF-8. Cells that start with `=`, `+`, `-` or `@` gain a leading apostrophe for spreadsheet safety. Both formats redact title and reason text with the existing best-effort credential rules.
+
+The console and both HTML reports start with the same scope banner. The banner includes selected and matching counts, selected storage bytes, unknown-size count, date range, sort and active filters. JSON repeats this data under `scope`. CSV keeps one header row and conversation columns only, so spreadsheet consumers can parse it directly. Excluded conversations aren't embedded in HTML. `--open` refuses `--no-html` without a report directory and never runs for a failed write. `--report-dir` refuses output inside native session stores and can't be combined with `--detailed`, `--html-output`, `--no-html` or compression.
 
 Choose an optional encoding for a smaller, directly openable detailed HTML file. Conventional HTML remains the default. Both compressed encodings require `--detailed`, reject `--no-html`, and preserve naming, root selection and overwrite protection.
 
@@ -223,6 +229,9 @@ node src/cli.ts --list --limit 25 --user-data-root "C:\Users\you\AppData\Roaming
 node src/cli.ts --list --since 2026-12-01 --limit 50 --user-data-root "C:\Users\you\AppData\Roaming\Code"
 node src/cli.ts --list --past 2d --client copilot-app --user-data-root "C:\Users\you\AppData\Roaming\Code"
 node src/cli.ts --list --workspace copilot-chat-exporter --min-size 20MB --limit 20
+node src/cli.ts --list --sort size --limit 10
+node src/cli.ts --list --archived --format csv --limit 20 > temp-tool-output/archived.csv
+node src/cli.ts --list --client copilot-app --format json > temp-tool-output/copilot-app.json
 node src/cli.ts --list --not-exportable --past 7d --open
 $env:CCE_USER_DATA_ROOT = "$env:APPDATA\Code"
 node src/cli.ts --list --workspace copilot-chat-exporter --past 7d
@@ -499,8 +508,7 @@ An existing archive destination is refused unless `--overwrite` is supplied. Wit
 `YYMMDD_slug_<idPrefix>.md` - dated by the session's first turn, not by the export - so
 re-exporting a growing conversation targets the same archive; pass `--overwrite` to refresh it deliberately.
 
-Markdown is the only output format. There is no `--format` flag: see `sessionToJson` below if you
-want the parsed model as data.
+Chat export still writes Markdown. The listing-only `--format json|csv` options serialize the selected inventory, while `sessionToJson` below returns the full parsed chat model.
 
 The output directory is the first of: `--out-dir`, `chatExport.outDir` in the workspace's
 `package.json`, `outDir` in `.chatexportrc.json`, an existing `docs/chat-exports/`, then

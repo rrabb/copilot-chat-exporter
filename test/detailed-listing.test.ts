@@ -240,7 +240,7 @@ test('detailed output applies shared filters and shows selection date basis with
   const html = formatDetailedSessionListingHtml([included, excluded], evidence, {
     clients: ['COPILOT-APP'], since: '2026-12-08', until: '2026-12-08',
   }, '2026-12-08T19:00:00Z');
-  assert.match(html, /all 1 conversations · updated/u);
+  assert.match(html, /all 1 conversations · 500 B \(0 unknown\)/u);
   assert.match(html, /Selection date basis/u);
   assert.match(html, /updated: journal/u);
   assert.match(html, /Included title/u);

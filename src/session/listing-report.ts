@@ -95,6 +95,8 @@ export interface ListingReportBundle {
   regularHtml: string;
   detailedHtml: string;
   manifest: string;
+  conversationsJson: string;
+  conversationsCsv: string;
 }
 
 function insideOrEqual (root: string, candidate: string): boolean {
@@ -147,6 +149,8 @@ export async function writeListingReportDirectory (
     ['regular.html', bundle.regularHtml],
     ['detailed.html', bundle.detailedHtml],
     ['manifest.json', bundle.manifest],
+    ['conversations.json', bundle.conversationsJson],
+    ['conversations.csv', bundle.conversationsCsv],
   ] as const;
   if (!overwrite) {
     for (const [name] of files) {

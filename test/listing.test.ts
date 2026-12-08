@@ -6,7 +6,9 @@ import { spawnSync } from 'node:child_process';
 import { formatSessionListing, formatSessionListingHtml } from '../src/session/listing.ts';
 import { dateCell, groupOccurrences, offsetLabel, shortIds } from '../src/session/listing-model.ts';
 import { listingScopeBanner, selectListingSessions } from '../src/session/listing-selection.ts';
+import { LISTING_CSV_COLUMNS, formatListingCsv, formatListingJson, listingConversationOutputs } from '../src/session/listing-output.ts';
 import type { SessionOccurrence } from '../src/session/sources.ts';
+import type { ListingConversationOutput } from '../src/session/listing-output.ts';
 import { detailedEvidence } from './detailed-listing-fixture.ts';
 import { listingMetadata } from '../src/session/listing-metadata.ts';
 
@@ -567,7 +569,7 @@ test('client and kind aliases are case-insensitive and scope banner names the se
   const selected = selectListingSessions([host, local], { clients: ['VSCODE-AGENT-HOST'], kinds: ['AGENT-SESSION'], limit: 50 });
   const banner = listingScopeBanner(selected, { clients: ['vscode-agent-host'], kinds: ['agent-session'], limit: 50 });
   assert.equal(selected.selectedGroups.length, 1);
-  assert.match(banner, /all 1 conversations · updated · 1201-09:15 to 1201-09:15/u);
+  assert.match(banner, /all 1 conversations · 0 B \(1 unknown\) · 1201-09:15 to 1201-09:15/u);
   assert.match(banner, /client: vscode-agent-host/u);
   assert.match(banner, /kind: agent-session/u);
 });
@@ -653,3 +655,113 @@ test('exportability split follows exact selectors and scope banner names every a
   assert.match(banner, /not exportable/u);
   assert.match(formatSessionListing([ready, appOnly], { exportable: false }), /cloud storage.*local exportable backing/iu);
 });
+
+
+test('sort fields are descending, put unknown values last and apply the limit after sorting', () => {
+  const a = localOccurrence('a', { promptCount: 2, createdTimestamp: 10, activityTimestamp: 30 });
+  const b = localOccurrence('b', { promptCount: 4, createdTimestamp: 40, activityTimestamp: 20 });
+  const c = localOccurrence('c', { promptCount: 4, createdTimestamp: null, activityTimestamp: null });
+  const unknown = localOccurrence('unknown', { promptCount: null, createdTimestamp: 50, activityTimestamp: 50 });
+  const evidence = new Map([
+    [a.occurrenceId, detailedEvidence({ bytes: 200 })],
+    [b.occurrenceId, detailedEvidence({ bytes: 200 })],
+    [c.occurrenceId, detailedEvidence({ bytes: 500 })],
+  ]);
+  const ids = (sort: 'updated' | 'created' | 'size' | 'turns', limit?: number) =>
+    selectListingSessions([unknown, b, a, c], { sort, limit, dateField: 'updated' }, sort === 'size' ? evidence : new Map())
+      .selectedGroups.map((group) => group.representative.sessionId);
+
+  assert.deepEqual(ids('updated'), ['unknown', 'a', 'b', 'c']);
+  assert.deepEqual(ids('created'), ['unknown', 'b', 'a', 'c']);
+  assert.deepEqual(ids('size'), ['c', 'a', 'b', 'unknown']);
+  assert.deepEqual(ids('turns'), ['b', 'c', 'a', 'unknown']);
+  assert.deepEqual(ids('size', 2), ['c', 'a']);
+});
+
+test('archive filters match known states and count unknown rows excluded', () => {
+  const archived = localOccurrence('archived', { archived: true, appCatalog: {
+    databasePath: 'C:\\data.db', sessionType: 'general_chat', archived: true,
+    archivedAt: '2026-12-08T12:00:00Z', createdAt: null, updatedAt: null, workspaces: [], parentId: null,
+  } });
+  const active = localOccurrence('active', { archived: false });
+  const unknown = localOccurrence('unknown');
+
+  const archivedSelection = selectListingSessions([unknown, active, archived], { archived: true });
+  assert.deepEqual(archivedSelection.selectedGroups.map((group) => group.representative.sessionId), ['archived']);
+  assert.equal(archivedSelection.archiveUnknownExcluded, 1);
+  assert.match(listingScopeBanner(archivedSelection, { archived: true }), /1 unknown archive state excluded/u);
+  assert.deepEqual(selectListingSessions([unknown, active, archived], { archived: false })
+    .selectedGroups.map((group) => group.representative.sessionId), ['active']);
+});
+
+test('JSON listing has stable keys, redacts titles and reports scope totals', () => {
+  const known = localOccurrence('known', {
+    title: 'api_key=secret, next', itemId: 'item-1', client: 'vscode', itemKind: 'chat',
+    route: 'vscode-index', execution: 'local', storage: 'vscode-journal',
+  });
+  const unknown = localOccurrence('unknown-size');
+  const evidence = new Map([[known.occurrenceId, detailedEvidence({ bytes: 1536 })]]);
+  const selection = selectListingSessions([known, unknown], {}, evidence);
+  const parsed = JSON.parse(formatListingJson(selection));
+
+  assert.deepEqual(Object.keys(parsed), ['scope', 'conversations']);
+  assert.deepEqual(Object.keys(parsed.conversations[0]), [...LISTING_CSV_COLUMNS]);
+  assert.match(parsed.conversations.find((row: ListingConversationOutput) => row.title.includes('api_key')).title,
+    /api_key=\[REDACTED\]/u);
+  assert.equal(parsed.scope.totals.sizeBytes, 1536);
+  assert.equal(parsed.scope.totals.unknownSizes, 1);
+  assert.match(parsed.scope.banner, /1.5 KiB \(1 unknown\)/u);
+  assert.doesNotMatch(formatListingJson(selection), /\\u001b\[/u);
+});
+
+test('CSV listing uses RFC 4180 quoting and guards spreadsheet formulas', () => {
+  const session = localOccurrence('csv', { title: '=SUM(1,2),"quoted"\nnext line' });
+  const selection = selectListingSessions([session]);
+  const csv = formatListingCsv(selection);
+  const rows = parseCsv(csv);
+
+  assert.equal(rows[0]!.length, LISTING_CSV_COLUMNS.length);
+  assert.deepEqual(rows[0], [...LISTING_CSV_COLUMNS]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1]![LISTING_CSV_COLUMNS.indexOf('title')], `'=SUM(1,2),"quoted"\nnext line`);
+  for (const value of ['@cmd', '+1', '-1']) {
+    const guarded = formatListingCsv(selectListingSessions([localOccurrence(value, { title: value })]));
+    const parsed = parseCsv(guarded);
+    assert.equal(parsed[1]![LISTING_CSV_COLUMNS.indexOf('title')], `'${value}`);
+  }
+  assert.deepEqual(listingConversationOutputs(selection)[0]!.title, '=SUM(1,2),"quoted"\nnext line');
+});
+
+function parseCsv (text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index]!;
+    if (quoted) {
+      if (character === '"' && text[index + 1] === '"') {
+        cell += '"';
+        index += 1;
+      } else if (character === '"') {
+        quoted = false;
+      } else {
+        cell += character;
+      }
+    } else if (character === '"') {
+      quoted = true;
+    } else if (character === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (character === '\r' && text[index + 1] === '\n') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+      index += 1;
+    } else {
+      cell += character;
+    }
+  }
+  return rows;
+}

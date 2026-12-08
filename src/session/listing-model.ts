@@ -23,6 +23,9 @@ export interface SessionListingOptions {
   until?: string;
   past?: string;
   dateField?: 'updated' | 'created';
+  sort?: 'updated' | 'created' | 'size' | 'turns';
+  /** True keeps archived rows. False keeps active rows. Unknown archive state matches neither. */
+  archived?: boolean;
   clients?: readonly string[];
   kinds?: readonly string[];
   workspaces?: readonly string[];

@@ -74,6 +74,10 @@ test('no arguments is valid: it means listing, never implicit export', () => {
     until: null,
     past: null,
     dateField: 'updated',
+    sort: 'updated',
+    archived: false,
+    active: false,
+    format: 'text',
     clients: [],
     kinds: [],
     workspaces: [],
@@ -351,4 +355,17 @@ test('workspace, size, exportability and open options parse and validate', () =>
   assert.match(err(['--min-size', '2MB', '--max-size', '1MB']), /cannot be greater/u);
   assert.match(err(['--open', '--no-html']), /requires an HTML report/u);
   assert.match(err(['session-id', '--exportable']), /only when listing/u);
+});
+
+
+test('listing sort, archive state and terminal format parse and validate', () => {
+  const parsed = ok(['--sort', 'size', '--archived', '--format', 'csv']);
+  assert.equal(parsed.sort, 'size');
+  assert.equal(parsed.archived, true);
+  assert.equal(parsed.active, false);
+  assert.equal(parsed.format, 'csv');
+  assert.equal(ok(['--active', '--format', 'JSON']).format, 'json');
+  assert.match(err(['--archived', '--active']), /cannot be combined/u);
+  assert.equal(err(['--sort', 'title']), 'Usage: --sort updated|created|size|turns');
+  assert.equal(err(['--format', 'yaml']), 'Usage: --format text|json|csv');
 });

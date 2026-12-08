@@ -19,6 +19,10 @@ export interface CliOptions {
   until: string | null;
   past: string | null;
   dateField: 'updated' | 'created';
+  sort: 'updated' | 'created' | 'size' | 'turns';
+  archived: boolean;
+  active: boolean;
+  format: 'text' | 'json' | 'csv';
   clients: string[];
   kinds: string[];
   workspaces: string[];
@@ -70,7 +74,7 @@ export type ParsedArgs =
 const BOOLEAN_FLAGS = new Set([
   '--help', '--list', '--info', '--full', '--current', '--overwrite', '--verify', '--audit', '--explain', '--strict', '--json',
   '--show-ignored', '--last25', '--full-ids', '--subagents', '--no-html', '--detailed', '--compressed',
-  '--exportable', '--not-exportable', '--open',
+  '--exportable', '--not-exportable', '--archived', '--active', '--open',
   '--keep-source', '--keep-source-on-problem', '--cache', '--clean', '--dry-run', '--yes', '--include-corpus',
 ]);
 
@@ -86,6 +90,8 @@ const VALUE_FLAGS: Record<string, string> = {
   '--until': '--until YYYY-MM-DD',
   '--past': '--past <n><h|d|w>',
   '--date-field': '--date-field updated|created',
+  '--sort': '--sort updated|created|size|turns',
+  '--format': '--format text|json|csv',
   '--client': '--client <value[,value]>',
   '--kind': '--kind <value[,value]>',
   '--workspace': '--workspace <text[,text]>',
@@ -180,6 +186,14 @@ export function parseArgs (argv: string[]): ParsedArgs {
   const dateField = values.get('--date-field') ?? 'updated';
   if (dateField !== 'updated' && dateField !== 'created')
     return { ok: false, error: 'Usage: --date-field updated|created' };
+  const sort = (values.get('--sort') ?? 'updated').toLowerCase();
+  if (sort !== 'updated' && sort !== 'created' && sort !== 'size' && sort !== 'turns')
+    return { ok: false, error: 'Usage: --sort updated|created|size|turns' };
+  const format = (values.get('--format') ?? 'text').toLowerCase();
+  if (format !== 'text' && format !== 'json' && format !== 'csv')
+    return { ok: false, error: 'Usage: --format text|json|csv' };
+  if (booleans.has('--archived') && booleans.has('--active'))
+    return { ok: false, error: '--archived cannot be combined with --active.' };
   const clients = csvValues('--client');
   const kinds = csvValues('--kind');
   const workspaces = csvValues('--workspace');
@@ -231,7 +245,8 @@ export function parseArgs (argv: string[]): ParsedArgs {
     return { ok: false, error: '--info --current accepts no session positional.' };
   if ((booleans.has('--show-ignored') || booleans.has('--last25') || booleans.has('--full-ids')
     || booleans.has('--subagents') || values.has('--find') || values.has('--limit') || values.has('--since') || values.has('--until')
-    || values.has('--past') || values.has('--date-field') || values.has('--client') || values.has('--kind') || values.has('--workspace')
+    || values.has('--past') || values.has('--date-field') || values.has('--sort') || values.has('--format')
+    || booleans.has('--archived') || booleans.has('--active') || values.has('--client') || values.has('--kind') || values.has('--workspace')
     || values.has('--min-size') || values.has('--max-size') || booleans.has('--exportable') || booleans.has('--not-exportable')
     || booleans.has('--open') || values.has('--report-dir') || booleans.has('--no-html') || booleans.has('--detailed') || booleans.has('--compressed') || values.has('--compression') || values.has('--html-output')) && !listRequested)
     return { ok: false, error: 'Listing options are available only when listing sessions.' };
@@ -286,6 +301,10 @@ export function parseArgs (argv: string[]): ParsedArgs {
       until: until ?? null,
       past: past?.toLowerCase() ?? null,
       dateField: dateField as CliOptions['dateField'],
+      sort: sort as CliOptions['sort'],
+      archived: booleans.has('--archived'),
+      active: booleans.has('--active'),
+      format: format as CliOptions['format'],
       clients: values.has('--client') ? clients : [],
       kinds: values.has('--kind') ? kinds : [],
       workspaces: values.has('--workspace') ? workspaces : [],
@@ -339,7 +358,10 @@ Listing:
   --since YYYY-MM-DD             Include from this local calendar day
   --until YYYY-MM-DD             Include through this local calendar day
   --past <n><h|d|w>              Include a rolling period from now
-  --date-field updated|created   Choose the selection date (default: updated)
+  --date-field updated|created   Choose the date used by --since/--until/--past (default: updated)
+  --sort updated|created|size|turns Sort before --limit (default: updated, descending)
+  --archived / --active          Filter by known archive state; unknown rows match neither
+  --format text|json|csv         Choose terminal output (default: text)
   --client <value[,value]>       Filter by normalized client
   --kind <value[,value]>         Filter by normalized item kind
   --workspace <text[,text]>      Match workspace, project or branch (repeatable)
@@ -353,7 +375,7 @@ Listing:
   --no-html                      Print only the terminal listing
   --open                         Open the written HTML in the default browser
   --detailed                     Write the detailed HTML report
-  --report-dir <folder>          Write terminal.txt, regular.html, detailed.html and manifest.json
+  --report-dir <folder>          Write text, HTML, JSON, CSV and manifest files
 
 Other output options: --html-output <path>, --overwrite, --user-data-root <path>.
 CCE_USER_DATA_ROOT supplies --user-data-root when the flag is absent.

@@ -5,7 +5,7 @@ import { listingMetadataMap } from './listing-metadata.ts';
 import { listingSourceLabel } from './listing-source-metadata.ts';
 import type { SessionOccurrence } from './sources.ts';
 import { sessionSourceMetadata } from './session-source-metadata.ts';
-import { parseListingByteSize } from './listing-size.ts';
+import { formatListingByteSize, parseListingByteSize } from './listing-size.ts';
 
 export const LISTING_CLIENT_FILTERS = [
   'vscode', 'vscode-local', 'vscode-agent-host', 'copilot-cli', 'copilot-app', 'external', 'unknown',
@@ -28,7 +28,11 @@ export interface ListingSelection {
   occurrences: SessionOccurrence[];
   ids: Map<string, string>;
   dates: Map<string, ListingSelectionDate>;
+  updatedDates: Map<string, ListingSelectionDate>;
+  createdDates: Map<string, ListingSelectionDate>;
   sizes: Map<string, ListingConversationSize>;
+  turns: Map<string, number | null>;
+  workspaces: Map<string, string | null>;
   inventoryOccurrences: number;
   inventoryConversations: number;
   eligibleConversations: number;
@@ -37,6 +41,11 @@ export interface ListingSelection {
   selectedConversations: number;
   limit: number | null;
   dateField: 'updated' | 'created';
+  sort: 'updated' | 'created' | 'size' | 'turns';
+  archiveUnknownExcluded: number;
+  selectedSizeBytes: number;
+  selectedUnknownSizes: number;
+  selectedIncompleteSizes: number;
 }
 
 const emptyEvidence: ReadonlyMap<string, ListingEvidence> = new Map();
@@ -182,6 +191,36 @@ export function listingConversationExportability (group: ConversationGroup): { e
   return { exportable: false, reason: reasons.join(' ') || 'No unique, verified export selector is available.' };
 }
 
+
+export function listingConversationArchiveState (group: ConversationGroup): boolean | null {
+  let known: boolean | null = null;
+  for (const row of group.occurrences) {
+    const value = row.appCatalog?.archived ?? row.archived;
+    if (value === true)
+      return true;
+    if (value === false)
+      known = false;
+  }
+  return known;
+}
+
+function compareValue (left: number | null, right: number | null): number {
+  if (left === null)
+    return right === null ? 0 : 1;
+  if (right === null)
+    return -1;
+  return right - left;
+}
+
+function textOrder (left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function groupSelector (group: ConversationGroup, ids: ReadonlyMap<string, string>): string {
+  const selector = ids.get(group.key);
+  return selector && selector !== '-' ? selector : group.representative.sessionId;
+}
+
 function conversationSize (
   group: ConversationGroup,
   evidence: ReadonlyMap<string, ListingEvidence>,
@@ -227,17 +266,22 @@ export function selectListingSessions (
   const ids = shortIds(groups);
   const metadata = listingMetadataMap(groups, evidence);
   const dateField = options.dateField ?? 'updated';
-  const dates = new Map(groups.map((group) => [group.key, listingSelectionDate(group, dateField)]));
+  const updatedDates = new Map(groups.map((group) => [group.key, listingSelectionDate(group, 'updated')]));
+  const createdDates = new Map(groups.map((group) => [group.key, listingSelectionDate(group, 'created')]));
+  const dates = dateField === 'updated' ? updatedDates : createdDates;
+  const sort = options.sort ?? 'updated';
   const visibilityPool = options.showIgnored ? groups : groups.filter((group) => group.visibility.status === 'included');
   const childConversations = visibilityPool.filter((group) => sessionType(group.representative) === 'sub-agent').length;
   const pool = options.subagents ? visibilityPool : visibilityPool.filter((group) => sessionType(group.representative) !== 'sub-agent');
   const needle = options.find?.trim().toLocaleLowerCase() ?? '';
   const clients = lowerValues(options.clients);
   const kinds = lowerValues(options.kinds);
-  const workspaces = lowerValues(options.workspaces);
+  const workspaceQueries = lowerValues(options.workspaces);
   const minSize = options.minSize === undefined ? null : parseListingByteSize(options.minSize);
   const maxSize = options.maxSize === undefined ? null : parseListingByteSize(options.maxSize);
   const sizes = new Map(groups.map((group) => [group.key, conversationSize(group, evidence)]));
+  const turns = new Map(groups.map((group) => [group.key, metadata.get(group.key)!.turns.value]));
+  const workspaces = new Map(groups.map((group) => [group.key, metadata.get(group.key)!.workspace.value]));
   if (minSize === null && options.minSize !== undefined)
     throw new Error(`Invalid --min-size: ${options.minSize}.`);
   if (maxSize === null && options.maxSize !== undefined)
@@ -259,11 +303,11 @@ export function selectListingSessions (
     return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
   })();
   const bounded = since !== null || until !== null || past !== null;
-  const matching = pool.filter((group) => {
+  const candidates = pool.filter((group) => {
     if (needle && !groupSearchText(group, ids, metadata).includes(needle))
       return false;
     if (!matchesClient(group, clients) || !matchesKind(group, kinds)
-      || !matchesWorkspace(group, workspaces, metadata))
+      || !matchesWorkspace(group, workspaceQueries, metadata))
       return false;
     const exportable = listingConversationExportability(group).exportable;
     if (options.exportable === true && !exportable)
@@ -283,13 +327,30 @@ export function selectListingSessions (
     return (since === null || timestamp >= since)
       && (untilExclusive === null || timestamp < untilExclusive)
       && (past === null || timestamp >= now - past);
-  }).sort((left, right) =>
-    (dates.get(right.key)!.timestamp ?? -Infinity) - (dates.get(left.key)!.timestamp ?? -Infinity)
-    || left.representative.sessionId.localeCompare(right.representative.sessionId));
+  });
+  const archiveUnknownExcluded = options.archived === undefined ? 0 : candidates.filter((group) =>
+    listingConversationArchiveState(group) === null).length;
+  const matching = candidates.filter((group) => options.archived === undefined
+    || listingConversationArchiveState(group) === options.archived).sort((left, right) => {
+    const primary = sort === 'updated'
+      ? compareValue(updatedDates.get(left.key)!.timestamp, updatedDates.get(right.key)!.timestamp)
+      : sort === 'created'
+        ? compareValue(createdDates.get(left.key)!.timestamp, createdDates.get(right.key)!.timestamp)
+        : sort === 'size'
+          ? compareValue(sizes.get(left.key)!.bytes, sizes.get(right.key)!.bytes)
+          : compareValue(turns.get(left.key)!, turns.get(right.key)!);
+    return primary
+      || compareValue(updatedDates.get(left.key)!.timestamp, updatedDates.get(right.key)!.timestamp)
+      || textOrder(groupSelector(left, ids), groupSelector(right, ids))
+      || textOrder(left.representative.sessionId, right.representative.sessionId);
+  });
   const limit = options.limit ?? (options.last25 ? 25 : null);
   const selectedGroups = limit === null ? matching : matching.slice(0, limit);
+  const selectedSizes = selectedGroups.map((group) => sizes.get(group.key)!);
   return {
-    groups, selectedGroups, occurrences: selectedGroups.flatMap((group) => group.occurrences), ids, dates, sizes,
+    groups, selectedGroups, occurrences: selectedGroups.flatMap((group) => group.occurrences),
+    ids, dates, updatedDates, createdDates, sizes, turns,
+    workspaces,
     inventoryOccurrences: occurrences.length,
     inventoryConversations: groups.length,
     eligibleConversations: pool.length,
@@ -298,6 +359,11 @@ export function selectListingSessions (
     selectedConversations: selectedGroups.length,
     limit,
     dateField,
+    sort,
+    archiveUnknownExcluded,
+    selectedSizeBytes: selectedSizes.reduce((sum, value) => sum + (value.bytes ?? 0), 0),
+    selectedUnknownSizes: selectedSizes.filter((value) => value.bytes === null).length,
+    selectedIncompleteSizes: selectedSizes.filter((value) => value.bytes !== null && !value.complete).length,
   };
 }
 
@@ -312,11 +378,18 @@ export function listingScopeBanner (selection: ListingSelection, options: Sessio
     const timestamp = selection.dates.get(group.key)?.timestamp;
     return timestamp == null ? [] : [timestamp];
   });
-  const count = selection.limit !== null && selection.selectedConversations < selection.matchingConversations
-    ? `${selection.selectedConversations} newest of ${selection.matchingConversations} conversations`
+  const size = `${formatListingByteSize(selection.selectedSizeBytes)} (${selection.selectedUnknownSizes} unknown)`
+    + (selection.selectedIncompleteSizes ? `, ${selection.selectedIncompleteSizes} partial` : '');
+  const limited = selection.limit !== null && selection.selectedConversations < selection.matchingConversations;
+  const newest = selection.sort === 'size' ? 'largest'
+    : selection.sort === 'turns' ? 'highest-turn' : 'newest';
+  const count = limited
+    ? `${selection.selectedConversations} ${newest} of ${selection.matchingConversations} conversations`
     : `all ${selection.selectedConversations} conversations`;
   const range = known.length ? `${scopeTimestamp(Math.min(...known))} to ${scopeTimestamp(Math.max(...known))}` : 'date range unknown';
   const details = [
+    `sort: ${selection.sort}`,
+    `date filter: ${selection.dateField}`,
     options.clients?.length ? `client: ${options.clients.join(',')}` : '',
     options.kinds?.length ? `kind: ${options.kinds.join(',')}` : '',
     options.workspaces?.length ? `workspace: ${options.workspaces.join(',')}` : '',
@@ -325,10 +398,13 @@ export function listingScopeBanner (selection: ListingSelection, options: Sessio
     options.exportable === true ? 'exportable' : '',
     options.exportable === false ? 'not exportable' : '',
     options.find ? `find: ${options.find}` : '',
+    options.archived === true ? 'archived' : '',
+    options.archived === false ? 'active' : '',
+    selection.archiveUnknownExcluded ? `${selection.archiveUnknownExcluded} unknown archive state excluded` : '',
     options.since ? `since ${options.since}` : '',
     options.until ? `until ${options.until}` : '',
     options.past ? `past ${options.past}` : '',
     selection.limit !== null ? `limit ${selection.limit}` : '',
   ].filter(Boolean);
-  return `${count} · ${selection.dateField} · ${range}${details.length ? ` · ${details.join(' · ')}` : ''}`;
+  return `${count} · ${size} · ${range}${details.length ? ` · ${details.join(' · ')}` : ''}`;
 }
