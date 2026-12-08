@@ -12,6 +12,7 @@ import type {
 import { occurrenceId } from './occurrence.ts';
 import { inspectSdkSelection } from './sdk-export.ts';
 import { setSessionSourceFields } from './session-source-metadata.ts';
+import type { ListingFileCache } from './listing-file-cache.ts';
 
 class ProviderScopeError extends Error {
   readonly category: InventoryDiagnostic['category'];
@@ -208,6 +209,10 @@ export interface ProviderResolverOptions {
   copilotHome?: string;
   /** Internal selector discovery only. Event identity must be validated on the captured log before export. */
   identityOnly?: boolean;
+  /** Shared raw-file reads for one inventory/evidence run. */
+  fileCache?: ListingFileCache;
+  /** Basic listings keep only compact inventory summaries after parsing. */
+  retainListingParses?: boolean;
 }
 export interface ResolvedProviderSource {
   source: SdkEventSource;
@@ -220,6 +225,7 @@ export interface ResolvedProviderSource {
   childActivity: Map<string, number | null>;
   childCreated: Map<string, number | null>;
   childPromptCounts: Map<string, number | null>;
+  listingPrompts: Map<string, { first: string | null; last: string | null }>;
   childProblems: ChildScopeProblem[];
   createdByClient: SessionClient | null;
   lastUsedByClient: SessionClient | null;
@@ -237,6 +243,7 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
     activity: Map<string, number | null>;
     created: Map<string, number | null>;
     promptCounts: Map<string, number | null>;
+    listingPrompts: Map<string, { first: string | null; last: string | null }>;
     confirmedEmpty: Map<string, boolean>;
     childParents: Map<string, string | null>;
     childProblems: ChildScopeProblem[];
@@ -248,7 +255,7 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
       return {
         sha256: '', producer: null, scopes: [] as VerifiedChildScope[],
         activity: new Map<string, number | null>(), created: new Map<string, number | null>(),
-        promptCounts: new Map<string, number | null>(), confirmedEmpty: new Map<string, boolean>(),
+        promptCounts: new Map<string, number | null>(), listingPrompts: new Map(), confirmedEmpty: new Map<string, boolean>(),
         childParents: new Map<string, string | null>(), childProblems: [] as ChildScopeProblem[],
         size: 0, mtimeMs: 0,
       };
@@ -257,7 +264,7 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
       result = (async () => {
         const file = path.join(home, 'session-state', id, 'events.jsonl');
         const fingerprint = await fs.stat(file);
-        const read: SdkEventLog = await readSdkEvents(file, id);
+        const read: SdkEventLog = await readSdkEvents(file, id, options.fileCache, options.retainListingParses !== false);
         const after = await fs.stat(file);
         if (fingerprint.size !== after.size || fingerprint.mtimeMs !== after.mtimeMs)
           throw new Error('SDK backing changed during scope verification; retry.');
@@ -265,6 +272,7 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
         const activity = new Map<string, number | null>();
         const created = new Map<string, number | null>();
         const promptCounts = new Map<string, number | null>();
+        const listingPrompts = new Map<string, { first: string | null; last: string | null }>();
         const confirmedEmpty = new Map<string, boolean>();
         const mainStart = read.events[0];
         const mainCreated = mainStart?.timestamp === undefined ? null : Date.parse(mainStart.timestamp);
@@ -289,6 +297,18 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
             && event.data.content.trim().length > 0).length;
           promptCounts.set(scopeId, hasUnknownSource || hasUnknownContent ? null
             : recordedPrompts + (scope.kind === 'subagent' ? 1 : 0));
+          const promptValues = (scope.kind === 'subagent' ? userMessages : userPromptEvents).flatMap((event) =>
+            typeof event.data.content === 'string' && event.data.content.trim() ? [event.data.content.trim()] : []);
+          if (scope.kind === 'subagent') {
+            const calls = read.events.filter((event) => event.type === 'tool.execution_start'
+              && event.data.toolCallId === scope.parentToolCallId);
+            const args = calls.length === 1 && isRecord(calls[0].data.arguments) ? calls[0].data.arguments : {};
+            const task = typeof args.prompt === 'string' && args.prompt.trim() ? args.prompt.trim()
+              : typeof args.task === 'string' && args.task.trim() ? args.task.trim() : null;
+            if (task && promptValues[0]?.trim() !== task)
+              promptValues.unshift(task);
+          }
+          listingPrompts.set(scopeId, { first: promptValues[0] ?? null, last: promptValues.at(-1) ?? null });
           if (scope.kind === 'subagent') {
             const starts = read.events.filter((event) => event.type === 'subagent.started'
               && event.agentId === scope.agentId);
@@ -315,7 +335,7 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
           }
         }
         return {
-          sha256: read.sha256, producer: read.producer, scopes, activity, created, promptCounts,
+          sha256: read.sha256, producer: read.producer, scopes, activity, created, promptCounts, listingPrompts,
           confirmedEmpty, childParents, childProblems: problems,
           size: after.size, mtimeMs: after.mtimeMs,
         };
@@ -407,6 +427,7 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
       childActivity: summary.activity,
       childCreated: summary.created,
       childPromptCounts: summary.promptCounts,
+      listingPrompts: summary.listingPrompts,
       childProblems: summary.childProblems,
       createdByClient: clients.createdByClient,
       lastUsedByClient: clients.lastUsedByClient,
@@ -467,6 +488,11 @@ export async function resolveProviderOccurrences (occurrences: SessionOccurrence
       row.diagnostics.push(...resolved.workspaceDiagnostics);
       row.createdTimestamp = resolved.createdTimestamp;
       row.promptCount = resolved.promptCount;
+      const prompts = resolved.listingPrompts.get(resolved.source.scope.kind === 'main' ? '' : resolved.source.scope.agentId);
+      row.listingPrompts = prompts ? {
+        first: prompts.first ? { value: prompts.first, source: `${resolved.source.path}:events.user.message`, confidence: 'recorded' } : null,
+        last: prompts.last ? { value: prompts.last, source: `${resolved.source.path}:events.user.message`, confidence: 'recorded' } : null,
+      } : undefined;
       if (resolved.confirmedEmpty)
         row.visibility = { status: 'hidden', reason: 'confirmed-empty' };
       if (resolved.promptCount === null)
@@ -512,6 +538,13 @@ export async function resolveProviderOccurrences (occurrences: SessionOccurrence
           activitySource: resolved.childActivity.get(scope.agentId) == null ? 'unknown' : 'events',
           createdTimestamp: resolved.childCreated.get(scope.agentId) ?? null,
           promptCount: resolved.childPromptCounts.get(scope.agentId) ?? null,
+          listingPrompts: (() => {
+            const prompts = resolved.listingPrompts.get(scope.agentId);
+            return prompts ? {
+              first: prompts.first ? { value: prompts.first, source: `${source.path}:events.user.message`, confidence: 'recorded' as const } : null,
+              last: prompts.last ? { value: prompts.last, source: `${source.path}:events.user.message`, confidence: 'recorded' as const } : null,
+            } : undefined;
+          })(),
           provenance: { ...row.provenance, indexKey: undefined },
           backing: { status: 'verified', source },
           route: 'derived-event-child',

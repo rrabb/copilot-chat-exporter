@@ -20,6 +20,7 @@ import { compactTokenCount, listingUsage } from './listing-usage.ts';
 import { sumKnown } from './usage-figures.ts';
 import type { ListingUsageMetric } from './listing-usage.ts';
 import { detailedSearchAttribute, detailedTitleAttribute } from './detailed-search.ts';
+import { listingMetadataMap } from './listing-metadata.ts';
 
 const safe = (value: string) => html(redactText(value).text);
 const unknownReasons = {
@@ -190,6 +191,7 @@ export function formatDetailedSessionListingHtml (
   if (!Number.isFinite(Date.parse(generatedAt)))
     throw new Error('Detailed report generatedAt must be a valid timestamp.');
   const groups = groupOccurrences(occurrences);
+  const normalizedMetadata = listingMetadataMap(groups, evidence);
   const metadata = (group: ConversationGroup) => group.occurrences.map((row) => evidence.get(row.occurrenceId))
     .find((item) => item?.state === 'read') ?? evidence.get(group.representative.occurrenceId);
   groups.sort((left, right) =>
@@ -316,6 +318,7 @@ export function formatDetailedSessionListingHtml (
   };
   const attributes = (group: ConversationGroup, data: ListingEvidence | undefined) => {
     const metrics = detailedMetrics(group, data);
+    const rich = normalizedMetadata.get(group.key)!;
     const projectKeys = (projectsByGroup.get(group.key) ?? []).map((project) => project.key);
     return `data-title="${safe(titleFor(group))}" data-type="${safe(sessionType(group.representative))}" data-status="${group.representative.backing.status}" data-projects="${html(JSON.stringify(projectKeys))}" data-models="${html(JSON.stringify(data?.models ?? []))}" data-chips="${chipsFor(group, data)}" data-prompts="${metrics.turns ?? ''}" data-bytes="${data?.bytes ?? ''}" data-created="${metrics.created ?? ''}" data-updated="${metrics.updated ?? ''}" data-created-day="${day(metrics.created)}" data-updated-day="${day(metrics.updated)}" data-limited="${options.last25 && !selected.has(group.key)}"`;
   };
@@ -357,15 +360,23 @@ export function formatDetailedSessionListingHtml (
     const top = `<summary class="session-summary"><span class="title-line"><span class="index-circle" title="Position in this generated snapshot">${groups.indexOf(group) + 1}</span>${typeTag(row)}<strong class="session-title">${safe(titleFor(group))}</strong>${children ? tag(`↳ ${plural(children, 'subagent')}`, 'Recorded immediate child conversations', 'child') : ''}${forks ? tag(`🌿 ${plural(forks, 'fork')}`, 'Recorded fork children', 'fork') : ''}${edges.some((edge) => edge.kind === 'fork' && edge.from === group.key) ? tag('🌿 Forked', 'Persisted fork metadata', 'fork') : ''}${workspaceIds.length > 1 ? tag(`${workspaceIds.length} w/s refs · 1 conv`, 'One verified conversation referenced from distinct workspace stores', 'refs') : ''}${edges.some((edge) => edge.kind === 'likely-fork') ? tag('⑂? Likely fork', 'Unproven content-based hint; not identity evidence', 'hint') : ''}${row.archived ? tag('📦 Archived', 'The Copilot app catalog records an archive timestamp', 'neutral') : ''}${edges.some((edge) => edge.kind === 'likely-copy') ? tag('⑂? Likely copy', 'Unproven content-based hint; not identity evidence', 'hint') : ''}</span>
 <span class="subtitle"><strong title="Recorded prompts/delegated tasks including child follow-ups, not assistant iterations">${known(metrics.turns, headline)} ${metrics.turns === 1 ? 'turn' : 'turns'}</strong><span class="workspace-name" title="${safe(workspace.uri)}${workspace.inherited ? ' (from recorded parent)' : ''}">📁 ${workspace.known ? safe(workspace.name) : unk(2, 'workspace/project not recorded')}</span><span title="Created: recorded creation evidence${sameMoment ? '; last updated in the same minute' : ''}" aria-label="Created">🌅 <span class="datetime">${createdText}</span></span>${sameMoment ? '' : `<span title="Updated: recorded latest scoped activity" aria-label="Updated">🔄 <span class="datetime">${when(metrics.updated, headline, 'no recorded activity evidence')}</span></span>`}${modelTags}${usageTags(usage, usageNote)}${data?.files.length ? editTag(data.files) : ''}</span>
 <span class="subtitle status-line">${tag(`${row.backing.status === 'verified' ? '✅' : row.backing.status === 'unsupported' ? '⛔' : '❓'} ${row.backing.status}`, 'Backing identity status, not a completeness guarantee', row.backing.status === 'verified' ? 'success' : 'warning')}${tag(readiness, 'Markdown (MD) export support is independent of source verification', local || sdkMain ? 'success' : 'neutral')}${group.visibility.status === 'hidden' ? tag(`🙈 Ignored: ${group.visibility.reason}`, 'Hidden by default inventory rules', 'warning') : ''}${group.childWarnings ? tag(`❓ ${plural(group.childWarnings, 'ambiguous child scope')}`, 'Main identity remains separate', 'warning') : ''}${group.occurrences.some((item) => item.diagnostics.some((diagnostic) => diagnostic.category === 'ambiguous')) ? tag('🟠 Ambiguous mapping', 'Source mapping is not uniquely established; see Why/source', 'warning') : ''}${data?.errors ? tag(`🚨 ${plural(data.errors, 'error')}`, 'Recorded request/session errors, not all tool failures', 'danger') : ''}${data?.canceled ? tag(`🚫 ${data.canceled} canceled`, 'Recorded cancellation/abort indicators', 'warning') : ''}${data?.flags.length ? tag(`🔎 ${plural(new Set(data.flags).size, 'audit note')}`, data.flags.join(', '), 'warning') : ''}<span>wsID: <code>${safe(workspaceIds.join(', '))}</code></span><span${detailedTitleAttribute(headerId.value, headerId.title)}>${headerIdLabel}: <code>${safe(headerId.value)}</code></span></span></summary>`;
-    const first = data?.turns[0]?.prompt;
-    const last = data?.turns.at(-1)?.prompt;
+    const rich = normalizedMetadata.get(group.key)!;
+    const first = rich.firstPrompt.value;
+    const last = rich.lastPrompt.value;
     const displayPrompt = (prompt: string) => row.backing.status === 'verified'
       && row.backing.source.kind === 'sdk-events' && row.backing.source.scope.kind === 'main' ? sdkListingPromptOverview(prompt) : prompt;
+    const normalizedRows = Object.entries(rich).map(([name, item]) => {
+      const value = item.value === null ? unk(1, `no ${name} value was found`) : Array.isArray(item.value)
+        ? item.value.map(safe).join(' · ') : typeof item.value === 'number' ? (name === 'created' || name === 'updated' || name === 'lastEvent'
+          ? date(item.value) : known(item.value)) : safe(String(item.value));
+      return [name, value, item.source ? safe(item.source) : unk(1, 'source unknown'), safe(item.confidence)];
+    });
+    const normalized = disclosure('Normalized search metadata', table(['Field', 'Value', 'Source / route', 'Confidence'], normalizedRows));
     const summary = `<div class="comparison-summary"><div class="evidence-grid">
 <section class="evidence-card"><h3>Conversation</h3><dl>${field('Created', `<span class="datetime">${createdText}</span>`)}${field('Updated', `<span class="datetime">${when(metrics.updated, headline, 'no recorded activity evidence')}</span>`)}${field('Recorded turns / tasks', `<strong>${known(metrics.turns, headline)}</strong>`)}${field('Compact inventory prompt count', known(group.promptCount))}${field('Models that answered', data?.models.length ? modelTag(data.models) : 'Not recorded (model selection is separate).')}${field('Scoped payload', bytes(data?.bytes))}${field('Export', html(readiness))}</dl></section>
 <section class="evidence-card"><h3>Workspace / project</h3><dl>${field('Workspace URI', row.provenance.workspaceIdentity?.uri ? safe(row.provenance.workspaceIdentity.uri) : unk(1, 'workspace/project not recorded'))}${field('Storage hash', `<code>${safe(path.basename(row.provenance.workspaceStoragePath))}</code>`)}${field('References', String(group.occurrences.length))}${(data?.context ?? []).map((item) => field(item.field, `${safe(item.value)} <span class="caption">(${safe(item.source)})</span>`)).join('')}</dl></section>
 <section class="evidence-card"><h3>Changes / outcomes</h3><dl>${field('Files changed', data?.state === 'read' ? `${data.flags.includes('incomplete-edit-evidence') ? 'Incomplete: at least ' : ''}<strong>${uniqueFiles(data.files)}</strong> in ${known(data.editTurns)} turns; ${safe(sumChanges(data.files))}` : unk(headline, 'edit evidence was not read'))}${field('Editing history', `${data?.history.state ? safe(data.history.state) : unk(1, 'editing-history state was not read')}; ${known(data?.history.turns)} matching turns`)}${field('Request errors', known(data?.errors))}${field('Canceled requests / events', known(data?.canceled))}${field('Recorded response', data?.responsePresent == null ? unk(1, 'response presence could not be determined') : data.responsePresent ? 'present' : 'not found in counted prompts')}${field('Artifacts', data?.artifactLocations.length ? `${data.artifactLocations.filter((item) => item.state === 'present').length} present locations / ${data.artifactLocations.length} checked; ${bytes(data.auditedBytes)}` : data?.artifactState === 'not-applicable' ? 'not applicable to scoped SDK evidence' : unk(1, 'artifact locations were not checked'))}</dl></section>
-</div><p><strong>First:</strong> ${first ? safe(previewListingPrompt(displayPrompt(first)).text) : unk(headline, 'no recorded first prompt')}</p><p><strong>Last:</strong> ${last ? safe(previewListingPrompt(displayPrompt(last)).text) : unk(headline, 'no recorded last prompt')}</p></div>`;
+</div><p><strong>First:</strong> ${first ? safe(first) : unk(headline, 'no recorded first prompt')}</p><p><strong>Last:</strong> ${last ? safe(last) : unk(headline, 'no recorded last prompt')}</p>${normalized}</div>`;
     const breadcrumb: string[] = [group.key];
     while (breadcrumb.length < 32) {
       const parent = relationships.find((edge) => edge.kind === 'parent' && edge.from === breadcrumb[0] && edge.to !== null);

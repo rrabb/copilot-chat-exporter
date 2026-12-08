@@ -247,6 +247,7 @@ export async function discoverCopilotAppCatalog (
     let lastUsedByClient: SessionClient | null = null;
     let selector: string | null = null;
     let promptCount: number | null = null;
+    let listingPrompts: SessionOccurrence['listingPrompts'];
     if (matchingSources.size === 1) {
       const match = matchingSources.values().next().value!;
       backing = match.backing;
@@ -255,6 +256,7 @@ export async function discoverCopilotAppCatalog (
       const selectors = [...new Set(matching.map((row) => row.selector).filter((value): value is string => Boolean(value)))];
       selector = selectors.length === 1 ? selectors[0]! : null;
       promptCount = match.promptCount ?? null;
+      listingPrompts = match.listingPrompts;
     } else if (matchingSources.size > 1) {
       backing = { status: 'unresolved', reason: 'Several existing SDK routes use this catalog ID; app ownership cannot be assigned to one chat identity.' };
       diagnostics.push({ path: databasePath, category: 'ambiguous', description: backing.reason, hidesSessionId: record.id });
@@ -264,7 +266,7 @@ export async function discoverCopilotAppCatalog (
           throw new Error('App catalog identity-only inventory does not read the SDK header.');
         const file = path.join(home, 'session-state', record.id, 'events.jsonl');
         const before = await fs.stat(file);
-        const read = await readSdkEvents(file, record.id);
+        const read = await readSdkEvents(file, record.id, options.fileCache, options.retainListingParses !== false);
         const after = await fs.stat(file);
         if (before.size !== after.size || before.mtimeMs !== after.mtimeMs)
           throw new Error('App SDK events changed while their identity was checked.');
@@ -277,6 +279,12 @@ export async function discoverCopilotAppCatalog (
         const unknownPromptContent = userPrompts.some((event) => typeof event.data.content !== 'string');
         promptCount = unknownPromptSource || unknownPromptContent ? null
           : userPrompts.filter((event) => typeof event.data.content === 'string' && event.data.content.trim().length > 0).length;
+        const promptValues = userPrompts.flatMap((event) => typeof event.data.content === 'string' && event.data.content.trim()
+          ? [event.data.content.trim()] : []);
+        listingPrompts = {
+          first: promptValues[0] ? { value: promptValues[0], source: `${file}:events.user.message`, confidence: 'recorded' } : null,
+          last: promptValues.at(-1) ? { value: promptValues.at(-1)!, source: `${file}:events.user.message`, confidence: 'recorded' } : null,
+        };
         createdByClient = clients.createdByClient ?? record.client;
         lastUsedByClient = clients.lastUsedByClient;
         diagnostics.push(...clients.diagnostics);
@@ -308,7 +316,7 @@ export async function discoverCopilotAppCatalog (
       occurrenceId: occurrenceId(provenance, `copilot-app:${record.id}`),
       provider: 'copilot-app', sessionId: record.id, title: record.title, titleSource: 'catalog',
       activityTimestamp: timestamp(record.updatedAt, 'updated_at', diagnostics, databasePath), activitySource: record.updatedAt ? 'catalog' : 'unknown',
-      createdTimestamp: timestamp(record.createdAt, 'created_at', diagnostics, databasePath), promptCount,
+      createdTimestamp: timestamp(record.createdAt, 'created_at', diagnostics, databasePath), promptCount, listingPrompts,
       provenance, backing, visibility: { status: 'included' }, route: 'app-catalog',
       storage: backing.status === 'verified' ? 'sdk-events' : record.execution === 'cloud' ? 'remote-only' : 'sdk-events',
       client: record.client, itemKind: record.kind, execution: record.execution, itemId: record.id,

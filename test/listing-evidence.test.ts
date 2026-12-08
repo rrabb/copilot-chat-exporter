@@ -182,6 +182,32 @@ test('SDK optional metadata retains persisted fork, workspace context and date/t
   assert.deepEqual(evidence.models, ['scope-answer-model']);
   assert.equal(evidence.responsePresent, true);
 });
+test('SDK enrichment and storage composition read an unchanged log once', async (context) => {
+  const { root } = await fixture(context);
+  const file = path.join(root, 'events.jsonl');
+  const raw = [
+    { type: 'session.start', data: { version: 1, sessionId: id } },
+    { type: 'user.message', timestamp: '2026-10-08T19:00:00Z', data: { content: 'Question' } },
+  ].map((event) => JSON.stringify(event)).join('\n');
+  await fs.writeFile(file, raw);
+  const log = await readSdkEvents(file, id);
+  const row = occurrence(root, file, raw);
+  row.backing = { status: 'verified', source: {
+    kind: 'sdk-events', provider: 'copilot-cli', sessionId: id, path: file, schemaVersion: 1,
+    producer: null, scope: { kind: 'main' }, chatIdentity: 'chat', provenance: row.provenance,
+    identityEvidence: [], identityWarnings: [], scopeWarnings: [], sha256: log.sha256,
+  } };
+  const original = fs.readFile;
+  let reads = 0;
+  context.mock.method(fs, 'readFile', async (candidate: string, ...args: unknown[]) => {
+    String(candidate) === file && reads++;
+    return original(candidate, ...args as []);
+  });
+  const evidence = (await collectListingEvidence([row])).get('occurrence')!;
+  assert.equal(reads, 1);
+  assert.equal(evidence.storage!.find((item) => item.path === file)!.bytes, Buffer.byteLength(raw));
+});
+
 test('SDK model intervals, child delegation and bytes exclude unrelated scopes', async (context) => {
   const { root } = await fixture(context);
   const file = path.join(root, 'events.jsonl');

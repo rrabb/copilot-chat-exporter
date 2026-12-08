@@ -367,7 +367,7 @@ try {
   if (listMode) {
     if (selectedRoot === undefined)
       throw new Error('Listing requires a resolved user-data root.');
-    const inventory = await inventorySessions(selectedRoot);
+    const inventory = await inventorySessions(selectedRoot, { retainListingParses: detailedMode });
     const generatedAt = new Date();
     const listingOptions = {
       showIgnored: showIgnoredMode,
@@ -381,14 +381,17 @@ try {
       referenceYear: generatedAt.getFullYear(),
       diagnostics: inventory.diagnostics,
     };
+    const evidence = detailedMode
+      ? await collectListingEvidence(inventory.occurrences, { fileCache: inventory.fileCache, detail: 'detailed' })
+      : undefined;
     let htmlPath: string | null = null;
     if (!noHtmlMode) {
       const destination = htmlOutputArg === null
         ? defaultListingHtmlPath(process.cwd(), generatedAt, detailedMode)
         : path.resolve(htmlOutputArg);
       const html = detailedMode
-        ? formatDetailedSessionListingHtml(inventory.occurrences, await collectListingEvidence(inventory.occurrences), listingOptions, generatedAt.toISOString())
-        : formatSessionListingHtml(inventory.occurrences, listingOptions, generatedAt.toISOString());
+        ? formatDetailedSessionListingHtml(inventory.occurrences, evidence!, listingOptions, generatedAt.toISOString())
+        : formatSessionListingHtml(inventory.occurrences, listingOptions, generatedAt.toISOString(), evidence);
       const output = compressionMode ? compressDetailedListingHtml(html, compressionMode) : html;
       htmlPath = await writeListingHtml(destination, output, overwriteMode);
       if (compressionMode === 'brotli') {
@@ -398,7 +401,7 @@ try {
       }
     }
     console.log(`VS Code user-data root: ${inventory.userDataRoot}\n`);
-    console.log(formatSessionListing(inventory.occurrences, listingOptions));
+    console.log(formatSessionListing(inventory.occurrences, listingOptions, evidence));
     detailedMode && noHtmlMode && console.warn('Invalid flag combination: --detailed requests an HTML report but --no-html suppresses it. Only the compact console listing was produced.');
     htmlPath && console.log(`HTML report: ${htmlPath}`);
     process.stdout.isTTY && console.log(`\n${'-'.repeat(60)}\n`);

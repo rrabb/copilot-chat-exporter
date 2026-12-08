@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readListingFile, type ListingFileCache } from './listing-file-cache.ts';
 import { promises as fs } from 'node:fs';
 import type { VerifiedChildScope } from './sources.ts';
 
@@ -115,13 +116,9 @@ function redactMalformedEventLine (line: string, limit = 600): string {
   return output.length >= limit ? `${output}…<clipped>` : output;
 }
 
-/** Strict UTF-8 and stable reads; never starts a provider or repairs its storage. */
-export async function readSdkEvents (file: string, sessionId: string): Promise<SdkEventLog> {
-  const before = await fs.stat(file);
-  const bytes = await fs.readFile(file);
-  const after = await fs.stat(file);
-  if (before.size !== after.size || before.mtimeMs !== after.mtimeMs)
-    throw new Error('SDK event log changed during read; retry.');
+const cachedListingLogs = new WeakMap<ListingFileCache, Map<string, { bytes: Buffer; log: SdkEventLog }>>();
+
+function parseSdkEventBytes (sessionId: string, bytes: Buffer): SdkEventLog {
   const events: SdkEvent[] = [];
   const lines = new TextDecoder('utf-8', { fatal: true }).decode(bytes).split(/\r?\n/);
   for (const [index, line] of lines.entries()) {
@@ -153,6 +150,28 @@ export async function readSdkEvents (file: string, sessionId: string): Promise<S
     events, sha256: createHash('sha256').update(bytes).digest('hex'),
     producer: typeof starts[0].data.producer === 'string' ? starts[0].data.producer : null,
   };
+}
+
+/** Strict UTF-8 and stable reads; never starts a provider or repairs its storage. */
+export async function readSdkEvents (file: string, sessionId: string, cache?: ListingFileCache, retainParsed = true): Promise<SdkEventLog> {
+  if (cache) {
+    const bytes = (await readListingFile(cache, file)).bytes;
+    const key = `${sessionId}\0${file}`;
+    const logs = cachedListingLogs.get(cache) ?? new Map();
+    retainParsed && cachedListingLogs.set(cache, logs);
+    const cached = retainParsed ? logs.get(key) : undefined;
+    if (cached?.bytes === bytes)
+      return cached.log;
+    const log = parseSdkEventBytes(sessionId, bytes);
+    retainParsed && logs.set(key, { bytes, log });
+    return log;
+  }
+  const before = await fs.stat(file);
+  const bytes = await fs.readFile(file);
+  const after = await fs.stat(file);
+  if (before.size !== after.size || before.mtimeMs !== after.mtimeMs)
+    throw new Error('SDK event log changed during read; retry.');
+  return parseSdkEventBytes(sessionId, bytes);
 }
 
 export interface ChildScopeProblem { toolCallId?: string; reason: string }

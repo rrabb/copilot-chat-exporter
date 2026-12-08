@@ -149,6 +149,11 @@ export interface SessionOccurrence {
   activitySource: 'index' | 'journal' | 'events' | 'catalog' | 'filesystem' | 'unknown';
   createdTimestamp?: number | null;
   promptCount?: number | null;
+  /** Compact, redaction-ready values captured during inventory parsing. */
+  listingPrompts?: {
+    first: { value: string; source: string; confidence: 'recorded' } | null;
+    last: { value: string; source: string; confidence: 'recorded' } | null;
+  };
   appCatalog?: AppCatalogMetadata;
   archived?: boolean;
   provenance: SourceProvenance;

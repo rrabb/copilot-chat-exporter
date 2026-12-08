@@ -6,6 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { formatSessionListing, formatSessionListingHtml } from '../src/session/listing.ts';
 import { dateCell, groupOccurrences, offsetLabel, shortIds } from '../src/session/listing-model.ts';
 import type { SessionOccurrence } from '../src/session/sources.ts';
+import { detailedEvidence } from './detailed-listing-fixture.ts';
+import { listingMetadata } from '../src/session/listing-metadata.ts';
 
 function localOccurrence (
   id: string,
@@ -184,6 +186,31 @@ test('console listing hides sub-agents with a count, filters with find and dims 
   assert.doesNotMatch(found, /Parent chat/);
 
   assert.match(formatSessionListing([parent, child, other], { ...options, color: true }), /\u001b\[2m/);
+});
+
+test('terminal and basic HTML reuse prompt and workspace metadata for discovery', () => {
+  const session = localOccurrence('11111111-2222-4333-8444-555555555555', {
+    title: 'Unhelpful title',
+    provenance: { userDataRoot: 'C:\\Code', workspaceStoragePath: 'C:\\Code\\hash',
+      workspaceIdentity: { kind: 'folder', uri: 'file:///C:/private/searchable-project' } },
+  });
+  const evidence = new Map([[session.occurrenceId, detailedEvidence({ turns: [{
+    id: 'prompt', prompt: 'Find the hidden adapter behavior', role: 'human', timestamp: 1700000000000,
+    selectedModel: null, models: [], auto: false, effort: null, responsePresent: false,
+    canceled: false, error: false, files: [],
+  }] })]]);
+
+  const rich = listingMetadata(groupOccurrences([session])[0]!, evidence);
+  assert.deepEqual(rich.branch, { value: null, source: null, confidence: 'unknown' });
+  assert.equal(rich.firstPrompt.confidence, 'recorded');
+  assert.match(rich.firstPrompt.source!, /chatSessions/);
+  assert.equal(rich.eventLogBytes.value, 500);
+  const terminal = formatSessionListing([session], { find: 'searchable-project' }, evidence);
+  assert.match(terminal, /Unhelpful title/);
+  assert.match(formatSessionListing([session], { find: 'hidden adapter' }, evidence), /Unhelpful title/);
+  const html = formatSessionListingHtml([session], {}, '2026-10-08T20:00:00.000Z', evidence);
+  assert.match(html, /<strong>First:<\/strong> Find the hidden adapter behavior/);
+  assert.match(html, /placeholder="Title, first prompt, workspace, ID, type, status"/);
 });
 
 test('console listing explains external provider references', () => {

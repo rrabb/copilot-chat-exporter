@@ -1,0 +1,91 @@
+import type { ConversationGroup } from './listing-model.ts';
+import type { ListingEvidence } from './listing-evidence-types.ts';
+import { previewListingPrompt, sdkListingPromptOverview } from './listing-preview.ts';
+import { redactText } from '../redaction.ts';
+
+export type ListingConfidence = 'recorded' | 'inferred' | 'unknown';
+export interface ListingMetadataField<T> {
+  value: T | null;
+  source: string | null;
+  confidence: ListingConfidence;
+}
+export interface ListingMetadata {
+  title: ListingMetadataField<string>;
+  firstPrompt: ListingMetadataField<string>;
+  lastPrompt: ListingMetadataField<string>;
+  workspace: ListingMetadataField<string>;
+  repository: ListingMetadataField<string>;
+  branch: ListingMetadataField<string>;
+  models: ListingMetadataField<string[]>;
+  created: ListingMetadataField<number>;
+  updated: ListingMetadataField<number>;
+  lastEvent: ListingMetadataField<number>;
+  turns: ListingMetadataField<number>;
+  eventLogBytes: ListingMetadataField<number>;
+}
+export type ListingMetadataMap = ReadonlyMap<string, ListingMetadata>;
+
+const unknown = <T>(): ListingMetadataField<T> => ({ value: null, source: null, confidence: 'unknown' });
+const recorded = <T>(value: T, source: string): ListingMetadataField<T> => ({ value, source, confidence: 'recorded' });
+const inferred = <T>(value: T, source: string): ListingMetadataField<T> => ({ value, source, confidence: 'inferred' });
+const representativeData = (group: ConversationGroup, evidence: ReadonlyMap<string, ListingEvidence>) =>
+  group.occurrences.map((row) => evidence.get(row.occurrenceId)).find((data) => data?.state === 'read')
+  ?? evidence.get(group.representative.occurrenceId);
+
+/** One normalized, evidence-carrying metadata record per grouped conversation. */
+export function listingMetadata (
+  group: ConversationGroup, evidence: ReadonlyMap<string, ListingEvidence>,
+): ListingMetadata {
+  const row = group.representative;
+  const data = representativeData(group, evidence);
+  const turns = data?.state === 'read' ? data.turns : [];
+  const prompt = (turn: { prompt: string } | undefined) => turn?.prompt
+    ? previewListingPrompt(row.backing.status === 'verified' && row.backing.source.kind === 'sdk-events'
+      && row.backing.source.scope.kind === 'main' ? sdkListingPromptOverview(turn.prompt) : turn.prompt).text : null;
+  const quick = group.occurrences.map((item) => item.listingPrompts).find((item) => item?.first || item?.last);
+  const quickPrompt = (value: string) => previewListingPrompt(row.backing.status === 'verified'
+    && row.backing.source.kind === 'sdk-events' && row.backing.source.scope.kind === 'main'
+    ? sdkListingPromptOverview(value) : value).text;
+  const first = prompt(turns[0]) ?? (quick?.first ? redactText(quickPrompt(quick.first.value)).text : null);
+  const last = prompt(turns.at(-1)) ?? (quick?.last ? redactText(quickPrompt(quick.last.value)).text : null);
+  const title = row.title.trim();
+  const sourcePath = row.backing.status === 'verified' ? row.backing.source.path : null;
+  const pathSource = sourcePath ? `${row.route ?? 'inventory'}:${sourcePath}` : row.route ?? 'inventory';
+  const context = data?.context ?? [];
+  const app = group.occurrences.find((item) => item.appCatalog)?.appCatalog;
+  const workspaceValue = app?.workspaces.find((item) => item.path)?.path
+    ?? row.provenance.workspaceIdentity?.uri
+    ?? context.find((item) => item.field === 'cwd' || item.field === 'workingDirectory' || item.field === 'git_root')?.value;
+  const repositoryValue = app?.workspaces.find((item) => item.projectName)?.projectName
+    ?? context.find((item) => item.field === 'git_root')?.value;
+  const branchValue = app?.workspaces.find((item) => item.branch)?.branch
+    ?? context.find((item) => item.field === 'branch')?.value;
+  const dates = data?.dates ?? [];
+  const creation = dates.find((item) => /(?:creationDate|created_at)$/u.test(item.source));
+  const scopedDates = row.backing.status === 'verified' && row.backing.source.kind === 'sdk-events'
+    ? dates.filter((item) => /^events\.line:\d+\.timestamp$/u.test(item.source)) : [];
+  const updatedDate = scopedDates.at(-1);
+  const created = creation?.timestamp ?? group.createdTimestamp;
+  const updated = scopedDates.length ? Math.max(...scopedDates.map((item) => item.timestamp)) : group.activityTimestamp;
+  return {
+    title: !title ? unknown() : row.titleSource === 'fallback' ? inferred(title, pathSource) : recorded(title, `listing.${row.titleSource}`),
+    firstPrompt: first ? recorded(first, quick?.first?.source ?? pathSource) : unknown(),
+    lastPrompt: last ? recorded(last, quick?.last?.source ?? pathSource) : unknown(),
+    workspace: workspaceValue ? recorded(workspaceValue, app ? 'copilot-app:data.db:workspace' : context.length ? 'listing.context' : 'vscode:workspaceStorage') : unknown(),
+    repository: repositoryValue ? recorded(repositoryValue, app ? 'copilot-app:data.db:project' : 'listing.context') : unknown(),
+    branch: branchValue ? recorded(branchValue, app ? 'copilot-app:data.db:branch' : 'listing.context:branch') : unknown(),
+    models: data?.models.length ? recorded([...data.models], pathSource) : unknown(),
+    created: created == null ? unknown() : recorded(created, creation?.source ?? `listing.${row.activitySource}.created`),
+    updated: updated == null ? unknown() : recorded(updated, updatedDate?.source ?? `listing.${row.activitySource}`),
+    lastEvent: scopedDates.length ? recorded(scopedDates.at(-1)!.timestamp, scopedDates.at(-1)!.source) : unknown(),
+    turns: data?.state === 'read' && !data.flags.includes('incomplete-prompt-evidence')
+      ? recorded(turns.length, pathSource) : group.promptCount == null ? unknown() : inferred(group.promptCount, 'inventory.promptCount'),
+    eventLogBytes: data?.bytes == null ? unknown() : recorded(data.bytes, pathSource),
+  };
+}
+
+export function listingMetadataMap (
+  groups: readonly ConversationGroup[], evidence: ReadonlyMap<string, ListingEvidence>,
+): ListingMetadataMap {
+  return new Map(groups.map((group) => [group.key, listingMetadata(group, evidence)]));
+}

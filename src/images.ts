@@ -35,6 +35,23 @@ export function decodeRecordedImage (value: unknown): Uint8Array | null {
   return bytes.length && bytes.toString('base64').replace(/=+$/u, '') === encoded.replace(/=+$/u, '') ? bytes : null;
 }
 
+/** Fast listing check for image records. It never decodes or copies image bytes. */
+export function hasRecordedImage (value: unknown): boolean {
+  if (Array.isArray(value))
+    return value.some(hasRecordedImage);
+  if (!record(value))
+    return false;
+  const mimeType = typeof value.mimeType === 'string' ? value.mimeType : typeof value.contentType === 'string' ? value.contentType : '';
+  if (/^image\//iu.test(mimeType) || value.kind === 'image' || value.type === 'image') {
+    const recordedLocation = ['path', 'filePath', 'fileUri', 'uri', 'url', 'src'].some((key) => typeof value[key] === 'string' && value[key].length > 0);
+    const assetOnly = typeof value.assetId === 'string' && !recordedLocation
+      && !['data', 'value', '$base64', 'base64'].some((key) => key in value);
+    return !assetOnly && (recordedLocation || value.type === 'image' || value.kind === 'image'
+      || ['data', 'value', '$base64', 'base64'].some((key) => key in value));
+  }
+  return Object.values(value).some(hasRecordedImage);
+}
+
 /** Reads recorded values only. Paths and URLs are never opened. */
 export function collectRecordedImages (value: unknown, location: ContentLocation = { sourceId: 'local-journal', field: 'image' }): RecordedImage[] {
   if (Array.isArray(value))

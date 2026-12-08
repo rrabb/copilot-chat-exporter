@@ -4,6 +4,8 @@ import type { SessionInventory } from './inventory.ts';
 import type { ListingEvidence, ListingFileChange, ListingTurnEvidence } from './listing-evidence-types.ts';
 import type { SessionOccurrence } from './sources.ts';
 import { collectListingEvidence } from './listing-evidence.ts';
+import { createListingFileCache } from './listing-file-cache.ts';
+import { listingMetadata } from './listing-metadata.ts';
 import { inspectSdkSelection } from './sdk-export.ts';
 import { currentSessionFromEnv } from './locate.ts';
 import { dateCell, groupOccurrences, offsetLabel, parentKey, sessionType, shortIds } from './listing-model.ts';
@@ -269,9 +271,10 @@ export async function buildChatInfo (inventory: SessionInventory, selected: Sess
   const groups = groupOccurrences(inventory.occurrences);
   const selectedGroup = groups.find((group) => group.occurrences.some((row) => row.occurrenceId === selected.occurrenceId))
     ?? groupOccurrences([selected])[0]!;
-  const preliminary = await collectListingEvidence(selectedGroup.occurrences);
+  const fileCache = inventory.fileCache ?? createListingFileCache();
+  const preliminary = await collectListingEvidence(selectedGroup.occurrences, { fileCache, detail: 'core' });
   const children = relatedChildGroups(selectedGroup, groups, listingRelationships(groups, preliminary));
-  const evidence = await collectListingEvidence([...selectedGroup.occurrences, ...children.flatMap((child) => child.occurrences)]);
+  const evidence = await collectListingEvidence([...selectedGroup.occurrences, ...children.flatMap((child) => child.occurrences)], { fileCache, detail: 'detailed' });
   const selectedEvidence = evidence.get(selectedGroup.representative.occurrenceId) ?? evidence.get(selected.occurrenceId);
   const data: ListingEvidence = selectedEvidence ?? {
     state: 'unavailable', titles: [], dates: [], turns: [], models: [], bytes: null, byteScope: 'unknown', files: [], editTurns: null,
@@ -281,6 +284,7 @@ export async function buildChatInfo (inventory: SessionInventory, selected: Sess
   };
   const titles = detailedTitles(selectedGroup, evidence);
   const title = redacted(detailedTitle(selectedGroup, titles));
+  const normalized = listingMetadata(selectedGroup, evidence);
   const metrics = detailedMetrics(selectedGroup, data);
   const counts = turnCountAndReplyCount(data);
   const edits = sumEditLines(data);
@@ -351,14 +355,14 @@ export async function buildChatInfo (inventory: SessionInventory, selected: Sess
     indexKeys: [...new Set(selectedGroup.occurrences.flatMap((row) => row.provenance.indexKey ? [row.provenance.indexKey] : []))].map(redacted),
     occurrenceIds: selectedGroup.occurrences.map((row) => row.occurrenceId),
     projects: detailedProjects(selectedGroup).map((project) => ({ name: redacted(project.label), uri: redacted(project.key), kind: project.kind })),
-    cwd: redacted(data.context.find((item) => item.field === 'cwd' || item.field === 'workingDirectory')?.value ?? '') || null,
-    branch: redacted(data.context.find((item) => item.field === 'branch')?.value ?? '') || null,
+    cwd: normalized.workspace.value ? redacted(normalized.workspace.value) : null,
+    branch: normalized.branch.value ? redacted(normalized.branch.value) : null,
     created: metrics.created, updated: metrics.updated, promptCount: counts.promptCount, replyCount: counts.replyCount,
     canceledTurns: turns.filter((turn) => turn.canceled).length, errorTurns: turns.filter((turn) => turn.error).length,
     subagentCount: children.length, models: [...new Set(data.models.map(listingModelLabel))], modelChain: modelSequence(data.turns),
     usage, editCount: edits.editCount, addedLines: edits.added, removedLines: edits.removed, files: edits.files,
-    firstPrompt: prompts.first, lastPrompt: prompts.last, topTurns, turns, subagents, relationships, artifacts,
-    storageGroups: groupedStorage, scopedPayloadBytes: data.bytes,
+    firstPrompt: normalized.firstPrompt.value ?? prompts.first, lastPrompt: normalized.lastPrompt.value ?? prompts.last, topTurns, turns, subagents, relationships, artifacts,
+    storageGroups: groupedStorage, scopedPayloadBytes: normalized.eventLogBytes.value,
     scopedPayloadLabel: source?.kind === 'sdk-events' ? "this chat's records in events.jsonl"
       : source?.kind === 'local-journal' ? "this chat's journal records" : 'recorded chat data',
     totalBytes: ownBytes.length ? ownBytes.reduce((sum, value) => sum + value, 0) : null,

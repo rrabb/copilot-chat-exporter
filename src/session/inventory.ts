@@ -2,11 +2,14 @@ import { promises as fs } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { parseChatSession } from './journal.ts';
+import { parseListingChatSession } from './journal.ts';
+import { previewListingPrompt } from './listing-preview.ts';
+import { redactText } from '../redaction.ts';
 import { validateLocalJournalRecords } from './journal-validation.ts';
 import { resolveUserDataRoot } from './roots.ts';
 import { resolveProviderOccurrences } from './provider-sources.ts';
 import type { ProviderResolverOptions } from './provider-sources.ts';
+import { createListingFileCache, readListingFile, type ListingFileCache } from './listing-file-cache.ts';
 import { occurrenceId } from './occurrence.ts';
 import { listJournalFiles } from './journal-files.ts';
 import { setSessionSourceFields } from './session-source-metadata.ts';
@@ -111,11 +114,15 @@ export interface SessionInventory {
   userDataRoot: string;
   occurrences: SessionOccurrence[];
   diagnostics: InventoryDiagnostic[];
+  /** Raw file bytes shared by listing stages in this run. */
+  fileCache?: ListingFileCache;
 }
 
 /** Index-only and unknown/provider rows remain visible even without a readable backing. */
 export async function inventorySessions (userDataRoot: string, options: ProviderResolverOptions = {}): Promise<SessionInventory> {
   const root = await resolveUserDataRoot({ userDataRoot });
+  const fileCache = options.fileCache ?? createListingFileCache();
+  options = { ...options, fileCache };
   const storageRoot = path.join(root, 'User', 'workspaceStorage');
   const globalStorageRoot = path.join(root, 'User', 'globalStorage');
   const occurrences: SessionOccurrence[] = [];
@@ -229,14 +236,10 @@ export async function inventorySessions (userDataRoot: string, options: Provider
       };
       if (journalPath !== undefined && !options.identityOnly) {
         try {
-          const before = await fs.stat(journalPath);
-          const rawBytes = await fs.readFile(journalPath);
+          const { bytes: rawBytes, stat: before } = await readListingFile(fileCache, journalPath);
           const raw = rawBytes.toString('utf8');
-          const after = await fs.stat(journalPath);
-          if (before.size !== after.size || before.mtimeMs !== after.mtimeMs)
-            throw new Error('Journal changed while being read; retry inventory before exporting.');
           validateLocalJournalRecords(raw, key);
-          const parsed = parseChatSession(journalPath, raw);
+          const parsed = parseListingChatSession(fileCache, journalPath, rawBytes, options.retainListingParses !== false).session;
           if (parsed.errors.length)
             throw new Error(parsed.errors.join(' '));
           row.backing = {
@@ -248,6 +251,12 @@ export async function inventorySessions (userDataRoot: string, options: Provider
           };
           row.createdTimestamp = validTimestamp(parsed.creationDate);
           row.promptCount = parsed.turns.length;
+          const first = parsed.turns[0]?.prompt;
+          const last = parsed.turns.at(-1)?.prompt;
+          row.listingPrompts = {
+            first: first ? { value: redactText(previewListingPrompt(first).text).text, source: `${journalPath}:turn.firstPrompt`, confidence: 'recorded' } : null,
+            last: last ? { value: redactText(previewListingPrompt(last).text).text, source: `${journalPath}:turn.lastPrompt`, confidence: 'recorded' } : null,
+          };
           if (!title) {
             row.title = parsed.title;
             row.titleSource = parsed.title ? 'journal' : 'fallback';
@@ -292,5 +301,5 @@ export async function inventorySessions (userDataRoot: string, options: Provider
   occurrences.forEach(setSessionSourceFields);
   occurrences.sort((a, b) => (b.activityTimestamp ?? -Infinity) - (a.activityTimestamp ?? -Infinity)
     || a.occurrenceId.localeCompare(b.occurrenceId));
-  return { userDataRoot: root, occurrences, diagnostics };
+  return { userDataRoot: root, occurrences, diagnostics, fileCache };
 }

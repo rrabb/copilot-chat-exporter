@@ -17,7 +17,8 @@
 import type { AutoModelResolution, ParsedSession, QuestionRecord, TurnNode } from '../types.ts';
 import { COLLATOR, parseJson } from '../text.ts';
 import { workspacePath } from '../host.ts';
-import { collectRecordedImages } from '../images.ts';
+import type { ListingFileCache } from './listing-file-cache.ts';
+import { collectRecordedImages, hasRecordedImage } from '../images.ts';
 import { isQuestionLikeTool, parseGuessedQuestion, questionCensus, questionWarningDetails } from './questions.ts';
 import {
   GENERIC_TOOL_PAYLOAD_KINDS, HANDLED_RESPONSE_KINDS, HANDLED_TOOL_PAYLOAD_KINDS,
@@ -83,11 +84,20 @@ export function* flattenItems (item: any): Generator<any> {
   }
 }
 
+export interface ParseChatSessionOptions {
+  /** Exports decode images. Listings only need image presence. */
+  images?: 'full' | 'count';
+}
+
 export function parseChatSession (
   sessionPath: string,
   raw: string,
   onReplayedState?: (state: unknown) => void,
+  options: ParseChatSessionOptions = {},
 ): ParsedSession {
+  const countImages = options.images === 'count';
+  const recordedImages = (value: unknown, location: Parameters<typeof collectRecordedImages>[1]) =>
+    countImages ? [] : collectRecordedImages(value, location);
   // Replay the chatSessions journal mutations to reconstruct final
   // request objects before deriving turn-level render nodes.
   const lines = raw.split(/\r?\n/).filter(Boolean);
@@ -254,7 +264,7 @@ export function parseChatSession (
     .map((request: any) => {
       const requestId = request?.requestId || `synthetic_request_${++syntheticRequestId}`;
       const promptText = messageText(request?.message).trim();
-      if (!promptText && !collectRecordedImages(request.variableData).length)
+      if (!promptText && !(countImages ? hasRecordedImage(request.variableData) : collectRecordedImages(request.variableData).length))
         return null;
 
       const nodes = [];
@@ -353,8 +363,8 @@ export function parseChatSession (
       if (node.type !== 'tool')
         continue;
       const images = [
-        ...collectRecordedImages(node.resultDetails, { sourceId: 'local-journal', requestId, toolCallId: node.toolCallId, field: 'resultDetails' }),
-        ...collectRecordedImages(request.result?.metadata?.toolCallResults?.[node.toolCallId], {
+        ...recordedImages(node.resultDetails, { sourceId: 'local-journal', requestId, toolCallId: node.toolCallId, field: 'resultDetails' }),
+        ...recordedImages(request.result?.metadata?.toolCallResults?.[node.toolCallId], {
           sourceId: 'local-journal', requestId, toolCallId: node.toolCallId, field: 'toolCallResults',
         }),
       ];
@@ -365,7 +375,7 @@ export function parseChatSession (
     for (const [id, result] of Object.entries(request.result?.metadata?.toolCallResults ?? {})) {
       if (nodes.some((node) => node.type === 'tool' && node.toolCallId === id))
         continue;
-      const images = collectRecordedImages(result, { sourceId: 'local-journal', requestId, toolCallId: id, field: 'toolCallResults' });
+      const images = recordedImages(result, { sourceId: 'local-journal', requestId, toolCallId: id, field: 'toolCallResults' });
       images.length && nodes.push({ type: 'note' as const, title: 'Recorded image result without a response tool record', images });
     }
     const prose = nodes.filter((node) => node.type === 'text' || node.type === 'ref');
@@ -404,7 +414,7 @@ export function parseChatSession (
       const requestError = typeof request?.result?.errorDetails?.message === 'string' ? request.result.errorDetails.message : '';
       return {
         requestId, ts: request?.timestamp ?? null, prompt: promptText, reasoning, prose, body,
-        promptImages: collectRecordedImages(request.variableData, { sourceId: 'local-journal', requestId, field: 'variableData' }),
+        promptImages: recordedImages(request.variableData, { sourceId: 'local-journal', requestId, field: 'variableData' }),
         toolNodes, todos, filesTouched, scalar, ...(requestError ? { requestError } : {}),
       };
     })
@@ -456,4 +466,22 @@ export function parseChatSession (
     editedFiles: [...editedFiles].sort((left, right) => COLLATOR.compare(left, right)),
     errors,
   };
+}
+
+interface CachedListingSession { bytes: Buffer; session: ParsedSession; state: unknown }
+const cachedListingSessions = new WeakMap<ListingFileCache, Map<string, CachedListingSession>>();
+
+/** Replays a Local journal once per listing run while export keeps the full image decoder. */
+export function parseListingChatSession (cache: ListingFileCache, file: string, bytes: Buffer, retainParsed = true) {
+  const sessions: Map<string, CachedListingSession> = cachedListingSessions.get(cache) ?? new Map();
+  cachedListingSessions.set(cache, sessions);
+  const cached = retainParsed ? sessions.get(file) : undefined;
+  if (cached?.bytes === bytes)
+    return cached;
+  let state: unknown;
+  const session = parseChatSession(file, new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+    (value) => { state = value; }, { images: 'count' });
+  const result: CachedListingSession = { bytes, session, state };
+  retainParsed && sessions.set(file, result);
+  return result;
 }

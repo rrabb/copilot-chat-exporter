@@ -3,6 +3,8 @@ import type { SessionListingOptions } from './listing-model.ts';
 import type { ConversationGroup } from './listing-model.ts';
 import { cleanCell, dateCell, diagnosticCounts, fit, groupOccurrences, ignoredCounts, localWorkspaceCounts, offsetLabel, parentKey, sessionType, shortIds } from './listing-model.ts';
 import { listingSourceLabel } from './listing-source-metadata.ts';
+import type { ListingEvidence } from './listing-evidence-types.ts';
+import { listingMetadataMap } from './listing-metadata.ts';
 
 const DIM = '\u001b[2m';
 const UNDIM = '\u001b[22m';
@@ -17,8 +19,10 @@ function consoleType (session: SessionOccurrence): string {
 export function formatSessionListing (
   occurrences: readonly SessionOccurrence[],
   options: SessionListingOptions = {},
+  evidence: ReadonlyMap<string, ListingEvidence> = new Map(),
 ): string {
   const groups = groupOccurrences(occurrences);
+  const metadata = listingMetadataMap(groups, evidence);
   const ignored = ignoredCounts(groups);
   const eligible = groups.filter((group) => group.visibility.status === 'included');
   const ids = shortIds(groups);
@@ -32,7 +36,8 @@ export function formatSessionListing (
   };
   const needle = options.find?.toLowerCase();
   const matches = (group: ConversationGroup) => !needle
-    || [group.representative.title, group.representative.sessionId, selectorOf(group), consoleType(group.representative)]
+    || [group.representative.title, group.representative.sessionId, selectorOf(group), consoleType(group.representative),
+      metadata.get(group.key)?.firstPrompt.value ?? '', metadata.get(group.key)?.workspace.value ?? '']
       .some((value) => value.toLowerCase().includes(needle));
   const pool = (options.showIgnored ? groups : eligible).filter(matches);
   const hiddenChildren = options.subagents ? [] : pool.filter(isChild);

@@ -1,9 +1,10 @@
-import { createReadStream, promises as fs, type Dirent, type Stats } from 'node:fs';
+import { promises as fs, type Dirent, type Stats } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { SessionOccurrence } from './sources.ts';
 import type { ListingEvidence } from './listing-evidence-types.ts';
 import { groupOccurrences } from './listing-model.ts';
+import { createListingFileCache, ListingFileChangedError, readListingFile, type ListingFileCache } from './listing-file-cache.ts';
 
 export interface StoragePart { name: string; bytes: number; count?: number }
 export interface StorageArtifact {
@@ -96,9 +97,9 @@ function databaseComposition (file: string, artifact: StorageArtifact): void {
   }
 }
 
-async function jsonlComposition (file: string, artifact: StorageArtifact): Promise<void> {
+async function jsonlComposition (file: string, artifact: StorageArtifact, cache: ListingFileCache): Promise<void> {
   const parts = new Map<string, StoragePart>();
-  let fragments: Buffer[] = [];
+  const bytes = (await readListingFile(cache, file)).bytes;
   const record = (line: Buffer, separator: number) => {
     let name = 'Blank lines';
     if (line.length) {
@@ -122,26 +123,20 @@ async function jsonlComposition (file: string, artifact: StorageArtifact): Promi
     part.count = (part.count ?? 0) + 1;
     parts.set(name, part);
   };
-  for await (const chunk of createReadStream(file)) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    let offset = 0;
-    let end: number;
-    while ((end = bytes.indexOf(10, offset)) !== -1) {
-      fragments.push(bytes.subarray(offset, end));
-      record(fragments.length === 1 ? fragments[0]! : Buffer.concat(fragments), 1);
-      fragments = [];
-      offset = end + 1;
-    }
-    offset < bytes.length && fragments.push(bytes.subarray(offset));
+  let offset = 0;
+  let end: number;
+  while ((end = bytes.indexOf(10, offset)) !== -1) {
+    record(bytes.subarray(offset, end), 1);
+    offset = end + 1;
   }
-  fragments.length && record(Buffer.concat(fragments), 0);
+  offset < bytes.length && record(bytes.subarray(offset), 0);
   artifact.parts = [...parts.values()].sort((a, b) => b.bytes - a.bytes);
   const invalid = parts.get('Invalid JSON record');
   invalid && (artifact.diagnostic = `${invalid.count} invalid JSON records found during composition analysis; conversation parsing is a separate check.`);
   artifact.measurement = 'Whole-file bytes grouped by recorded type/kind, including line separators. Categories are storage record types, not inferred prompt/response ownership.';
 }
 
-async function inspect (file: string, directories: ListingDirectoryCache): Promise<StorageArtifact> {
+async function inspect (file: string, directories: ListingDirectoryCache, fileCache: ListingFileCache): Promise<StorageArtifact> {
   const artifact: StorageArtifact = { path: file, kind: path.basename(file), state: 'missing', bytes: null, files: null, modified: null, parts: [], measurement: '' };
   try {
     const before = await fs.lstat(file);
@@ -210,7 +205,7 @@ async function inspect (file: string, directories: ListingDirectoryCache): Promi
       artifact.measurement = 'Physical file length at collection time.';
       const isDatabase = /\.(?:db|vscdb)$/iu.test(file);
       const walBefore = isDatabase ? await fileStamp(`${file}-wal`) : null;
-      /\.jsonl$/iu.test(file) && await jsonlComposition(file, artifact);
+      /\.jsonl$/iu.test(file) && await jsonlComposition(file, artifact, fileCache);
       isDatabase && databaseComposition(file, artifact);
       const after = await fs.stat(file);
       const walAfter = isDatabase ? await fileStamp(`${file}-wal`) : null;
@@ -222,8 +217,10 @@ async function inspect (file: string, directories: ListingDirectoryCache): Promi
       }
     }
   } catch (error) {
-    artifact.state = missing(error) ? 'missing' : 'unreadable';
-    artifact.diagnostic = describe(error);
+    artifact.state = error instanceof ListingFileChangedError ? 'changed' : missing(error) ? 'missing' : 'unreadable';
+    artifact.diagnostic = error instanceof ListingFileChangedError
+      ? 'File changed during storage analysis; composition omitted. Refresh for a stable measurement.'
+      : describe(error);
     artifact.parts = [];
     delete artifact.database;
   }
@@ -231,7 +228,7 @@ async function inspect (file: string, directories: ListingDirectoryCache): Promi
 }
 
 /** Collect each unique artifact once; renderers never access the filesystem. */
-export async function collectListingStorage (occurrences: readonly SessionOccurrence[], evidence: Map<string, ListingEvidence>, directories: ListingDirectoryCache = new Map()): Promise<void> {
+export async function collectListingStorage (occurrences: readonly SessionOccurrence[], evidence: Map<string, ListingEvidence>, directories: ListingDirectoryCache = new Map(), fileCache: ListingFileCache = createListingFileCache()): Promise<void> {
   const cache = new Map<string, Promise<StorageArtifact>>();
   const groups = groupOccurrences(occurrences);
   const groupKey = new Map(groups.flatMap((group) => group.occurrences.map((row) => [row.occurrenceId, group.key] as const)));
@@ -280,7 +277,7 @@ export async function collectListingStorage (occurrences: readonly SessionOccurr
     for (const file of paths) {
       let task = cache.get(file);
       if (!task) {
-        task = inspect(file, directories);
+        task = inspect(file, directories, fileCache);
         cache.set(file, task);
       }
       const artifact = await task;
