@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { collectListingStorage } from '../src/session/listing-storage.ts';
+import { collectListingStorage, readListingDirectory } from '../src/session/listing-storage.ts';
 import { renderDetailedSource, referenceBasis, storageBytes } from '../src/session/detailed-source.ts';
 import { groupOccurrences } from '../src/session/listing-model.ts';
 import { detailedEvidence, detailedOccurrence } from './detailed-listing-fixture.ts';
@@ -66,6 +66,23 @@ test('JSONL composition measures recorded bytes including CRLF, Unicode, blanks 
   assert.equal(item.parts.find((part) => part.name === 'Invalid JSON record')?.count, 1);
   assert.ok(data.diagnostics.some((item) => item.description.includes('invalid JSON')));
   assert.ok(item.parts.some((part) => part.name === 'Journal push / truncate mutation'));
+});
+
+test('directory listings are reused while unchanged', async (context) => {
+  const { root } = await fixture(context);
+  const directory = path.join(root, 'cached-directory');
+  await fs.mkdir(directory);
+  await fs.writeFile(path.join(directory, 'one'), 'one');
+  const original = fs.readdir;
+  let reads = 0;
+  context.mock.method(fs, 'readdir', async (candidate: string, options: { withFileTypes: true }) => {
+    candidate === directory && reads++;
+    return original(candidate, options);
+  });
+  const cache = new Map();
+  await readListingDirectory(cache, directory);
+  await readListingDirectory(cache, directory);
+  assert.equal(reads, 1);
 });
 
 test('related directories have measured composition and repeated workspace artifacts reuse cached results', async (context) => {

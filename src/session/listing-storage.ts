@@ -1,4 +1,4 @@
-import { createReadStream, promises as fs } from 'node:fs';
+import { createReadStream, promises as fs, type Dirent, type Stats } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { SessionOccurrence } from './sources.ts';
@@ -21,6 +21,34 @@ export interface StorageArtifact {
 }
 
 const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
+export interface ListingDirectorySnapshot { entries: Dirent[]; stat: Stats }
+export type ListingDirectoryCache = Map<string, Promise<ListingDirectorySnapshot>>;
+async function readListingDirectoryUncached (folder: string): Promise<ListingDirectorySnapshot> {
+  const stat = await fs.lstat(folder);
+  if (!stat.isDirectory() || stat.isSymbolicLink())
+    throw new Error(`Directory link or unsupported file kind not followed: ${folder}`);
+  return { entries: await fs.readdir(folder, { withFileTypes: true }), stat };
+}
+export async function readListingDirectory (cache: ListingDirectoryCache, folder: string): Promise<ListingDirectorySnapshot> {
+  let cached = cache.get(folder);
+  if (!cached) {
+    cached = readListingDirectoryUncached(folder);
+    cache.set(folder, cached);
+  }
+  try {
+    const result = await cached;
+    const current = await fs.lstat(folder);
+    if (current.isDirectory() && !current.isSymbolicLink()
+      && current.size === result.stat.size && current.mtimeMs === result.stat.mtimeMs)
+      return result;
+    if (cache.get(folder) === cached)
+      cache.delete(folder);
+    return readListingDirectory(cache, folder);
+  } catch (error) {
+    cache.get(folder) === cached && cache.delete(folder);
+    throw error;
+  }
+}
 const missing = (error: unknown) => error instanceof Error && 'code' in error && error.code === 'ENOENT';
 async function fileStamp (file: string): Promise<string | null> {
   try {
@@ -113,7 +141,7 @@ async function jsonlComposition (file: string, artifact: StorageArtifact): Promi
   artifact.measurement = 'Whole-file bytes grouped by recorded type/kind, including line separators. Categories are storage record types, not inferred prompt/response ownership.';
 }
 
-async function inspect (file: string): Promise<StorageArtifact> {
+async function inspect (file: string, directories: ListingDirectoryCache): Promise<StorageArtifact> {
   const artifact: StorageArtifact = { path: file, kind: path.basename(file), state: 'missing', bytes: null, files: null, modified: null, parts: [], measurement: '' };
   try {
     const before = await fs.lstat(file);
@@ -132,13 +160,12 @@ async function inspect (file: string): Promise<StorageArtifact> {
         return stat.size;
       };
       const walk = async (folder: string): Promise<{ bytes: number; files: number }> => {
-        const stat = await fs.lstat(folder);
-        if (!stat.isDirectory() || stat.isSymbolicLink())
-          throw new Error(`Artifact is not a regular directory: ${folder}`);
+        const listing = await readListingDirectory(directories, folder);
+        const stat = listing.stat;
         stamps.set(folder, { size: stat.size, modified: stat.mtimeMs, directory: true });
         let bytes = 0;
         let files = 0;
-        for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
+        for (const entry of listing.entries) {
           const child = path.join(folder, entry.name);
           if (entry.isSymbolicLink())
             throw new Error(`Storage link not followed: ${child}`);
@@ -153,7 +180,8 @@ async function inspect (file: string): Promise<StorageArtifact> {
         }
         return { bytes, files };
       };
-      for (const entry of await fs.readdir(file, { withFileTypes: true })) {
+      const root = await readListingDirectory(directories, file);
+      for (const entry of root.entries) {
         const child = path.join(file, entry.name);
         if (entry.isSymbolicLink())
           throw new Error(`Storage link not followed: ${child}`);
@@ -203,7 +231,7 @@ async function inspect (file: string): Promise<StorageArtifact> {
 }
 
 /** Collect each unique artifact once; renderers never access the filesystem. */
-export async function collectListingStorage (occurrences: readonly SessionOccurrence[], evidence: Map<string, ListingEvidence>): Promise<void> {
+export async function collectListingStorage (occurrences: readonly SessionOccurrence[], evidence: Map<string, ListingEvidence>, directories: ListingDirectoryCache = new Map()): Promise<void> {
   const cache = new Map<string, Promise<StorageArtifact>>();
   const groups = groupOccurrences(occurrences);
   const groupKey = new Map(groups.flatMap((group) => group.occurrences.map((row) => [row.occurrenceId, group.key] as const)));
@@ -230,8 +258,8 @@ export async function collectListingStorage (occurrences: readonly SessionOccurr
         // Only the recorded identity route is shown as evidence, not a guessed database chain.
         const folder = path.dirname(source.path);
         try {
-          for (const entry of await fs.readdir(folder))
-            paths.add(path.join(folder, entry));
+          for (const entry of (await readListingDirectory(directories, folder)).entries)
+            paths.add(path.join(folder, entry.name));
         } catch (error) {
           data.diagnostics.push({ path: folder, description: `SDK artifact enumeration: ${describe(error)}` });
         }
@@ -252,7 +280,7 @@ export async function collectListingStorage (occurrences: readonly SessionOccurr
     for (const file of paths) {
       let task = cache.get(file);
       if (!task) {
-        task = inspect(file);
+        task = inspect(file, directories);
         cache.set(file, task);
       }
       const artifact = await task;

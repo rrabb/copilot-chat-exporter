@@ -81,6 +81,20 @@ The listing may parse complete session records. It doesn't need to render every 
 7. Add timing and privacy-safe metadata fixtures.
 8. Run focused listing tests and `pnpm run verify`.
 
+## Performance findings 261208
+
+**Observed here:** the detailed listing took 60.8 s and the basic listing 12.0 s on 692 conversations. Detailed mode read 7.4 GB and read each of 198 SDK logs three times (inventory, enrichment, storage). HTML building took about 1% and redaction 0.18%. Probes are in `temp-tool-output\261208-perf\`.
+
+| Rank | Hotspot | CPU time |
+| ---: | --- | ---: |
+| 1 | Repeated failed-tool lookup in `sdkListingTurns` | 13.6 s |
+| 2 | Recursive Local image discovery | 12.0 s |
+| 3 | Full SDK event parsing | 10.2 s |
+| 4 | Garbage collection | 7.9 s |
+| 5 | Third JSONL parse for storage composition | 6.0 s |
+
+Planned order: index failed tool IDs (S), then one shared parse for inventory, enrichment and storage (M), then a metadata cache keyed by path, size, mtime and parser version (M). Image discovery needs its own look. Keep redaction as is.
+
 ## References
 
 - [Approved identity model](notes/WI-089/copilot-session-storage-research-261207.md#approved-identity-model-261208)

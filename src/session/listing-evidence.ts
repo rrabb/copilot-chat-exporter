@@ -11,7 +11,7 @@ import type { SdkEvent } from './sdk-events.ts';
 import type { SessionOccurrence, SdkEventSource } from './sources.ts';
 import type { ListingEvidence, ListingTurnEvidence, ListingArtifactLocation } from './listing-evidence-types.ts';
 import { localListingChanges, listingToolChanges, incompleteLocalListingEdits, listingRecordedItems } from './listing-edits.ts';
-import { collectListingStorage } from './listing-storage.ts';
+import { collectListingStorage, readListingDirectory, type ListingDirectoryCache } from './listing-storage.ts';
 
 function describe (error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -139,7 +139,7 @@ async function history (evidence: ListingEvidence, journal: string, id: string, 
   }
   evidence.history = { state: ids.size ? 'recorded' : 'empty', turns: ids.size, path: file };
 }
-async function artifacts (evidence: ListingEvidence, workspace: string, id: string, journal: string) {
+async function artifacts (evidence: ListingEvidence, workspace: string, id: string, journal: string, directories: ListingDirectoryCache) {
   const copilot = path.join(workspace, 'GitHub.copilot-chat');
   const locations: { kind: string; path: string; form: 'file' | 'directory' }[] = [
     { kind: 'journal', path: journal, form: 'file' },
@@ -155,7 +155,9 @@ async function artifacts (evidence: ListingEvidence, workspace: string, id: stri
     let files = 0;
     let present = false;
     const walk = async (folder: string): Promise<void> => {
-      for (const entry of (await fs.readdir(folder, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+      const entries = [...(await readListingDirectory(directories, folder)).entries]
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
         const file = path.join(folder, entry.name);
         if (entry.isSymbolicLink())
           throw new Error(`Artifact link not followed: ${file}. Directory size is unknown.`);
@@ -197,6 +199,9 @@ async function artifacts (evidence: ListingEvidence, workspace: string, id: stri
 
 export function sdkListingTurns (all: readonly SdkEvent[], source: SdkEventSource): ListingTurnEvidence[] {
   const scoped = eventsInScope(all, source.scope);
+  const failedToolCallIds = new Set(scoped.flatMap((event) =>
+    event.type === 'tool.execution_complete' && event.data.success === false
+      && typeof event.data.toolCallId === 'string' ? [event.data.toolCallId] : []));
   const prompts = scoped.filter((event) => event.type === 'user.message'
     && typeof event.data.content === 'string' && event.data.content.trim()
     && (source.scope.kind === 'subagent' || event.data.source === undefined || event.data.source === ''
@@ -210,8 +215,7 @@ export function sdkListingTurns (all: readonly SdkEvent[], source: SdkEventSourc
     if (seenCalls.has(toolCallId))
       return [];
     seenCalls.add(toolCallId);
-    if (scoped.some((other) => other.type === 'tool.execution_complete'
-      && other.data.toolCallId === toolCallId && other.data.success === false))
+    if (failedToolCallIds.has(toolCallId))
       return [];
     return listingToolChanges(event.data.toolName, event.data.arguments, `events.line:${event.line}`);
   });
@@ -345,6 +349,7 @@ export async function collectListingEvidence (occurrences: readonly SessionOccur
   const indexes = new Map<string, ReturnType<typeof readChatIndex>>();
   const logs = new Map<string, { log: Awaited<ReturnType<typeof readSdkEvents>>; size: number; mtime: number }>();
   const logUsage = new Map<string, LogUsage>();
+  const directories: ListingDirectoryCache = new Map();
   for (const occurrence of occurrences) {
     const evidence = emptyEvidence();
     result.set(occurrence.occurrenceId, evidence);
@@ -418,7 +423,7 @@ export async function collectListingEvidence (occurrences: readonly SessionOccur
         evidence.flags.push(...session.census.unhandled.map(([kind, count]) => `unhandled:${kind}=${count}`),
           ...session.census.unrecognizedToolData.map(([kind, count]) => `unrecognized-tool:${kind}=${count}`));
         await history(evidence, source.path, source.sessionId, new Set(requests.keys()));
-        await artifacts(evidence, provenance.workspaceStoragePath, source.sessionId, source.path);
+        await artifacts(evidence, provenance.workspaceStoragePath, source.sessionId, source.path, directories);
       } else {
         let cached = logs.get(source.path);
         if (!cached) {
@@ -550,6 +555,6 @@ export async function collectListingEvidence (occurrences: readonly SessionOccur
       }
     }
   }
-  await collectListingStorage(occurrences, result);
+  await collectListingStorage(occurrences, result, directories);
   return result;
 }
