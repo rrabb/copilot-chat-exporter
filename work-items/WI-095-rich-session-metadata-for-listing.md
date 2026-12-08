@@ -95,6 +95,8 @@ The listing may parse complete session records. It doesn't need to render every 
 
 Planned order: index failed tool IDs (S), then one shared parse for inventory, enrichment and storage (M), then a metadata cache keyed by path, size, mtime and parser version (M). Image discovery needs its own look. Keep redaction as is.
 
+**Phase 1 done 261208:** image detection without decoding, one read per log per run, and a shared metadata record (title, prompt previews, workspace, models, dates, counts, log bytes) with source and confidence. `--find` also searches prompts and workspace. Detailed listing 44.9 s → 31.1 s (6.9 → 2.4 GiB read). Basic listing 12.5 s → 11.6 s. `pnpm run verify` 951 of 951. Next: phase 2, a cache that stores only numbers and IDs, read incrementally from the last byte position, with `--no-cache` and `--clear-cache`. Cleanup fields come after.
+
 ## References
 
 - [Approved identity model](notes/WI-089/copilot-session-storage-research-261207.md#approved-identity-model-261208)
