@@ -579,3 +579,77 @@ test('HTML embeds only selected conversations', () => {
   assert.match(html, /Selected title/u);
   assert.doesNotMatch(html, /Excluded title/u);
 });
+
+
+test('workspace matching uses normalized workspace, project and branch values and excludes unknown rows', () => {
+  const workspace = localOccurrence('workspace', {
+    provenance: { userDataRoot: 'C:\\Code', workspaceStoragePath: 'C:\\Code\\User\\workspaceStorage\\workspace',
+      workspaceIdentity: { kind: 'folder', uri: 'file:///C:/Projects/Copilot-Chat-Exporter' } },
+  });
+  const project = localOccurrence('project', { title: 'Project row', provider: 'copilot-app', route: 'app-catalog',
+    backing: { status: 'unresolved', reason: 'catalog item has no backing' },
+    appCatalog: { databasePath: 'C:\\data.db', sessionType: 'chat', archived: false, archivedAt: null,
+      createdAt: null, updatedAt: null, parentId: null,
+      workspaces: [{ id: 'w', projectId: 'p', projectName: 'Exporter-Core', workspaceName: 'Exporter workspace',
+        path: 'C:\\Projects\\Exporter', branch: 'agents/feature-work' }] },
+  });
+  const unknown = localOccurrence('unknown-workspace', {
+    title: 'Unknown row', provenance: { userDataRoot: 'C:\\Code', workspaceStoragePath: 'C:\\Code\\User\\workspaceStorage\\unknown' },
+  });
+  const evidence = new Map([
+    [workspace.occurrenceId, detailedEvidence({ context: [
+      { field: 'git_root', value: 'C:\\src\\Exporter-Repository', source: 'workspace.yaml' },
+      { field: 'branch', value: 'agents/WORKSPACE-branch', source: 'workspace.yaml' },
+    ] })],
+  ]);
+  for (const query of ['copilot-chat-exporter', 'exporter-repository', 'workspace-branch']) {
+    const selection = selectListingSessions([workspace, project, unknown], { workspaces: [query.toUpperCase()] }, evidence);
+    assert.deepEqual(selection.selectedGroups.map((group) => group.representative.sessionId), ['workspace']);
+  }
+  const projectSelection = selectListingSessions([workspace, project, unknown], { workspaces: ['exporter-core', 'feature-work'] }, evidence);
+  assert.deepEqual(projectSelection.selectedGroups.map((group) => group.representative.sessionId), ['project']);
+});
+
+test('size filters sum unique conversation backings and unknown sizes never match', () => {
+  const id = '11111111-2222-4333-8444-555555555555';
+  const first = localOccurrence(id, { occurrenceId: 'first' });
+  const second = localOccurrence(id, {
+    occurrenceId: 'second',
+    localJournalPath: 'C:\\Other\\same.jsonl',
+    provenance: { userDataRoot: 'C:\\Code', workspaceStoragePath: 'C:\\Other' },
+    backing: { status: 'verified', source: {
+      kind: 'local-journal', sessionId: id, path: 'C:\\Other\\same.jsonl', schemaVersion: 3, sha256: id,
+      provenance: { userDataRoot: 'C:\\Code', workspaceStoragePath: 'C:\\Other' },
+    } },
+  });
+  const unknown = localOccurrence('unknown-size');
+  const evidence = new Map([
+    [first.occurrenceId, detailedEvidence({ bytes: 1024 })],
+    [second.occurrenceId, detailedEvidence({ bytes: 1536 })],
+  ]);
+  const selection = selectListingSessions([first, second, unknown], { minSize: '2.5KB' }, evidence);
+  assert.equal(selection.selectedGroups.length, 1);
+  assert.equal(selection.sizes.get(selection.selectedGroups[0]!.key)?.bytes, 2560);
+  assert.equal(selection.sizes.get(selection.selectedGroups[0]!.key)?.complete, true);
+  assert.equal(selectListingSessions([first, second, unknown], { maxSize: '1KB' }, evidence).selectedGroups.length, 0);
+});
+
+test('exportability split follows exact selectors and scope banner names every added filter', () => {
+  const ready = localOccurrence('ready', { title: 'Ready chat', activityTimestamp: 20 });
+  const appOnly = localOccurrence('app-only', {
+    title: 'App-only chat', provider: 'copilot-app', route: 'app-catalog', execution: 'cloud', activityTimestamp: 10,
+    backing: { status: 'unresolved', reason: 'catalog item has no backing' },
+  });
+  const exportable = selectListingSessions([ready, appOnly], { exportable: true });
+  const notExportable = selectListingSessions([ready, appOnly], { exportable: false });
+  assert.deepEqual(exportable.selectedGroups.map((group) => group.representative.sessionId), ['ready']);
+  assert.deepEqual(notExportable.selectedGroups.map((group) => group.representative.sessionId), ['app-only']);
+  const banner = listingScopeBanner(notExportable, {
+    workspaces: ['alpha'], minSize: '500KB', maxSize: '10MB', exportable: false,
+  });
+  assert.match(banner, /workspace: alpha/u);
+  assert.match(banner, /min size 500KB/u);
+  assert.match(banner, /max size 10MB/u);
+  assert.match(banner, /not exportable/u);
+  assert.match(formatSessionListing([ready, appOnly], { exportable: false }), /cloud storage.*local exportable backing/iu);
+});

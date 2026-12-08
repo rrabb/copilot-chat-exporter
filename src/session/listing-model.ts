@@ -25,6 +25,11 @@ export interface SessionListingOptions {
   dateField?: 'updated' | 'created';
   clients?: readonly string[];
   kinds?: readonly string[];
+  workspaces?: readonly string[];
+  minSize?: string;
+  maxSize?: string;
+  /** True selects exportable conversations. False selects conversations without an exact selector. */
+  exportable?: boolean;
 }
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;

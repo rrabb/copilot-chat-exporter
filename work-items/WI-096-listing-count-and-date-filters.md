@@ -86,3 +86,5 @@ Built with one shared selection step for all three outputs: merge duplicates, vi
 Real data: `--limit 50` 50 of 210 in 11.2 s; `--client copilot-app` 14 of 14; `--past 2d` 8 of 8; `--report-dir` 21.5 s. `pnpm run verify` 963 of 963.
 
 Deferred ideas: filters for archive, execution, backing status and workspace; shell completion. Skip month or year units for `--past`.
+
+**Extras added 261208:** `--workspace`, `--min-size`/`--max-size` (1024-based units, unknown size never matches), `--exportable`/`--not-exportable`, `--open` and `CCE_USER_DATA_ROOT` (the flag wins). Real data: `--min-size 20MB` 38 chats, `--not-exportable` 31, `--workspace copilot-chat-exporter --past 7d` 6. `pnpm run verify` 972 of 972.

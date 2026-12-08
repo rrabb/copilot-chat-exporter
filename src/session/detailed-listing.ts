@@ -21,7 +21,7 @@ import { sumKnown } from './usage-figures.ts';
 import type { ListingUsageMetric } from './listing-usage.ts';
 import { detailedSearchAttribute, detailedTitleAttribute } from './detailed-search.ts';
 import { listingMetadataMap } from './listing-metadata.ts';
-import { listingScopeBanner, selectListingSessions } from './listing-selection.ts';
+import { listingConversationExportability, listingScopeBanner, selectListingSessions } from './listing-selection.ts';
 import type { ListingSelection } from './listing-selection.ts';
 
 const safe = (value: string) => html(redactText(value).text);
@@ -339,7 +339,8 @@ export function formatDetailedSessionListingHtml (
       : sdkMain ? row.selector ?? row.sessionId : ids.get(group.key) ?? row.sessionId;
     const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
     const command = `copilot-chat-export ${quote(selector)} --user-data-root ${quote(row.provenance.userDataRoot)}`;
-    const readiness = appOnly ? 'Listing only; Copilot app export is not implemented'
+    const exportability = listingConversationExportability(group);
+    const readiness = !exportability.exportable ? exportability.reason
       : sdkMain ? data?.state === 'changed' ? 'Source changed; refresh before export' : 'Agent MD export supported (main conversation)'
       : !local ? row.backing.status === 'verified' ? 'Sub-agent: exported inside its parent chat' : 'No verified export backing'
         : data?.state === 'changed' ? 'Source changed; refresh before export' : exact ? 'Local export: exact path required' : 'Local MD export supported';

@@ -4,6 +4,8 @@ import { groupOccurrences, sessionType, shortIds } from './listing-model.ts';
 import { listingMetadataMap } from './listing-metadata.ts';
 import { listingSourceLabel } from './listing-source-metadata.ts';
 import type { SessionOccurrence } from './sources.ts';
+import { sessionSourceMetadata } from './session-source-metadata.ts';
+import { parseListingByteSize } from './listing-size.ts';
 
 export const LISTING_CLIENT_FILTERS = [
   'vscode', 'vscode-local', 'vscode-agent-host', 'copilot-cli', 'copilot-app', 'external', 'unknown',
@@ -14,12 +16,19 @@ export interface ListingSelectionDate {
   timestamp: number | null;
   basis: string | null;
 }
+export interface ListingConversationSize {
+  bytes: number | null;
+  complete: boolean;
+  backings: number;
+  measuredBackings: number;
+}
 export interface ListingSelection {
   groups: ConversationGroup[];
   selectedGroups: ConversationGroup[];
   occurrences: SessionOccurrence[];
   ids: Map<string, string>;
   dates: Map<string, ListingSelectionDate>;
+  sizes: Map<string, ListingConversationSize>;
   inventoryOccurrences: number;
   inventoryConversations: number;
   eligibleConversations: number;
@@ -132,6 +141,71 @@ function matchesKind (group: ConversationGroup, kinds: ReadonlySet<string>): boo
   });
 }
 
+
+function workspaceSearchValues (
+  group: ConversationGroup,
+  metadata: ReturnType<typeof listingMetadataMap>,
+): string[] {
+  const rich = metadata.get(group.key);
+  return [...new Set([
+    rich?.workspace.value ?? '', rich?.repository.value ?? '', rich?.branch.value ?? '',
+    ...group.occurrences.flatMap((row) => [
+      row.provenance.workspaceIdentity?.uri ?? '',
+      ...(row.appCatalog?.workspaces.flatMap((workspace) => [
+        workspace.workspaceName ?? '', workspace.projectName ?? '', workspace.path ?? '', workspace.branch ?? '',
+      ]) ?? []),
+    ]),
+  ].filter(Boolean).flatMap((value) => {
+    try { return [value.toLocaleLowerCase(), decodeURI(value).toLocaleLowerCase()]; }
+    catch { return [value.toLocaleLowerCase()]; }
+  }))];
+}
+
+function matchesWorkspace (group: ConversationGroup, queries: ReadonlySet<string>,
+  metadata: ReturnType<typeof listingMetadataMap>): boolean {
+  if (!queries.size)
+    return true;
+  const values = workspaceSearchValues(group, metadata);
+  return values.length > 0 && [...queries].some((query) => values.some((value) => value.includes(query)));
+}
+
+export function listingConversationExportability (group: ConversationGroup): { exportable: boolean; reason: string } {
+  const exact = group.occurrences.some((row) => sessionSourceMetadata(row).selector.value !== null);
+  if (exact)
+    return { exportable: true, reason: 'A unique, verified export selector is available.' };
+  if (group.occurrences.some((row) => row.execution === 'cloud' && row.route !== 'journal-enumeration'))
+    return { exportable: false, reason: 'The conversation runs in cloud storage and has no local exportable backing.' };
+  if (group.occurrences.some((row) => row.route === 'app-catalog'))
+    return { exportable: false, reason: 'Listing only; Copilot app export is not implemented. This catalog item has no verified local backing.' };
+  const reasons = [...new Set(group.occurrences.flatMap((row) => row.backing.status === 'verified'
+    ? [] : [row.backing.reason]))];
+  return { exportable: false, reason: reasons.join(' ') || 'No unique, verified export selector is available.' };
+}
+
+function conversationSize (
+  group: ConversationGroup,
+  evidence: ReadonlyMap<string, ListingEvidence>,
+): ListingConversationSize {
+  const values = new Map<string, number | null>();
+  for (const row of group.occurrences) {
+    if (row.backing.status !== 'verified')
+      continue;
+    const source = row.backing.source;
+    const key = source.kind === 'sdk-events'
+      ? `${source.path}:${source.scope.kind === 'main' ? 'main' : source.scope.agentId}` : source.path;
+    const bytes = evidence.get(row.occurrenceId)?.bytes ?? null;
+    if (!values.has(key) || values.get(key) === null)
+      values.set(key, bytes);
+  }
+  const measured = [...values.values()].filter((value): value is number => value !== null && Number.isSafeInteger(value));
+  return {
+    bytes: measured.length ? measured.reduce((sum, value) => sum + value, 0) : null,
+    complete: values.size > 0 && measured.length === values.size,
+    backings: values.size,
+    measuredBackings: measured.length,
+  };
+}
+
 function groupSearchText (
   group: ConversationGroup,
   ids: ReadonlyMap<string, string>,
@@ -160,6 +234,16 @@ export function selectListingSessions (
   const needle = options.find?.trim().toLocaleLowerCase() ?? '';
   const clients = lowerValues(options.clients);
   const kinds = lowerValues(options.kinds);
+  const workspaces = lowerValues(options.workspaces);
+  const minSize = options.minSize === undefined ? null : parseListingByteSize(options.minSize);
+  const maxSize = options.maxSize === undefined ? null : parseListingByteSize(options.maxSize);
+  const sizes = new Map(groups.map((group) => [group.key, conversationSize(group, evidence)]));
+  if (minSize === null && options.minSize !== undefined)
+    throw new Error(`Invalid --min-size: ${options.minSize}.`);
+  if (maxSize === null && options.maxSize !== undefined)
+    throw new Error(`Invalid --max-size: ${options.maxSize}.`);
+  if (minSize !== null && maxSize !== null && minSize > maxSize)
+    throw new Error('--min-size cannot be greater than --max-size.');
   const since = options.since === undefined ? null : parseCalendarDay(options.since);
   const until = options.until === undefined ? null : parseCalendarDay(options.until);
   const past = options.past === undefined ? null : parsePastDuration(options.past);
@@ -178,7 +262,18 @@ export function selectListingSessions (
   const matching = pool.filter((group) => {
     if (needle && !groupSearchText(group, ids, metadata).includes(needle))
       return false;
-    if (!matchesClient(group, clients) || !matchesKind(group, kinds))
+    if (!matchesClient(group, clients) || !matchesKind(group, kinds)
+      || !matchesWorkspace(group, workspaces, metadata))
+      return false;
+    const exportable = listingConversationExportability(group).exportable;
+    if (options.exportable === true && !exportable)
+      return false;
+    if (options.exportable === false && exportable)
+      return false;
+    const size = sizes.get(group.key)!.bytes;
+    if ((minSize !== null || maxSize !== null) && size === null)
+      return false;
+    if ((minSize !== null && size! < minSize) || (maxSize !== null && size! > maxSize))
       return false;
     const timestamp = dates.get(group.key)!.timestamp;
     if (!bounded)
@@ -194,7 +289,7 @@ export function selectListingSessions (
   const limit = options.limit ?? (options.last25 ? 25 : null);
   const selectedGroups = limit === null ? matching : matching.slice(0, limit);
   return {
-    groups, selectedGroups, occurrences: selectedGroups.flatMap((group) => group.occurrences), ids, dates,
+    groups, selectedGroups, occurrences: selectedGroups.flatMap((group) => group.occurrences), ids, dates, sizes,
     inventoryOccurrences: occurrences.length,
     inventoryConversations: groups.length,
     eligibleConversations: pool.length,
@@ -224,6 +319,11 @@ export function listingScopeBanner (selection: ListingSelection, options: Sessio
   const details = [
     options.clients?.length ? `client: ${options.clients.join(',')}` : '',
     options.kinds?.length ? `kind: ${options.kinds.join(',')}` : '',
+    options.workspaces?.length ? `workspace: ${options.workspaces.join(',')}` : '',
+    options.minSize ? `min size ${options.minSize}` : '',
+    options.maxSize ? `max size ${options.maxSize}` : '',
+    options.exportable === true ? 'exportable' : '',
+    options.exportable === false ? 'not exportable' : '',
     options.find ? `find: ${options.find}` : '',
     options.since ? `since ${options.since}` : '',
     options.until ? `until ${options.until}` : '',

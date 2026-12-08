@@ -5,6 +5,7 @@
 // It returns a result rather than printing or exiting, per the rule that only `cli.ts` does that.
 
 import type { ToolGroupOrder } from './types.ts';
+import { parseListingByteSize } from './session/listing-size.ts';
 
 export interface CliOptions {
   help: boolean;
@@ -20,6 +21,12 @@ export interface CliOptions {
   dateField: 'updated' | 'created';
   clients: string[];
   kinds: string[];
+  workspaces: string[];
+  minSize: string | null;
+  maxSize: string | null;
+  exportable: boolean;
+  notExportable: boolean;
+  open: boolean;
   fullIds: boolean;
   subagents: boolean;
   find: string | null;
@@ -63,6 +70,7 @@ export type ParsedArgs =
 const BOOLEAN_FLAGS = new Set([
   '--help', '--list', '--info', '--full', '--current', '--overwrite', '--verify', '--audit', '--explain', '--strict', '--json',
   '--show-ignored', '--last25', '--full-ids', '--subagents', '--no-html', '--detailed', '--compressed',
+  '--exportable', '--not-exportable', '--open',
   '--keep-source', '--keep-source-on-problem', '--cache', '--clean', '--dry-run', '--yes', '--include-corpus',
 ]);
 
@@ -80,6 +88,9 @@ const VALUE_FLAGS: Record<string, string> = {
   '--date-field': '--date-field updated|created',
   '--client': '--client <value[,value]>',
   '--kind': '--kind <value[,value]>',
+  '--workspace': '--workspace <text[,text]>',
+  '--min-size': '--min-size <size>',
+  '--max-size': '--max-size <size>',
   '--find': '--find <text>',
   '--compression': '--compression gzip|brotli',
   '--golden': '--golden check|update',
@@ -107,9 +118,9 @@ export function parseArgs (argv: string[]): ParsedArgs {
       const value = argv[i + 1];
       if (!value || value.startsWith('--'))
         return { ok: false, error: `Usage: ${VALUE_FLAGS[arg]}` };
-      if (values.has(arg))
+      if (values.has(arg) && arg !== '--workspace')
         return { ok: false, error: `Option '${arg}' was supplied more than once.` };
-      values.set(arg, value);
+      values.set(arg, values.has(arg) ? `${values.get(arg)},${value}` : value);
       i += 1;
       continue;
     }
@@ -171,6 +182,21 @@ export function parseArgs (argv: string[]): ParsedArgs {
     return { ok: false, error: 'Usage: --date-field updated|created' };
   const clients = csvValues('--client');
   const kinds = csvValues('--kind');
+  const workspaces = csvValues('--workspace');
+  if (values.has('--workspace') && workspaces.some((value) => !value))
+    return { ok: false, error: 'Usage: --workspace <text[,text]>' };
+  const minSize = values.get('--min-size');
+  const maxSize = values.get('--max-size');
+  const minBytes = minSize === undefined ? null : parseListingByteSize(minSize);
+  const maxBytes = maxSize === undefined ? null : parseListingByteSize(maxSize);
+  if (minSize !== undefined && minBytes === null)
+    return { ok: false, error: 'Invalid --min-size. Use bytes or KB, MB, GB, KiB, MiB or GiB.' };
+  if (maxSize !== undefined && maxBytes === null)
+    return { ok: false, error: 'Invalid --max-size. Use bytes or KB, MB, GB, KiB, MiB or GiB.' };
+  if (minBytes !== null && maxBytes !== null && minBytes > maxBytes)
+    return { ok: false, error: '--min-size cannot be greater than --max-size.' };
+  if (booleans.has('--exportable') && booleans.has('--not-exportable'))
+    return { ok: false, error: '--exportable cannot be combined with --not-exportable.' };
   const validClients = new Set(['vscode', 'vscode-local', 'vscode-agent-host', 'copilot-cli', 'copilot-app', 'external', 'unknown']);
   const validKinds = new Set(['chat', 'agent-session', 'project', 'cli-session', 'sub-agent']);
   if (values.has('--client') && clients.some((value) => !value || !validClients.has(value)))
@@ -205,8 +231,9 @@ export function parseArgs (argv: string[]): ParsedArgs {
     return { ok: false, error: '--info --current accepts no session positional.' };
   if ((booleans.has('--show-ignored') || booleans.has('--last25') || booleans.has('--full-ids')
     || booleans.has('--subagents') || values.has('--find') || values.has('--limit') || values.has('--since') || values.has('--until')
-    || values.has('--past') || values.has('--date-field') || values.has('--client') || values.has('--kind') || values.has('--report-dir')
-    || booleans.has('--no-html') || booleans.has('--detailed') || booleans.has('--compressed') || values.has('--compression') || values.has('--html-output')) && !listRequested)
+    || values.has('--past') || values.has('--date-field') || values.has('--client') || values.has('--kind') || values.has('--workspace')
+    || values.has('--min-size') || values.has('--max-size') || booleans.has('--exportable') || booleans.has('--not-exportable')
+    || booleans.has('--open') || values.has('--report-dir') || booleans.has('--no-html') || booleans.has('--detailed') || booleans.has('--compressed') || values.has('--compression') || values.has('--html-output')) && !listRequested)
     return { ok: false, error: 'Listing options are available only when listing sessions.' };
   const compression = values.get('--compression');
   if (compression !== undefined && compression !== 'gzip' && compression !== 'brotli')
@@ -219,6 +246,8 @@ export function parseArgs (argv: string[]): ParsedArgs {
     return { ok: false, error: '--compressed / --compression cannot be combined with --no-html.' };
   if (booleans.has('--no-html') && values.has('--html-output'))
     return { ok: false, error: '--no-html cannot be combined with --html-output.' };
+  if (booleans.has('--open') && booleans.has('--no-html') && !values.has('--report-dir'))
+    return { ok: false, error: '--open requires an HTML report and cannot be combined with --no-html without --report-dir.' };
   if (values.has('--report-dir') && (booleans.has('--no-html') || values.has('--html-output') || booleans.has('--detailed')
     || booleans.has('--compressed') || values.has('--compression')))
     return { ok: false, error: '--report-dir writes all listing outputs and cannot be combined with --html-output, --no-html, --detailed or compression.' };
@@ -259,6 +288,12 @@ export function parseArgs (argv: string[]): ParsedArgs {
       dateField: dateField as CliOptions['dateField'],
       clients: values.has('--client') ? clients : [],
       kinds: values.has('--kind') ? kinds : [],
+      workspaces: values.has('--workspace') ? workspaces : [],
+      minSize: minSize ?? null,
+      maxSize: maxSize ?? null,
+      exportable: booleans.has('--exportable'),
+      notExportable: booleans.has('--not-exportable'),
+      open: booleans.has('--open'),
       fullIds: booleans.has('--full-ids'),
       subagents: booleans.has('--subagents'),
       find: values.get('--find') ?? null,
@@ -307,13 +342,19 @@ Listing:
   --date-field updated|created   Choose the selection date (default: updated)
   --client <value[,value]>       Filter by normalized client
   --kind <value[,value]>         Filter by normalized item kind
+  --workspace <text[,text]>      Match workspace, project or branch (repeatable)
+  --min-size <size>              Match conversation storage at or above this size
+  --max-size <size>              Match conversation storage at or below this size
+  --exportable / --not-exportable Filter by a verified exact export selector
   --find <text>                  Search titles, prompts, IDs, selectors and workspaces
   --subagents                    Include child conversations as separate rows
   --show-ignored                 Include ignored conversations
   --full-ids                     Show complete IDs
   --no-html                      Print only the terminal listing
+  --open                         Open the written HTML in the default browser
   --detailed                     Write the detailed HTML report
   --report-dir <folder>          Write terminal.txt, regular.html, detailed.html and manifest.json
 
 Other output options: --html-output <path>, --overwrite, --user-data-root <path>.
+CCE_USER_DATA_ROOT supplies --user-data-root when the flag is absent.
 Run --info <selector>, --verify <selector>, or a session selector for non-listing commands.`;

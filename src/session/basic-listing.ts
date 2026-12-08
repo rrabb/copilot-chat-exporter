@@ -6,7 +6,7 @@ import { formatLocalListingDate as localDateCell } from './listing-preview.ts';
 import { listingSourceLabel } from './listing-source-metadata.ts';
 import type { ListingEvidence } from './listing-evidence-types.ts';
 import { listingMetadataMap } from './listing-metadata.ts';
-import { listingScopeBanner, selectListingSessions } from './listing-selection.ts';
+import { listingConversationExportability, listingScopeBanner, selectListingSessions } from './listing-selection.ts';
 import type { ListingSelection } from './listing-selection.ts';
 
 function listingStatus (group: ConversationGroup): string {
@@ -85,6 +85,7 @@ export function formatSessionListingHtml (
       `<p class="callout">${escapeHtml(statusExplanation(group))}</p>`,
       sourceDetails(group),
       isPathRequired ? `<p><strong>This ID occurs in multiple workspaces.</strong> Select the exact journal file:</p><ul>${sourcePaths.map((file) => `<li>${pathLink(file)}</li>`).join('')}</ul>` : '',
+      !listingConversationExportability(group).exportable ? `<p><strong>Not exportable:</strong> ${escapeHtml(listingConversationExportability(group).reason)}</p>` : '',
       group.childWarnings > 0 ? `<p>${group.childWarnings} child scope(s) have unresolved identity evidence; the verified parent remains available.</p>` : '',
     ].filter(Boolean).join('');
     const promptCount = group.promptCount === null ? 'unknown' : String(group.promptCount);

@@ -29,6 +29,10 @@ test('report directory writes terminal, regular, detailed and manifest from one 
   const manifest = JSON.parse(manifestText);
   assert.equal(manifest.counts.selectedConversations, 2);
   assert.equal(manifest.counts.matchingConversations, 3);
+  assert.deepEqual(manifest.flags.workspaces, []);
+  assert.equal(manifest.flags.minSize, null);
+  assert.equal(manifest.flags.exportable, false);
+  assert.equal(manifest.flags.notExportable, false);
   const blocked = invoke('--list', '--report-dir', path.join(root, 'private-report'), '--user-data-root', root);
   assert.equal(blocked.status, 1);
   assert.match(blocked.stderr, /outside native session stores/u);
@@ -970,4 +974,54 @@ test('CLI preserves an existing explicit output unless overwrite is requested', 
   assert.match(replaced.stdout, /Exported session/);
   assert.notEqual(await fs.readFile(output, 'utf8'), 'Previous archive');
   assert.equal((await fs.readdir(home)).filter((name) => name.startsWith('.chat-export-')).length, 0);
+});
+
+
+test('CCE_USER_DATA_ROOT supplies the listing root and the flag wins', async (context) => {
+  const { root, env, invoke } = await fixture(context, true);
+  Object.assign(env, { CCE_USER_DATA_ROOT: root });
+  const fromEnvironment = invoke('--list', '--no-html');
+  assert.equal(fromEnvironment.status, 0, fromEnvironment.stderr);
+  assert.match(fromEnvironment.stdout, /GUI title/u);
+
+  Object.assign(env, { CCE_USER_DATA_ROOT: path.join(root, 'missing') });
+  const invalidEnvironment = invoke('--list', '--no-html');
+  assert.equal(invalidEnvironment.status, 1);
+  assert.match(invalidEnvironment.stderr, /CCE_USER_DATA_ROOT path does not exist/u);
+  const explicitWins = invoke('--list', '--no-html', '--user-data-root', root);
+  assert.equal(explicitWins.status, 0, explicitWins.stderr);
+});
+
+test('--open records the written regular report and is not called on publication error', async (context) => {
+  const { home, root, env, invoke } = await fixture(context);
+  const directory = path.join(home, 'openable-report');
+  const log = path.join(home, 'open-log.txt');
+  Object.assign(env, { CCE_TEST_OPEN_LOG: log });
+  const opened = invoke('--list', '--open', '--report-dir', directory, '--user-data-root', root);
+  assert.equal(opened.status, 0, opened.stderr);
+  assert.equal((await fs.readFile(log, 'utf8')).trim(), path.join(directory, 'regular.html'));
+  await fs.rm(log);
+  const failed = invoke('--list', '--open', '--report-dir', directory, '--user-data-root', root);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /already exists/u);
+  await assert.rejects(fs.access(log), /ENOENT/u);
+});
+
+
+test('report manifest and scope banner retain every new filter', async (context) => {
+  const { home, root, invoke } = await fixture(context);
+  const directory = path.join(home, 'filtered-report');
+  const result = invoke('--list', '--workspace', 'missing-workspace', '--min-size', '1B', '--max-size', '10MB',
+    '--not-exportable', '--report-dir', directory, '--user-data-root', root);
+  assert.equal(result.status, 0, result.stderr);
+  const manifest = JSON.parse(await fs.readFile(path.join(directory, 'manifest.json'), 'utf8'));
+  assert.deepEqual(manifest.flags.workspaces, ['missing-workspace']);
+  assert.equal(manifest.flags.minSize, '1B');
+  assert.equal(manifest.flags.maxSize, '10MB');
+  assert.equal(manifest.flags.notExportable, true);
+  assert.match(manifest.scope, /workspace: missing-workspace/u);
+  assert.match(manifest.scope, /min size 1B/u);
+  assert.match(manifest.scope, /max size 10MB/u);
+  assert.match(manifest.scope, /not exportable/u);
+  assert.equal(manifest.counts.selectedConversations, 0);
 });

@@ -6,6 +6,7 @@ import { exportFailureFromReport, failureDetails, writeFailureLog } from './veri
 import type { ExportFailure } from './verify/export-failure.ts';
 import path from 'node:path';
 import { homedir } from 'node:os';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import type { Census } from './types.ts';
@@ -71,6 +72,22 @@ import { localDiagnosticSchemaRecords, questionDiagnosticSchemaRecords } from '.
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG = path.resolve(__dirname, '..');
+
+
+async function openListingHtml (filePath: string): Promise<void> {
+  const target = path.resolve(filePath);
+  if (process.env.CCE_TEST_OPEN_LOG) {
+    await fs.writeFile(process.env.CCE_TEST_OPEN_LOG, `${target}\n`, 'utf8');
+    return;
+  }
+  if (process.env.NODE_TEST_CONTEXT)
+    return;
+  const command = process.platform === 'win32' ? 'explorer.exe'
+    : process.platform === 'darwin' ? 'open' : 'xdg-open';
+  const child = spawn(command, [target], { detached: true, stdio: 'ignore', windowsHide: true });
+  child.once('error', () => {});
+  child.unref();
+}
 
 async function siblingCompanionText (output: string, markdown: string): Promise<string> {
   const companions = await readLinkedArchiveCompanions(markdown, output);
@@ -252,7 +269,8 @@ const {
   explain: explainMode,
   showIgnored: showIgnoredMode, last25: last25Mode, limit, since, until, past, dateField, clients, kinds,
   fullIds: fullIdsMode, subagents: subagentsMode, find: findText, noHtml: noHtmlMode, detailed: detailedMode,
-  compression: compressionMode,
+  compression: compressionMode, workspaces, minSize, maxSize,
+  exportable: exportableMode, notExportable: notExportableMode, open: openMode,
   golden: goldenAction, snapshot: snapshotAction,
   installSkill: installSkillTarget,
   workspaceRoot: workspaceRootArg, outDir: outDirArg, positionals: positionalArgs, htmlOutput: htmlOutputArg, reportDir: reportDirArg,
@@ -369,14 +387,18 @@ try {
   if (!fileVerificationReceipt && (listMode || infoMode || currentMode || userDataRootArg !== null || (firstIsSource && !firstArgument?.endsWith('.jsonl')))) {
     selectedRoot = await resolveUserDataRoot({
       userDataRoot: userDataRootArg ?? undefined,
+      environmentUserDataRoot: process.env.CCE_USER_DATA_ROOT,
       choose: process.stdin.isTTY && process.stdout.isTTY ? chooseRoot : undefined,
     });
   }
   if (listMode) {
     if (selectedRoot === undefined)
       throw new Error('Listing requires a resolved user-data root.');
+    const needsSelectionEvidence = workspaces.length > 0 || minSize !== null || maxSize !== null;
     const inventoryStarted = performance.now();
-    const inventory = await inventorySessions(selectedRoot, { retainListingParses: detailedMode || reportDirArg !== null });
+    const inventory = await inventorySessions(selectedRoot, {
+      retainListingParses: detailedMode || reportDirArg !== null || needsSelectionEvidence,
+    });
     const inventoryMs = performance.now() - inventoryStarted;
     const generatedAt = new Date();
     const listingOptions = {
@@ -386,9 +408,13 @@ try {
       ...(since === null ? {} : { since }),
       ...(until === null ? {} : { until }),
       ...(past === null ? {} : { past }),
+      ...(minSize === null ? {} : { minSize }),
+      ...(maxSize === null ? {} : { maxSize }),
+      ...(exportableMode ? { exportable: true } : notExportableMode ? { exportable: false } : {}),
       dateField,
       clients,
       kinds,
+      workspaces,
       fullIds: fullIdsMode,
       subagents: subagentsMode,
       ...(findText === null ? {} : { find: findText }),
@@ -398,30 +424,38 @@ try {
       referenceYear: generatedAt.getFullYear(),
       diagnostics: inventory.diagnostics,
     };
+    const selectionEvidenceStarted = performance.now();
+    const selectionEvidence = needsSelectionEvidence
+      ? await collectListingEvidence(inventory.occurrences, { fileCache: inventory.fileCache, detail: 'core' })
+      : undefined;
+    const selectionEvidenceMs = performance.now() - selectionEvidenceStarted;
     const selectionStarted = performance.now();
-    const selection = selectListingSessions(inventory.occurrences, listingOptions);
+    const selection = selectListingSessions(inventory.occurrences, listingOptions, selectionEvidence);
     const selectionMs = performance.now() - selectionStarted;
     const evidenceStarted = performance.now();
     const evidence = detailedMode || reportDirArg !== null
       ? await collectListingEvidence(selection.occurrences, { fileCache: inventory.fileCache, detail: 'detailed' })
       : undefined;
-    const evidenceMs = performance.now() - evidenceStarted;
+    const evidenceMs = selectionEvidenceMs + performance.now() - evidenceStarted;
+    const renderEvidence = evidence ?? selectionEvidence;
     const renderStarted = performance.now();
-    const terminal = formatSessionListing(inventory.occurrences, listingOptions, evidence, selection);
+    const terminal = formatSessionListing(inventory.occurrences, listingOptions, renderEvidence, selection);
     const regularHtml = reportDirArg === null ? null
-      : formatSessionListingHtml(inventory.occurrences, listingOptions, generatedAt.toISOString(), undefined, selection);
+      : formatSessionListingHtml(inventory.occurrences, listingOptions, generatedAt.toISOString(), renderEvidence, selection);
     const detailedHtml = reportDirArg === null ? null
       : formatDetailedSessionListingHtml(inventory.occurrences, evidence!, listingOptions, generatedAt.toISOString(), selection);
     let htmlPath: string | null = null;
+    let openPath: string | null = null;
     if (reportDirArg === null && !noHtmlMode) {
       const destination = htmlOutputArg === null
         ? defaultListingHtmlPath(process.cwd(), generatedAt, detailedMode)
         : path.resolve(htmlOutputArg);
       const html = detailedMode
         ? formatDetailedSessionListingHtml(inventory.occurrences, evidence!, listingOptions, generatedAt.toISOString(), selection)
-        : formatSessionListingHtml(inventory.occurrences, listingOptions, generatedAt.toISOString(), undefined, selection);
+        : formatSessionListingHtml(inventory.occurrences, listingOptions, generatedAt.toISOString(), renderEvidence, selection);
       const output = compressionMode ? compressDetailedListingHtml(html, compressionMode) : html;
       htmlPath = await writeListingHtml(destination, output, overwriteMode);
+      openPath = htmlPath;
       if (compressionMode === 'brotli') {
         const brotliBytes = Buffer.byteLength(output);
         const gzipBytes = Buffer.byteLength(compressDetailedListingHtml(html, 'gzip'));
@@ -433,12 +467,14 @@ try {
       const writeStarted = performance.now();
       const basis = Object.fromEntries(selection.selectedGroups.map((group) => [group.key,
         selection.dates.get(group.key)?.basis ?? 'unknown']));
+      const selectionSizes = Object.fromEntries(selection.selectedGroups.map((group) => [group.key, selection.sizes.get(group.key)]));
       const manifest = `${JSON.stringify({
         schemaVersion: 1,
         generatedAt: generatedAt.toISOString(),
         userDataRoot: inventory.userDataRoot,
         flags: {
-          limit, since, until, past, dateField, clients, kinds, find: findText,
+          limit, since, until, past, dateField, clients, kinds, workspaces, minSize, maxSize,
+          exportable: exportableMode, notExportable: notExportableMode, open: openMode, find: findText,
           last25: last25Mode, showIgnored: showIgnoredMode, subagents: subagentsMode, fullIds: fullIdsMode,
         },
         scope: listingScopeBanner(selection, listingOptions),
@@ -450,6 +486,7 @@ try {
           selectedConversations: selection.selectedConversations,
         },
         selectionBasis: basis,
+        selectionSizes: minSize !== null || maxSize !== null ? selectionSizes : undefined,
         timingsMs: { inventory: inventoryMs, selection: selectionMs, evidence: evidenceMs, render: renderMs },
       }, null, 2)}\n`;
       const result = await writeListingReportDirectory(reportDirArg, {
@@ -457,10 +494,12 @@ try {
         regularHtml: regularHtml!, detailedHtml: detailedHtml!, manifest,
       }, overwriteMode, [inventory.userDataRoot]);
       const totalWriteMs = performance.now() - writeStarted;
+      openPath = path.join(result.directory, 'regular.html');
       console.log(`Listing report directory: ${result.directory}`);
       result.files.forEach((file) => console.log(`  ${file}`));
       console.log(`Report timings: inventory ${inventoryMs.toFixed(0)} ms, selection ${selectionMs.toFixed(0)} ms, evidence ${evidenceMs.toFixed(0)} ms, render ${renderMs.toFixed(0)} ms, write ${totalWriteMs.toFixed(0)} ms.`);
     }
+    openMode && openPath && await openListingHtml(openPath);
     console.log(`VS Code user-data root: ${inventory.userDataRoot}\n`);
     console.log(terminal);
     detailedMode && noHtmlMode && console.warn('Invalid flag combination: --detailed requests an HTML report but --no-html suppresses it. Only the compact console listing was produced.');

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseArgs } from '../src/args.ts';
+import { parseListingByteSize } from '../src/session/listing-size.ts';
 
 const ok = (argv: string[]) => {
   const parsed = parseArgs(argv);
@@ -75,6 +76,12 @@ test('no arguments is valid: it means listing, never implicit export', () => {
     dateField: 'updated',
     clients: [],
     kinds: [],
+    workspaces: [],
+    minSize: null,
+    maxSize: null,
+    exportable: false,
+    notExportable: false,
+    open: false,
     subagents: false,
     find: null,
     fullIds: false,
@@ -317,4 +324,31 @@ test('--report-dir is listing-only and rejects competing output modes', () => {
 
 test('listing help describes filter and report flags', () => {
   assert.equal(ok(['--help']).help, true);
+});
+
+
+test('listing byte sizes use binary units and reject invalid values', () => {
+  assert.equal(parseListingByteSize('500'), 500);
+  assert.equal(parseListingByteSize('500KB'), 500 * 1024);
+  assert.equal(parseListingByteSize('10MiB'), 10 * 1024 ** 2);
+  assert.equal(parseListingByteSize('1.5GB'), 1.5 * 1024 ** 3);
+  for (const value of ['-1', '1.2', '10TB', 'MB', '1e3KB', '9007199254740992'])
+    assert.equal(parseListingByteSize(value), null);
+});
+
+test('workspace, size, exportability and open options parse and validate', () => {
+  const options = ok([
+    '--workspace', 'Copilot-Chat-Exporter', '--workspace', 'feature,project-two',
+    '--min-size', '500KB', '--max-size', '1.5GB', '--not-exportable', '--open',
+  ]);
+  assert.deepEqual(options.workspaces, ['copilot-chat-exporter', 'feature', 'project-two']);
+  assert.equal(options.minSize, '500KB');
+  assert.equal(options.maxSize, '1.5GB');
+  assert.equal(options.notExportable, true);
+  assert.equal(options.open, true);
+  assert.match(err(['--exportable', '--not-exportable']), /cannot be combined/u);
+  assert.match(err(['--min-size', 'wat']), /Invalid --min-size/u);
+  assert.match(err(['--min-size', '2MB', '--max-size', '1MB']), /cannot be greater/u);
+  assert.match(err(['--open', '--no-html']), /requires an HTML report/u);
+  assert.match(err(['session-id', '--exportable']), /only when listing/u);
 });

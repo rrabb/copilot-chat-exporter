@@ -159,8 +159,8 @@ test('workspaceStorageRoots covers every VS Code channel', () => {
   assert.ok(roots.some((root) => root.includes('Insiders')));
 });
 
-test('exactly one module starts a subprocess', async () => {
-  // The comment in host.ts claims this; a comment cannot enforce it, so the test does.
+test('only host and the CLI boundary start subprocesses', async () => {
+  // Library calls stay pure. The CLI alone may launch a report opener.
   const srcDir = path.resolve(import.meta.dirname, '..', 'src');
   const found: string[] = [];
   const walk = async (dir: string): Promise<void> => {
@@ -178,5 +178,5 @@ test('exactly one module starts a subprocess', async () => {
     }
   };
   await walk(srcDir);
-  assert.deepEqual(found, ['host.ts']);
+  assert.deepEqual(found, ['cli.ts', 'host.ts']);
 });

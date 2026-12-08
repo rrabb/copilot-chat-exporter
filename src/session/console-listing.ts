@@ -4,7 +4,7 @@ import type { ConversationGroup } from './listing-model.ts';
 import { cleanCell, dateCell, diagnosticCounts, fit, ignoredCounts, localWorkspaceCounts, offsetLabel, parentKey, sessionType } from './listing-model.ts';
 import { listingSourceLabel } from './listing-source-metadata.ts';
 import type { ListingEvidence } from './listing-evidence-types.ts';
-import { listingScopeBanner, selectListingSessions } from './listing-selection.ts';
+import { listingConversationExportability, listingScopeBanner, selectListingSessions } from './listing-selection.ts';
 import type { ListingSelection } from './listing-selection.ts';
 
 const DIM = '\u001b[2m';
@@ -124,6 +124,10 @@ export function formatSessionListing (
     ], session.backing.status !== 'verified' || group.visibility.status === 'hidden'));
   }
   notes.forEach((note, index) => lines.push(`[${index + 1}] ${note}`));
+  if (options.exportable === false) {
+    for (const group of shown)
+      lines.push(`Not exportable: ${cleanCell(group.representative.title || group.representative.sessionId)} - ${listingConversationExportability(group).reason}`);
+  }
   if (shown.length === 0)
     lines.push('(no conversations to show)');
   const ambiguousChildren = groups.filter((group) =>
