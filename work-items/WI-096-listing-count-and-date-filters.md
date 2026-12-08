@@ -1,0 +1,80 @@
+# WI-096: Listing count and date filters
+
+## At a glance
+
+- Goal: request the newest N conversations or a date range without a temporary script.
+- Requested 261208 while reviewing the WI-090 listing labels.
+- Keep terminal, regular HTML and detailed HTML on the same selected conversation set.
+- This item plans product changes. No filter implementation is approved yet.
+- Existing detailed HTML date controls filter an already generated report.
+
+## Original goal
+
+List the past 50 chats and save both HTML views and terminal output. Support other counts and date ranges through normal CLI options.
+
+## Current understanding
+
+Observed in source on 261208:
+
+- The CLI accepts `--last25`, not an arbitrary count or date range.
+- The terminal applies that limit after grouping, visibility, text search and the child-row policy.
+- Detailed HTML has Created/Updated date controls using generator-local calendar days.
+- Unknown dates don't match those HTML date ranges.
+- The detailed renderer can sort by enriched activity dates. The terminal and regular renderer use inventory dates.
+- Basic HTML doesn't apply every terminal filter. A shared selection step needs to address that difference.
+
+The requested sample uses one inventory capture and the newest 50 eligible main conversation groups by inventory update time. Children aren't separate rows. The sample includes all references for each selected group. Its temporary script checks that shortening the inventory doesn't change the chosen prefixes.
+
+The [regular report](../temp-tool-output/261208-140334-latest-50/regular.html), [detailed report](../temp-tool-output/261208-140334-latest-50/detailed.html) and [terminal capture](../temp-tool-output/261208-140334-latest-50/terminal.txt) contain real chat metadata. Keep them local. Both browser views showed 50 conversations. One selected source reference had no available backing evidence. The [manifest](../temp-tool-output/261208-140334-latest-50/manifest.json) records membership, selection times and diagnostics. These reports don't include app-only chats.
+
+## Proposed interface
+
+These are recommendations, not implemented flags.
+
+| Option | Proposed meaning |
+| --- | --- |
+| `--limit 50` | Show the newest 50 matching conversations. |
+| `--since YYYY-MM-DD` | Include activity on or after this local calendar day. |
+| `--until YYYY-MM-DD` | Include activity through this local calendar day. |
+| `--date-field updated` | Choose `updated` or `created`. Default to `updated`. |
+| `--past 7d` | Optional relative-time convenience. Agree on rolling hours versus calendar days before building. |
+
+Keep `--last25` as a compatibility alias for `--limit 25`. Reject conflicting values and invalid dates rather than guessing. ISO calendar dates match the existing HTML date controls. Reports can keep the project's normal display format.
+
+Prefer count and absolute-date options first. Don't overload “past N” to mean both a count and a duration.
+
+## Done when
+
+1. The developer approves flag names and date semantics.
+2. One selection policy supplies terminal, regular HTML and detailed HTML.
+3. Group duplicates, apply visibility and child policy, apply search and date filters, sort, then limit.
+4. Choose one documented timestamp basis for initial selection. Keep the report's selected set stable after enrichment.
+5. Unknown timestamps sort last and don't match a bounded date range.
+6. Resolve selector uniqueness against the complete inventory, not only the selected subset.
+7. Each output names the selected root, sort field, date bounds, count limit and matching conversation count.
+8. Explain whether excluded rows remain embedded in HTML. A bounded output must not silently include older chat bodies.
+9. Keep default discovery scope and read-only source access unchanged.
+10. Tests cover filter combinations, boundary days, invalid dates, unknown dates, duplicate groups and selector collisions outside the subset.
+11. Update CLI help, README and SPEC with approved behavior.
+
+## Decisions needed before implementation
+
+- Confirm count and date flags.
+- Confirm inclusive local calendar days for date-only input.
+- Decide whether relative periods are needed in the first version.
+- Decide whether the default selection date comes from inventory metadata or enriched conversation evidence.
+- Decide how the CLI limit combines with child rows and browser “show all” controls.
+
+## Deferred usability suggestions
+
+- Add an opt-in command to produce regular HTML, detailed HTML and a terminal capture from one inventory. Don't change the default report.
+- Show a scope banner so “50 newest” can't be mistaken for a complete inventory.
+- Add recent-period buttons to detailed HTML after CLI date rules are agreed.
+- Coordinate richer search and metadata with [WI-095](WI-095-rich-session-metadata-for-listing.md) rather than adding a second parser.
+
+## Evidence
+
+- CLI flags: [args](../src/args.ts).
+- Current console policy: [console listing](../src/session/console-listing.ts).
+- HTML date filters and enrichment sort: [detailed listing](../src/session/detailed-listing.ts).
+- Requested local run: [latest 50 reports](../temp-tool-output/261208-140334-latest-50/).
