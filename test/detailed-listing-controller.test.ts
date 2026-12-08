@@ -94,7 +94,7 @@ function controllerFixture (
     card.tagName = 'DETAILS';
     card.classes.add('session-card');
     card.dataset = {
-      main: 'true', title: id, type: 'local', status: 'verified',
+      main: 'true', title: id, type: index === 1 ? 'agent' : 'local', status: 'verified',
       models: index === 2 ? '[]' : '["model"]', chips: index === 1 ? 'edits auto' : 'local',
       prompts: index === 2 ? '' : String(index * 3), bytes: index === 2 ? '' : String(index * 200),
       created: index === 2 ? '' : String(index + 1), updated: String(index + 1),
@@ -233,6 +233,9 @@ test('detailed controller combines exact ranges, unknown/model/chip/search filte
   assert.deepEqual(f.cards.filter((card) => !card.hidden).map((card) => card.id), ['unknown']);
   f.ids.get('reset')!.fire('click');
   f.ids.get('show-all')!.fire('click');
+  f.input('type', 'local');
+  assert.deepEqual(f.cards.filter((card) => !card.hidden).map((card) => card.id), ['alpha', 'unknown']);
+  f.ids.get('reset')!.fire('click');
   f.input('prompts-min', '1');
   f.input('prompts-max', '3');
   assert.deepEqual(f.cards.filter((card) => !card.hidden).map((card) => card.id), ['beta']);

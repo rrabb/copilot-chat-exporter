@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { SessionOccurrence, SessionInventory } from '../src/index.ts';
 import type { ChatInfo } from '../src/session/chat-info.ts';
-import { formatChatInfo, selectChatInfoOccurrence, stripChatInfoMarkdown, wrapChatInfoText } from '../src/session/chat-info.ts';
+import { buildChatInfo, formatChatInfo, formatChatInfoFull, formatChatInfoJson, selectChatInfoOccurrence, stripChatInfoMarkdown, wrapChatInfoText } from '../src/session/chat-info.ts';
 import { listingResponsePreview } from '../src/session/listing-evidence.ts';
+import { sessionSourceMetadata } from '../src/session/session-source-metadata.ts';
 
 function occurrence (
   sessionId: string,
@@ -78,14 +79,18 @@ test('chat info refuses a cross-provider selector instead of guessing', () => {
 });
 
 test('chat info formats a compact default view and keeps unknown values unknown', () => {
+  const sourceRow = occurrence('11111111-2222-4333-8444-555555555555');
+  const source = sessionSourceMetadata(sourceRow);
   const info: ChatInfo = {
     schemaVersion: 0,
     unstable: true,
     title: 'Example chat',
     titleSources: [{ source: 'index.title', value: 'Example chat' }],
-    type: 'Local',
+    type: 'VS Code chat',
     status: 'verified',
     exportSupport: 'yes',
+    source,
+    sources: [{ occurrenceId: sourceRow.occurrenceId, metadata: source }],
     selector: '11111111',
     fullKey: '11111111-2222-4333-8444-555555555555',
     backingId: '11111111-2222-4333-8444-555555555555',
@@ -144,9 +149,11 @@ test('chat info formats a compact default view and keeps unknown values unknown'
     diagnostics: [],
     exportCommand: 'copilot-chat-export 11111111',
   };
+  assert.equal(info.source.selector.value, sourceRow.localJournalPath);
+  assert.equal(info.selector, '11111111', 'metadata keeps the exact selector separate from the compact table selector');
   const text = formatChatInfo(info, { terminalWidth: 100, now: Date.UTC(2026, 10, 26, 21, 40), referenceYear: 2026 });
   assert.match(text, /━━ Example chat/u);
-  assert.match(text, /verified · Local/u);
+  assert.match(text, /verified · VS Code chat/u);
   assert.match(text, /Select\s+11111111/u);
   assert.match(text, /Credits/u);
   assert.match(text, /3.*unverified/u);
@@ -164,6 +171,30 @@ test('chat info formats a compact default view and keeps unknown values unknown'
   assert.match(aligned, /          Short +2 calls +3.35/u);
   assert.match(aligned, /#4 +176 · First/u);
   assert.match(aligned, /#6 +80.6 · Second/u);
+});
+
+test('chat info JSON and full source output use redacted metadata for every occurrence', async () => {
+  const row = occurrence('source-metadata', 'external');
+  row.backing = { status: 'unsupported', reason: 'synthetic unsupported catalog row' };
+  row.client = 'unknown';
+  row.storage = null;
+  row.route = 'direct-path';
+  row.itemKind = 'project';
+  row.itemId = 'api_key=fake';
+  const inventory: SessionInventory = { userDataRoot: 'C:\\Code', occurrences: [row], diagnostics: [] };
+  const info = await buildChatInfo(inventory, row);
+  const json = formatChatInfoJson(info);
+  const full = formatChatInfoFull(info);
+
+  assert.equal(info.type, 'Unknown');
+  assert.equal(info.source.itemId.value, 'api_key=[REDACTED]');
+  assert.equal(info.source.selector.value, null);
+  assert.equal(info.sources.length, 1);
+  assert.match(full, /Source model/);
+  assert.match(full, /Item ID\s+api_key=\[REDACTED\]/);
+  assert.match(json, /"itemId"/);
+  assert.match(json, /api_key=\[REDACTED\]/);
+  assert.doesNotMatch(json, /api_key=fake/);
 });
 
 

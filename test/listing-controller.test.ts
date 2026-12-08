@@ -45,7 +45,7 @@ test('full-width source panels toggle, filter, and sort with their own session r
     cells: [{ innerText: 'Alpha', dataset: {} }],
   });
   const rowB = Object.assign(new Element(), {
-    dataset: { details: panelB.id, search: 'beta', type: 'local', status: 'verified' },
+    dataset: { details: panelB.id, search: 'beta', type: 'agent', status: 'verified' },
     cells: [{ innerText: 'Beta', dataset: {} }],
   });
   const rows: Element[] = [rowB, panelB, rowA, panelA];
@@ -90,6 +90,11 @@ test('full-width source panels toggle, filter, and sort with their own session r
   assert.equal(controls.get('#row-count')!.textContent, '1 of 2 rows');
   controls.get('#reset')!.fire('click');
   assert.equal(panelA.hidden, false, 'filter reset restores the expanded panel');
+  controls.get('#type-filter')!.value = 'local';
+  controls.get('#type-filter')!.fire('change');
+  assert.equal(rowA.hidden, false);
+  assert.equal(rowB.hidden, true, 'readable labels do not replace the internal filter token');
+  controls.get('#reset')!.fire('click');
   sort.fire('click');
   assert.deepEqual(rows, [rowA, panelA, rowB, panelB]);
   sort.fire('click');

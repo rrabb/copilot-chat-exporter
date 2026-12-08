@@ -753,7 +753,7 @@ test('no-argument CLI lists even when a current-session environment exists', asy
   assert.match(result.stdout, /GUI title/);
   assert.match(result.stdout, /No journal/);
   assert.match(result.stdout, /Provider row/);
-  assert.match(result.stdout, /agent\s+\|.*❓/);
+  assert.match(result.stdout, /VS Code Agent Host chat\s+\|.*❓/);
   assert.match(result.stdout, /HTML report:/);
   assert.doesNotMatch(result.stdout, /Exported session|Output:/);
   assert.equal(await fs.readFile(sessionPath, 'utf8'), raw);
@@ -888,7 +888,7 @@ test('approved Agent Host default fallback is visible in console warnings', asyn
   ].map((event) => JSON.stringify(event)).join('\n'));
   const result = invoke('--list', '--no-html', '--user-data-root', root);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /agent\s+\|.*✅/);
+  assert.match(result.stdout, /VS Code Agent Host chat\s+\|.*✅/);
   assert.match(result.stdout, /(?:\d{2})?\d{4}-\d{2}:\d{2}(?:[+-][\d:]+h?)?\s+\|\s+(?:\d{2})?\d{4}-\d{2}:\d{2}(?:[+-][\d:]+h?)?\s+\|\s+1/);
   assert.match(result.stdout, /identity warning\(s\)/);
   assert.doesNotMatch(result.stdout, /existing local session database and matching SDK session.start/);
