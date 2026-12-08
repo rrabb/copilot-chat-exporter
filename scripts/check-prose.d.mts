@@ -87,6 +87,11 @@ export const AI_CLI_OVERHEAD_TOKENS: number;
 export const AI_COMPACTION_FRACTION: number;
 export const AI_DEFAULT_PROMPT_TOKENS: number;
 export const AI_MAX_PROMPT_TOKENS: number;
+export const AI_MIXED_BATCH_MAX_FILES: number;
+export const AI_MIXED_BATCH_MAX_PASSAGES: number;
+export const AI_MIXED_BATCH_MAX_TOKENS: number;
+export const AI_MIXED_BATCH_CHARS_PER_TOKEN: number;
+export const AI_MIXED_BATCH_MAX_CHARS: number;
 export const AI_DEFAULT_MAX_CREDITS: number;
 export function aiPromptTokenBudget(modelId: string): number;
 /** Lowers the ratio from one batch's reported input tokens. Never raises it. */
@@ -191,7 +196,11 @@ export interface AiReviewResult {
     promptBytes: number;
     responseBytes: number;
     batches: number;
-    /** Credit cap for the whole run. Checked between batches, so the last batch can go over it. */
+    /** Extra single-file calls for files a multi-file batch didn't account for. */
+    reruns?: number;
+    /** Files the model still didn't account for. The run returns an operational error. */
+    uncovered?: string[];
+    /** Credit cap for the whole run. Checked before each call, so the last call can go over it. */
     maxCredits?: number;
     /** Findings the model returned that were invalid or cited an unknown passage. */
     droppedFindings?: number;
@@ -226,10 +235,20 @@ interface ReviewRuntime {
   styleFiles?: StyleFiles;
 }
 
+export interface AiFileCoverage {
+  path: string;
+  /** Id of the file's last passage, as the model reported it. */
+  last: string;
+  /** Short quote the model copied from that last passage. */
+  quote: string;
+}
+
 export interface AiReviewParse {
   findings: AiFinding[];
   /** Findings skipped because they were invalid or cited an unknown passage. */
   dropped: Array<{ source?: string; reason: 'invalid finding' | 'unknown passage' }>;
+  /** Valid per-file coverage entries. Empty when the model left out the block. */
+  files: AiFileCoverage[];
 }
 
 export function parseArgs(argv: string[]): ProseOptions;
@@ -237,6 +256,11 @@ export function checkText(text: string, options: ProseOptions, ranges?: number[]
 export function parseDiffRanges(diff: string, lineCount: number): number[][];
 export function collectReviewSources(options: ProseOptions, runtime?: ReviewRuntime): ReviewSource[];
 export function parseAiReview(text: string, passageIds: string[]): AiReviewParse;
+/** Returns the files whose coverage entry is missing or doesn't match their last passage. */
+export function findUncoveredFiles(
+  passages: Array<Pick<ProsePassage, 'id' | 'source' | 'text'>>,
+  fileEntries: AiFileCoverage[],
+): string[];
 export function parseUsageReport(text: string): UsageMetrics;
 export function reviewWithModel(sources: ReviewSource[], options: ProseOptions, runtime?: ReviewRuntime): AiReviewResult;
 export function formatUsageFooter(result: AiReviewResult, sourceCount: number, passageCount: number): string;

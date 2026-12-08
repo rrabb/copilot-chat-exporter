@@ -19,6 +19,7 @@ import {
   collectReviewSources,
   exitCodeForFindings,
   findCopilotModel,
+  findUncoveredFiles,
   formatUsageFooter,
   main,
   parseAiReview,
@@ -74,6 +75,12 @@ test('catalog keeps current token prices separate from legacy premium multiplier
 test('model argument accepts a catalog name and keeps a custom ID', () => {
   assert.equal(parseArgs(['--stdin', '--model', 'Claude Haiku 5.5']).model, 'claude-haiku-5.5');
   assert.equal(parseArgs(['--stdin', '--model', 'my-company/model']).model, 'my-company/model');
+});
+
+test('default model is GPT-6 Luna', () => {
+  const defaults = parseArgs(['--stdin']);
+  assert.equal(defaults.model, 'gpt-6-luna');
+  assert.equal(defaults.requestedModel, 'gpt-6-luna');
 });
 
 test('model lookup accepts case, spaces and short Haiku names', () => {
@@ -266,12 +273,15 @@ test('usage report reads the CLI billing and token fields', () => {
   assert.deepEqual(usage.tokens, { input: 1000, output: 200, cacheRead: 300, cacheWrite: 40, reasoning: 50 });
 });
 
-function fakeCopilotResponse(result: string, usagePaths: string[], prompts: string[] = [], inputTokens = 100) {
+type FakeResult = string | ((prompt: string) => string);
+
+function fakeCopilotResponse(result: FakeResult, usagePaths: string[], prompts: string[] = [], inputTokens = 100) {
   return (command: string, args: string[], spawnOptions: Record<string, unknown> = {}) => {
     if (args[0] === '--version')
       return { status: 0, stdout: 'GitHub Copilot CLI 1.0.116.\n', stderr: '' };
     assert.equal(command, 'copilot');
-    prompts.push(String(spawnOptions.input));
+    const prompt = String(spawnOptions.input);
+    prompts.push(prompt);
     const usageFlag = args.indexOf('--usage-output-file');
     assert.ok(usageFlag >= 0);
     const usagePath = args[usageFlag + 1];
@@ -289,42 +299,186 @@ function fakeCopilotResponse(result: string, usagePaths: string[], prompts: stri
         },
       },
     }));
-    return { status: 0, stdout: result, stderr: '' };
+    return { status: 0, stdout: typeof result === 'function' ? result(prompt) : result, stderr: '' };
   };
 }
 
-test('AI review uses one model process for several sources and removes usage files', () => {
+type PromptPassage = { id: string; text: string; review?: string; found?: string[] };
+
+// Reads the <file> blocks back out of a prompt.
+function promptFiles(prompt: string) {
+  return [...prompt.matchAll(/<file path=("[^"\n]*")>\n(.*)\n<\/file>/gu)].map((match) => ({
+    path: JSON.parse(match[1]) as string,
+    passages: (JSON.parse(match[2]) as { passages: PromptPassage[] }).passages,
+  }));
+}
+
+// Answers like a model that accounts for every file in the prompt.
+const coveringResponse = (findings: unknown[] = [], skip: string[] = [], filterFindings = true) => (prompt: string) =>
+  JSON.stringify({
+    review: 'complete',
+    files: promptFiles(prompt).filter((file) => !skip.includes(file.path)).map((file) => {
+      const last = file.passages.at(-1)!;
+      return { path: file.path, last: last.id, quote: last.text.split('\n')[0] };
+    }),
+    findings: findings.filter((finding) => !filterFindings || promptFiles(prompt)
+      .some((file) => file.passages.some((passage) => passage.id === (finding as { source: string }).source))),
+  });
+
+function reviewSource(name: string, sourceIndex: number, passageTexts = ['Clear text.']) {
+  return {
+    name,
+    text: passageTexts.join('\n'),
+    findings: [],
+    scope: { name: 'all', ranges: [[1, passageTexts.length]] },
+    passages: passageTexts.map((text, passageIndex) => ({
+      id: `S${sourceIndex + 1}P${passageIndex + 1}`,
+      source: name,
+      startLine: passageIndex + 1,
+      endLine: passageIndex + 1,
+      text,
+      deterministic: [],
+    })),
+  };
+}
+
+test('AI review packs three small sources into one covered batch', () => {
   const usagePaths: string[] = [];
-  const response = JSON.stringify({ review: 'complete', findings: [] });
+  const prompts: string[] = [];
+  const response = coveringResponse();
+  const names = ['one.md', 'two.md', 'three.md'];
+  const sources = names.map((name, index) => reviewSource(name, index));
+  const result = reviewWithModel(sources, options({ ai: true }), {
+    spawnSync: fakeCopilotResponse(response, usagePaths, prompts),
+    now: (() => { let value = 0; return () => { value += 100; return value; }; })(),
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(usagePaths.length, 1);
+  assert.deepEqual(promptFiles(prompts[0]).map((file) => file.path), names);
+  assert.ok(usagePaths.every((file) => !existsSync(file)));
+  assert.equal(result.usage.credits, 0.01);
+  assert.match(formatUsageFooter(result, 3, 3), /sources=3/u);
+  assert.match(formatUsageFooter(result, 3, 3), /reruns=0 \| uncovered=0/u);
+});
+
+test('AI review splits four small sources at the three-file boundary', () => {
+  const prompts: string[] = [];
+  const names = ['one.md', 'two.md', 'three.md', 'four.md'];
+  const sources = names.map((name, index) => reviewSource(name, index));
+  const result = reviewWithModel(sources, options({ ai: true }), {
+    spawnSync: fakeCopilotResponse(coveringResponse(), [], prompts),
+  });
+  assert.equal(result.error, undefined);
+  assert.deepEqual(
+    prompts.map((prompt) => promptFiles(prompt).map((file) => file.path)),
+    [['one.md', 'two.md', 'three.md'], ['four.md']],
+  );
+  assert.deepEqual(result.metadata.uncovered, []);
+});
+
+test('AI review keeps a 51-passage source separate from a small source', () => {
+  const prompts: string[] = [];
+  const long = reviewSource('long.md', 0, Array.from({ length: 51 }, (_, index) => `Passage ${index + 1}.`));
+  const small = reviewSource('small.md', 1);
+  const result = reviewWithModel([long, small], options({ ai: true }), {
+    spawnSync: fakeCopilotResponse(coveringResponse(), [], prompts),
+  });
+  assert.equal(result.error, undefined);
+  assert.deepEqual(
+    prompts.map((prompt) => promptFiles(prompt).map((file) => file.path)),
+    [['long.md'], ['small.md']],
+  );
+  assert.equal(promptFiles(prompts[0])[0].passages.length, 51);
+});
+
+test('AI review splits small sources when the mixed prompt exceeds its cap', () => {
+  const prompts: string[] = [];
+  const sources = ['one.md', 'two.md'].map((name, index) =>
+    reviewSource(name, index, ['x'.repeat(13_000)]));
+  const result = reviewWithModel(sources, options({ ai: true }), {
+    spawnSync: fakeCopilotResponse(coveringResponse(), [], prompts),
+  });
+  assert.equal(result.error, undefined);
+  assert.deepEqual(
+    prompts.map((prompt) => promptFiles(prompt).map((file) => file.path)),
+    [['one.md'], ['two.md']],
+  );
+  assert.ok(prompts.every((prompt) => prompt.length < 50_000));
+});
+
+test('AI review reruns a skipped file alone and keeps the rerun findings for it', () => {
+  const prompts: string[] = [];
   const sources = ['one.md', 'two.md'].map((source, sourceIndex) => ({
     name: source,
     text: 'Clear text.',
     findings: [],
     scope: { name: 'all', ranges: [[1, 1]] },
-    passages: [{
-      id: `S${sourceIndex + 1}P1`,
-      source,
-      startLine: 1,
-      endLine: 1,
-      text: 'Clear text.',
-      deterministic: [],
-    }],
+    passages: [{ id: `S${sourceIndex + 1}P1`, source, startLine: 1, endLine: 1, text: 'Clear text here.', deterministic: [] }],
   }));
+  const finding = (source: string, quote: string) => ({ severity: 'recommend', source, quote, reason: 'r', suggestion: 's' });
+  // The first call skips two.md but returns a stray finding for it. The rerun covers it.
+  const responses = [
+    coveringResponse([finding('S1P1', 'first'), finding('S2P1', 'stray')], ['two.md']),
+    coveringResponse([finding('S2P1', 'rerun')]),
+  ];
   const result = reviewWithModel(sources, options({ ai: true }), {
-    spawnSync: fakeCopilotResponse(response, usagePaths),
-    now: (() => { let value = 0; return () => { value += 100; return value; }; })(),
+    spawnSync: fakeCopilotResponse((prompt) => responses[prompts.length - 1](prompt), [], prompts),
   });
   assert.equal(result.error, undefined);
-  assert.equal(usagePaths.length, 1);
-  assert.ok(usagePaths.every((file) => !existsSync(file)));
-  assert.equal(result.usage.credits, 0.01);
-  assert.match(formatUsageFooter(result, 2, 2), /sources=2/u);
+  assert.equal(prompts.length, 2);
+  assert.deepEqual(promptFiles(prompts[1]).map((file) => file.path), ['two.md']);
+  assert.deepEqual(result.findings.map((item) => item.quote), ['first', 'rerun']);
+  assert.equal(result.metadata.reruns, 1);
+  assert.deepEqual(result.metadata.uncovered, []);
+  assert.equal(result.usage.credits, 0.02);
+});
+
+test('AI review treats missing coverage in a single-file batch as an error', () => {
+  const prompts: string[] = [];
+  const result = reviewWithModel(clearSource(), options({ ai: true }), {
+    spawnSync: fakeCopilotResponse(JSON.stringify({ review: 'complete', findings: [] }), [], prompts),
+  });
+  assert.ok(result.error);
+  assert.match(result.error, /one\.md/u);
+  assert.equal(prompts.length, 1);
+  assert.deepEqual(result.metadata.uncovered, ['one.md']);
+  assert.match(formatUsageFooter(result, 1, 1), /reruns=0 \| uncovered=one\.md/u);
+});
+
+test('AI review keeps valid findings when a coverage retry fails', () => {
+  const prompts: string[] = [];
+  const sources = ['one.md', 'two.md'].map((name, index) => reviewSource(name, index));
+  const finding = { severity: 'recommend', source: 'S1P1', quote: 'Clear', reason: 'r', suggestion: 's' };
+  const responses = [
+    coveringResponse([finding], ['two.md']),
+    () => 'FAIL',
+  ];
+  const result = reviewWithModel(sources, options({ ai: true }), {
+    spawnSync: fakeCopilotResponse((prompt) => responses[prompts.length - 1](prompt), [], prompts),
+  });
+  assert.match(result.error ?? '', /JSON|expected/u);
+  assert.deepEqual(result.findings, [finding]);
+  assert.deepEqual(result.metadata.uncovered, ['two.md']);
+  assert.equal(result.metadata.reruns, 1);
+  assert.deepEqual(promptFiles(prompts[1]).map((file) => file.path), ['two.md']);
+});
+
+test('coverage needs the last passage id and a quote from it', () => {
+  const passages = [
+    { id: 'S1P1', source: 'a.md', text: 'First part.' },
+    { id: 'S1P2', source: 'a.md', text: 'The `final` passage text.' },
+  ];
+  const entry = (last: string, quote: string) => [{ path: 'a.md', last, quote }];
+  assert.deepEqual(findUncoveredFiles(passages, entry('S1P2', 'the  final passage')), []);
+  assert.deepEqual(findUncoveredFiles(passages, entry('S1P1', 'First part')), ['a.md']);
+  assert.deepEqual(findUncoveredFiles(passages, entry('S1P2', 'invented words')), ['a.md']);
+  assert.deepEqual(findUncoveredFiles(passages, []), ['a.md']);
 });
 
 test('AI review batches inputs over the model budget', () => {
   const usagePaths: string[] = [];
   const args: string[][] = [];
-  const response = JSON.stringify({ review: 'complete', findings: [] });
+  const response = coveringResponse();
   const size = aiPromptTokenBudget('claude-haiku-5.5') * AI_CHARS_PER_TOKEN * 2;
   const sources = [{
     name: 'large.md',
@@ -374,7 +528,7 @@ test('characters-per-token calibration only lowers the ratio', () => {
 test('AI review shrinks later batches after a dense batch', () => {
   const usagePaths: string[] = [];
   const prompts: string[] = [];
-  const response = JSON.stringify({ review: 'complete', findings: [] });
+  const response = coveringResponse();
   const passages = Array.from({ length: 60 }, (_, index) => ({
     id: `S1P${index + 1}`,
     source: 'dense.md',
@@ -414,7 +568,11 @@ test('AI prompt budget stays under the CLI compaction point', () => {
 });
 
 test('AI review drops bad findings and keeps the valid ones', () => {
-  const text = JSON.stringify({ review: 'complete', findings: [
+  const text = JSON.stringify({ review: 'complete', files: [{
+    path: 'one.md',
+    last: 'S1P1',
+    quote: 'Clear text',
+  }], findings: [
     { severity: 'recommend', source: 'docs/a.md:L16', quote: 'q', reason: 'r', suggestion: 's' },
     { severity: 'urgent', source: 'S1P1', quote: 'q', reason: 'r', suggestion: 's' },
     { severity: 'consider', source: 'S1P1', quote: 'q', reason: 'r', suggestion: 's' },
@@ -452,12 +610,12 @@ test('AI prompt encodes passages by file with line ranges and review scope', () 
     }],
   }];
   reviewWithModel(sources, options({ ai: true }), {
-    spawnSync: fakeCopilotResponse(JSON.stringify({ review: 'complete', findings: [] }), [], prompts),
+    spawnSync: fakeCopilotResponse(coveringResponse(), [], prompts),
   });
-  const encoded = prompts[0].slice(prompts[0].indexOf('SELECTED PASSAGES:\n') + 'SELECTED PASSAGES:\n'.length).trim();
-  assert.deepEqual(JSON.parse(encoded), { files: [{ file: 'one.md', passages: [{
+  const files = promptFiles(prompts[0]);
+  assert.deepEqual(files, [{ path: 'one.md', passages: [{
     id: 'S1P1', lines: '2-4', text: 'Before.\nChanged; line.\nAfter.', review: '3', found: ['3 semicolon'],
-  }] }] });
+  }] }]);
 });
 
 test('long passages split into pieces with their own review lines and findings', () => {
@@ -479,19 +637,22 @@ test('long passages split into pieces with their own review lines and findings',
       deterministic: [{ line: 600, rule: 'semicolon', message: 'm' }],
     }],
   }];
-  const response = (prompt: string) => JSON.parse(prompt.slice(prompt.indexOf('SELECTED PASSAGES:\n') + 19));
   const result = reviewWithModel(sources, options({ ai: true }), {
-    spawnSync: fakeCopilotResponse(JSON.stringify({ review: 'complete', findings: [] }), [], prompts),
+    spawnSync: fakeCopilotResponse(coveringResponse(), [], prompts),
   });
   assert.equal(result.error, undefined);
-  const pieces = prompts.flatMap((prompt) => response(prompt).files[0].passages);
+  const pieces = prompts.flatMap((prompt) => promptFiles(prompt)[0].passages);
   // Middle pieces have no review lines, so they are skipped.
   assert.ok(pieces.length >= 2);
   assert.ok(pieces.every((piece: { id: string }) => /^S1P1\.\d+$/u.test(piece.id)));
-  assert.equal(pieces[0].review, '1');
-  assert.equal(pieces[0].found, undefined);
-  assert.equal(pieces.at(-1).review, '600');
-  assert.deepEqual(pieces.at(-1).found, ['600 semicolon']);
+  const first = pieces[0];
+  const last = pieces.at(-1);
+  assert.ok(first);
+  assert.ok(last);
+  assert.equal(first.review, '1');
+  assert.equal(first.found, undefined);
+  assert.equal(last.review, '600');
+  assert.deepEqual(last.found, ['600 semicolon']);
 });
 
 test('the credit cap stops before the next batch once the spent credits reach it', () => {
@@ -501,13 +662,14 @@ test('the credit cap stops before the next batch once the spent credits reach it
   assert.throws(() => parseArgs(['--stdin', '--max-ai-credits', 'lots']), /Usage/u);
 
   const args: string[][] = [];
+  const usagePaths: string[] = [];
   const passages = Array.from({ length: 60 }, (_, index) => ({
     id: `S1P${index + 1}`, source: 'big.md', startLine: index + 1, endLine: index + 1,
     text: 'w'.repeat(10_000), deterministic: [],
   }));
   const sources = [{ name: 'big.md', text: '', findings: [], scope: { name: 'all', ranges: [[1, 60]] }, passages }];
   const finding = { severity: 'recommend', source: 'S1P1', quote: 'q', reason: 'r', suggestion: 's' };
-  const fake = fakeCopilotResponse(JSON.stringify({ review: 'complete', findings: [finding] }), []);
+  const fake = fakeCopilotResponse(coveringResponse([finding], [], false), usagePaths);
   // Each fake batch reports 0.01 credits, so a 0.015 cap allows 2 batches.
   const result = reviewWithModel(sources, options({ ai: true, maxAiCredits: 0.015 }), {
     spawnSync: (command: string, callArgs: string[], spawnOptions?: Record<string, unknown>) => {
@@ -517,11 +679,15 @@ test('the credit cap stops before the next batch once the spent credits reach it
   });
   assert.ok(args.length > 2);
   assert.ok(args.every((callArgs) => !callArgs.includes('--max-ai-credits')));
-  assert.match(result.error ?? '', /Stopped before batch 3: the 0\.015-credit cap is spent/u);
+  assert.match(result.error ?? '', /Stopped before call 3: the 0\.015-credit cap is spent/u);
+  assert.equal(result.metadata.batches, usagePaths.length);
+  assert.deepEqual(result.metadata.uncovered, ['big.md']);
   // Batch 2 doesn't hold S1P1, so its copy of the finding is dropped.
   assert.equal(result.findings.length, 1);
   assert.equal(result.metadata.droppedFindings, 1);
-  assert.match(formatUsageFooter(result, 1, 60), /maxCredits=0\.015/u);
+  const footer = formatUsageFooter(result, 1, 60);
+  assert.match(footer, /batches=2 .*uncovered=big\.md/u);
+  assert.match(footer, /maxCredits=0\.015/u);
 });
 
 const clearSource = () => [{
@@ -534,7 +700,7 @@ const clearSource = () => [{
 
 test('AI prompt sends the core and reference writing rules with their paths', () => {
   const prompts: string[] = [];
-  const response = JSON.stringify({ review: 'complete', findings: [] });
+  const response = coveringResponse();
   const result = reviewWithModel(clearSource(), options({ ai: true }), {
     spawnSync: fakeCopilotResponse(response, [], prompts),
   });
@@ -546,7 +712,10 @@ test('AI prompt sends the core and reference writing rules with their paths', ()
   const referenceHeading = prompt.indexOf('REFERENCE WRITING RULES (.github/instructions/writing-style-reference.md,');
   assert.ok(coreHeading >= 0);
   assert.ok(referenceHeading > coreHeading);
-  assert.ok(prompt.indexOf('SELECTED PASSAGES:') > referenceHeading);
+  const files = prompt.indexOf('FILES TO REVIEW (1):\n<file path="one.md">');
+  assert.ok(files > referenceHeading);
+  // The task comes after the long inputs.
+  assert.ok(prompt.indexOf('\nTASK\n') > files);
   assert.ok(prompt.includes(reference.trim()));
 });
 
@@ -583,6 +752,21 @@ test('every run starts with a header that names both writing-style files', (cont
   assert.match(header, /Read both before applying findings\./u);
 });
 
+test('CLI exits 2 when an AI coverage error remains', (context) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'cce-prose-coverage-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'draft.md');
+  writeFileSync(file, 'Clear text.\n');
+  const error = context.mock.method(console, 'error', () => {});
+  context.mock.method(console, 'log', () => {});
+  const exit = main(['--all', '--ai', file], {
+    cwd: root,
+    spawnSync: fakeCopilotResponse(JSON.stringify({ review: 'complete', findings: [] }), []),
+  });
+  assert.equal(exit, 2);
+  assert.match(error.mock.calls[0].arguments.join(' '), /review-error:.*draft\.md/u);
+});
+
 test('malformed AI output returns an operational review error', () => {
   const usagePaths: string[] = [];
   const sources = [{
@@ -608,13 +792,13 @@ test('malformed AI output returns an operational review error', () => {
 });
 
 test('a missing usage file keeps the prose result and reports unavailable usage', () => {
-  const runner = (command: string, args: string[]) => {
+  const runner = (command: string, args: string[], spawnOptions: Record<string, unknown>) => {
     if (args[0] === '--version')
       return { status: 0, stdout: 'GitHub Copilot CLI 1.0.116.\n', stderr: '' };
     assert.equal(command, 'copilot');
     return {
       status: 0,
-      stdout: JSON.stringify({ review: 'complete', findings: [] }),
+      stdout: coveringResponse()(String(spawnOptions.input)),
       stderr: '',
     };
   };
