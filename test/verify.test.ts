@@ -336,6 +336,14 @@ test('normalizeRender hides only what legitimately changes between two runs', ()
   assert.notEqual(normalizeRender(before), normalizeRender(before.replace('- kept', '- dropped')));
 });
 
+test('normalizeRender canonicalizes relative links to synthetic fixture files', () => {
+  const shallow = '[`c:/fixture/src/example.ts`](../../../../fixture/src/example.ts)';
+  const deep = '[`c:/fixture/src/example.ts`](../../../../../../../fixture/src/example.ts)';
+  const different = '[`c:/fixture/src/example.ts`](../../../../fixture/src/different.ts)';
+  assert.equal(normalizeRender(deep), shallow);
+  assert.equal(normalizeRender(different), different);
+});
+
 test('normalizeRender masks the worktree snapshot without swallowing what follows', () => {
   const text = '### Current Worktree Snapshot\n\n```text\n M src/cli.ts\n```\n\n### Next Section\n';
   const out = normalizeRender(text);
