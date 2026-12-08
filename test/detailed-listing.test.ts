@@ -118,7 +118,7 @@ test('presentation preserves unknown sizes and gives each provider its own seman
   assert.equal(detailedBytes(0), '0 bytes (0.0 MB)');
   assert.equal(detailedChatType(detailedOccurrence('x', { provider: 'external' })).key, 'external');
   assert.equal(detailedChatType(detailedOccurrence('x', { provider: 'unknown' })).key, 'other');
-  assert.equal(detailedChatType(detailedOccurrence('x', { provider: 'copilot-cli' })).label, 'Copilot CLI');
+  assert.equal(detailedChatType(detailedOccurrence('x', { provider: 'copilot-cli' })).label, 'Copilot CLI session');
   const group = groupOccurrences([detailedOccurrence('x', { provenance: {
     userDataRoot: 'C:\\Code', workspaceStoragePath: 'C:\\Code\\x', workspaceIdentity: { kind: 'folder', uri: 'file:///broken/%zz' },
   } })])[0]!;
@@ -133,6 +133,35 @@ test('nested missing child titles use the displayed parent title and cyclic inpu
   ancestor.parentOccurrenceId = grandchild.occurrenceId;
   assert.doesNotThrow(() => formatDetailedSessionListingHtml([ancestor, child, grandchild], new Map(), {}, '2026-10-08T19:00:00Z'));
 });
+
+test('detailed report keeps internal type filters while showing source labels and per-reference metadata', () => {
+  const first = detailedOccurrence('one', { itemId: 'private-first-item', route: 'direct-path' });
+  const second = {
+    ...first,
+    occurrenceId: 'two',
+    itemId: 'private-second-item',
+    route: 'vscode-index' as const,
+    provenance: { ...first.provenance, workspaceStoragePath: 'C:\\other', indexKey: 'other-reference' },
+  };
+  const evidence = new Map([
+    [first.occurrenceId, detailedEvidence()],
+    [second.occurrenceId, detailedEvidence()],
+  ]);
+  const html = formatDetailedSessionListingHtml([first, second], evidence, {}, '2026-10-08T19:00:00Z');
+
+  assert.match(html, /data-type="local"/u);
+  assert.doesNotMatch(html, /data-type="VS Code chat"/u);
+  assert.match(html, /<option value="local">VS Code chat<\/option>/u);
+  assert.match(html, /class="tag type-local"[^>]*>💬 VS Code chat/u);
+  assert.ok(html.includes('Source model / normalized evidence'));
+  assert.ok(html.includes('Created by client'));
+  assert.ok(html.includes('Last used by client'));
+  assert.match(html, /data-search-refs="1"><th>[^<]*<span class="workspace-ref ref-0"[^>]*>W1<\/span> Route<\/th><td><code>direct-path<\/code>/u);
+  assert.match(html, /data-search-refs="2"><th>[^<]*<span class="workspace-ref ref-1"[^>]*>W2<\/span> Route<\/th><td><code>vscode-index<\/code>/u);
+  assert.ok(html.includes('<td class="caption">'));
+  assert.doesNotMatch(html, /Source model:|Source model evidence:|Source type label/u);
+});
+
 test('newest-25 detailed mode keeps all TOC targets while showing exactly 25 collapsed main cards', () => {
   const rows = Array.from({ length: 30 }, (_, index) => detailedOccurrence(`row-${index}`, { activityTimestamp: 1700000000000 + index }));
   const html = formatDetailedSessionListingHtml(rows, new Map(rows.map((row) => [row.occurrenceId, detailedEvidence()])), { last25: true }, '2026-10-08T19:00:00Z');

@@ -6,6 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { formatSessionListing, formatSessionListingHtml } from '../src/session/listing.ts';
 import { dateCell, groupOccurrences, offsetLabel, shortIds } from '../src/session/listing-model.ts';
 import type { SessionOccurrence } from '../src/session/sources.ts';
+import { detailedEvidence } from './detailed-listing-fixture.ts';
+import { listingMetadata } from '../src/session/listing-metadata.ts';
 
 function localOccurrence (
   id: string,
@@ -150,7 +152,8 @@ test('listing filters ignored entries, groups exact duplicate journals, and summ
   assert.match(listing, /events are missing|unresolved/);
   assert.match(listing, /CREATED/);
   assert.match(listing, /Times are local \(UTC[+-]\d+(?:h|:\d{2})\)\. A different offset is appended/);
-  assert.match(listing, /cli-agt/);
+  assert.match(listing, /Copilot CLI session/);
+  assert.doesNotMatch(listing, /cli-agt/);
   assert.match(listing, /❓/);
 
   const all = formatSessionListing(occurrences, { showIgnored: true, subagents: true });
@@ -185,6 +188,31 @@ test('console listing hides sub-agents with a count, filters with find and dims 
   assert.match(formatSessionListing([parent, child, other], { ...options, color: true }), /\u001b\[2m/);
 });
 
+test('terminal and basic HTML reuse prompt and workspace metadata for discovery', () => {
+  const session = localOccurrence('11111111-2222-4333-8444-555555555555', {
+    title: 'Unhelpful title',
+    provenance: { userDataRoot: 'C:\\Code', workspaceStoragePath: 'C:\\Code\\hash',
+      workspaceIdentity: { kind: 'folder', uri: 'file:///C:/private/searchable-project' } },
+  });
+  const evidence = new Map([[session.occurrenceId, detailedEvidence({ turns: [{
+    id: 'prompt', prompt: 'Find the hidden adapter behavior', role: 'human', timestamp: 1700000000000,
+    selectedModel: null, models: [], auto: false, effort: null, responsePresent: false,
+    canceled: false, error: false, files: [],
+  }] })]]);
+
+  const rich = listingMetadata(groupOccurrences([session])[0]!, evidence);
+  assert.deepEqual(rich.branch, { value: null, source: null, confidence: 'unknown' });
+  assert.equal(rich.firstPrompt.confidence, 'recorded');
+  assert.match(rich.firstPrompt.source!, /chatSessions/);
+  assert.equal(rich.eventLogBytes.value, 500);
+  const terminal = formatSessionListing([session], { find: 'searchable-project' }, evidence);
+  assert.match(terminal, /Unhelpful title/);
+  assert.match(formatSessionListing([session], { find: 'hidden adapter' }, evidence), /Unhelpful title/);
+  const html = formatSessionListingHtml([session], {}, '2026-10-08T20:00:00.000Z', evidence);
+  assert.match(html, /<strong>First:<\/strong> Find the hidden adapter behavior/);
+  assert.match(html, /placeholder="Title, first prompt, workspace, ID, type, status"/);
+});
+
 test('console listing explains external provider references', () => {
   const external = localOccurrence('external', {
     provider: 'external',
@@ -192,7 +220,8 @@ test('console listing explains external provider references', () => {
   });
   const listing = formatSessionListing([external]);
 
-  assert.match(listing, /external \(unsupported provider\)/);
+  assert.match(listing, /External/);
+  assert.match(listing, /Types: VS Code chat, VS Code Agent Host chat, Copilot CLI session, Copilot app \+ item kind, Sub-agent/);
   assert.match(listing, /❌/);
 });
 
@@ -360,6 +389,36 @@ test('HTML controller is valid JavaScript and source text cannot terminate its s
   assert.match(html, /&lt;\/script&gt;&lt;script&gt;alert\(1\)/);
 });
 
+test('basic HTML separates readable type labels from stable filter tokens and shows redacted source metadata', () => {
+  const local = localOccurrence('local-source');
+  const unknown = localOccurrence('catalog-item', {
+    provider: 'unknown',
+    sessionId: 'catalog-item',
+    localJournalPath: undefined,
+    backing: { status: 'unresolved', reason: 'catalog item has no backing' },
+    storage: null,
+    client: 'unknown',
+    route: 'direct-path',
+    itemKind: 'project',
+    execution: 'cloud',
+    itemId: 'private-item-secret',
+    createdByClient: 'copilot-app',
+  });
+  const html = formatSessionListingHtml([local, unknown]);
+
+  assert.match(html, /data-type="local"[\s\S]+class="type-badge">VS Code chat/);
+  assert.match(html, /data-search="[^"]*\blocal\b[^"]*vs code chat[^"]*"/u);
+  assert.match(html, /<option value="local">VS Code chat<\/option>/);
+  const sourceCards = [...html.matchAll(/<h4>Source model<\/h4>([\s\S]*?)<\/dl><\/section>/gu)];
+  assert.equal(sourceCards.length, 2);
+  assert.deepEqual(sourceCards.map((card) => (card[1]!.match(/<dt>/gu) ?? []).length).sort(), [5, 6]);
+  for (const card of sourceCards)
+    assert.match(card[1]!, /Storage[\s\S]+Client[\s\S]+Route[\s\S]+Item kind[\s\S]+Execution/u);
+  assert.match(html, /Created by client<\/dt><dd><code>copilot-app<\/code>/);
+  assert.doesNotMatch(html, /Last used by client<\/dt>/u);
+  assert.doesNotMatch(html, /Item ID<\/dt>|Exact selector<\/dt>|private-item-secret/u);
+});
+
 test('source panels span all table columns, provide grouped cards and unique accessible toggles', () => {
   const html = formatSessionListingHtml([
     localOccurrence('visible'),
@@ -428,9 +487,9 @@ test('listing exposes chat type, explains status and marks duplicate Local IDs a
   });
   const listing = formatSessionListing([first, second, agent, subagent], { subagents: true });
 
-  assert.match(listing, /local\s+\|\s+abcdef12\s+\|\s+Session/);
-  assert.match(listing, /agent\s+\|/);
-  assert.match(listing, /sub-agent\s+\|/);
+  assert.match(listing, /VS Code chat\s+\|\s+abcdef12\s+\|\s+Session/);
+  assert.match(listing, /VS Code Agent Host chat\s+\|/);
+  assert.match(listing, /Sub-agent\s+\|/);
   assert.match(listing, /📁/);
   assert.match(listing, /✅ verified/);
   assert.match(listing, /❓ unresolved/);

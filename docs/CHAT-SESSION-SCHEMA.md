@@ -34,9 +34,21 @@ Tool file changes describe submitted patches/text changes, not current file diff
 
 [listing-relationships.ts](../src/session/listing-relationships.ts) keeps persisted parents/peers/forks separate from best-effort copy/fork hints. Prompt similarity is never used as backing identity, grouping or export-selection evidence. The report preserves existing inventory status semantics and explicitly states that verified SDK backing is not SDK Markdown support.
 
+### Copilot app catalog
+
+**Observed here:** GitHub Copilot app `~/.copilot/data.db` records app sessions, projects, workspaces, archive state and execution metadata. This is private storage, not a documented public database contract. The transcript remains in SDK `session-state/<id>/events.jsonl` when local content exists.
+
+**Exporter policy:** [app-catalog.ts](../src/session/app-catalog.ts) opens the database with Node SQLite read-only mode. It currently accepts app schema version 229 and validates the required columns in `sessions`, `projects` and `workspaces`. A missing or unknown schema produces a diagnostic without guessed rows. Invalid values affect one row. The other readable rows stay available.
+
+The reader maps the app's `session_type` values to the source model. `general_chat` becomes `chat`, `agent` becomes `agent-session`, `project` becomes `project`, and `cli_session` becomes `cli-session`. A CLI session keeps the `copilot-cli` client even when the app lists it. Catalog title, project/workspace, branch, archive and dates enrich listing metadata. They never replace SDK transcript records.
+
+A local event backing is accepted only after the SDK folder ID and `session.start` header agree. The catalog route adds a second occurrence when an existing Agent Host or CLI route resolves to the same checked backing. This merges into one conversation through the existing occurrence grouping. Cloud execution, or a catalog row without matching local events, remains visible with an availability reason. Missing local files alone do not establish cloud state.
+
 ### Provider-backed SDK sources
 
 The inventory distinguishes Local content version 3, chat index version 1 and SDK event version 1 as independent formats. Agent Host and Copilot CLI backings are verified for listing and scope selection. Their Markdown exports and independent content checks use the SDK event path, not Local journal replay. Identity verification alone doesn't establish content fidelity.
+
+**Observed here:** a matching SDK `workspace.yaml` can record `client_name` and `last_client_name`. The listing treats the first as the creator and the second as the last client. It doesn't substitute one when the other is missing. Known markers include `github/cli`, `github/autopilot`, `vscode` and `vscode-agent-host`. These private fields aren't a discovery catalog. In particular, seeing an app marker on a CLI reference doesn't turn that row into an app catalog item.
 
 | Source | Evidence used for identity | Missing/ambiguous behavior |
 | --- | --- | --- |

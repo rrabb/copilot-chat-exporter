@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { collectRecordedImages, saveImageCompanion } from '../src/images.ts';
+import { collectRecordedImages, hasRecordedImage, saveImageCompanion } from '../src/images.ts';
 import { buildDocument } from '../src/markdown.ts';
 import { parseChatSession } from '../src/session/journal.ts';
 import { readLinkedImageCompanions, sdkImageLocators, verifyLocalImages, verifySdkImages } from '../src/verify/images.ts';
@@ -35,6 +35,19 @@ test('recorded images decode every observed format without reading external loca
     assert.deepEqual(Buffer.from(images[0]!.bytes!), bytes);
   }
   assert.equal(collectRecordedImages({ type: 'file', mimeType: 'application/zip', data: encoded }).length, 0);
+});
+
+test('listing image detection keeps image-only turns without decoding bytes', () => {
+  assert.equal(hasRecordedImage({ kind: 'image', value: { $base64: encoded } }), true);
+  assert.equal(hasRecordedImage({ mimeType: 'image/png', assetId: 'telemetry-only' }), false);
+  const raw = JSON.stringify({ kind: 0, v: { requests: [{
+    requestId: 'image-only', variableData: { attachments: [image] }, response: [],
+  }, fixture()] } });
+  const listed = parseChatSession('synthetic.jsonl', raw, undefined, { images: 'count' });
+  const exported = parseChatSession('synthetic.jsonl', raw);
+  assert.equal(listed.turns.length, 2);
+  assert.equal(listed.turns[0]!.promptImages?.length, 0);
+  assert.equal(exported.turns[0]!.promptImages?.length, 1);
 });
 
 test('image companions deduplicate decoded bytes, use MIME extensions and report missing MIME', () => {

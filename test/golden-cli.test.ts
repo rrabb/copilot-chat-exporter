@@ -20,11 +20,7 @@ async function fixture (context: TestContext) {
   await fs.copyFile(path.join(PKG, 'package.json'), path.join(home, 'package.json'));
   const golden = path.join(home, 'test', 'fixtures', 'golden');
   await fs.cp(path.join(PKG, 'test', 'fixtures', 'golden'), golden, { recursive: true });
-  // The copied package is deeper than the original. Move its absolute fixture-file links, not its content expectations.
-  const expectedFile = path.join(golden, 'golden-session.expected.md');
-  const expected = await fs.readFile(expectedFile, 'utf8');
-  await fs.writeFile(expectedFile, expected.replace(/(\[`c:\/fixture\/[^`]+`\]\()([^)]+)(\))/gu, (_match, before: string, href: string, after: string) =>
-    `${before}${path.relative(path.join(home, 'test', 'baseline'), path.resolve(PKG, 'test', 'baseline', href)).replaceAll('\\', '/')}${after}`));
+
   const baseline = path.join(home, 'test', 'baseline');
   await fs.mkdir(path.join(baseline, 'golden.render_assets_old'), { recursive: true });
   await fs.writeFile(path.join(baseline, 'golden.render_assets_old', 'keep.txt'), 'old companion');

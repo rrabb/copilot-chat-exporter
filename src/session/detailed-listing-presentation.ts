@@ -2,6 +2,7 @@ import type { SessionOccurrence } from './sources.ts';
 import type { ConversationGroup } from './listing-model.ts';
 import type { ListingEvidence, ListingTitleEvidence } from './listing-evidence-types.ts';
 import { sessionType, UUID } from './listing-model.ts';
+import { listingSourceLabel } from './listing-source-metadata.ts';
 
 export function detailedTypeOf (type: string) {
   switch (type) {
@@ -9,13 +10,15 @@ export function detailedTypeOf (type: string) {
     case 'sub-agent': return { key: 'child', label: 'Sub-agent', icon: '↳' };
     case 'agent': return { key: 'agent', label: 'Agent Host', icon: '🤖' };
     case 'CLI agent': return { key: 'cli', label: 'Copilot CLI', icon: '💻' };
+    case 'app': return { key: 'app', label: 'Copilot app', icon: '📦' };
     case 'external': return { key: 'external', label: 'External', icon: '🌐' };
     default: return { key: 'other', label: 'Other', icon: '📦' };
   }
 }
 
 export function detailedChatType (row: SessionOccurrence) {
-  return detailedTypeOf(sessionType(row));
+  const type = detailedTypeOf(sessionType(row));
+  return { ...type, label: listingSourceLabel(row) };
 }
 
 export function detailedTitles (group: ConversationGroup, evidence: ReadonlyMap<string, ListingEvidence>): ListingTitleEvidence[] {

@@ -7,7 +7,8 @@ All notable changes to this project are documented here.
 ### Changed
 
 - Terminal listings are easier to scan and copy from (WI-086). Agent chats show a usable selector, not a clipped `agent-hos…`. Sub-agents are hidden behind `--subagents`, with a count and `(+N sub)` on parents. New `--find <text>` filters rows.
-- Terminal listing dates now use compact offsets. Titles are capped at 90 characters. Copilot CLI rows use `cli-agt`. `TURNS` explains its prompt-count rules above the table. Status cells use explained symbols, and `?` means unknown. Long selectors move to notes. The footer shows an export command.
+- Terminal listing dates now use compact offsets. Titles are capped at 90 characters. `TURNS` explains its prompt-count rules above the table. Status cells use explained symbols, and `?` means unknown. Long selectors move to notes. The footer shows an export command.
+- Listings now distinguish VS Code chats, VS Code Agent Host chats and Copilot CLI sessions by name. Both HTML reports and `--info` distinguish storage, client, discovery route and IDs for each reference. This changes neither the discovery roots nor the export commands.
 - Bare-ID selection no longer refuses a verified agent chat when an unresolved sub-agent index key shares its UUID. This fixes a regression from the selector-safety change, found while working on WI-086.
 - Bare IDs and prefixes now check Local journals and verified Agent Host or Copilot CLI identities together. Ambiguous matches or failed discovery refuse the request before capture. Errors list exact Local paths or qualified provider keys. Those exact paths, qualified keys and verified `--current` selection remain available (selector-safety items WI-044, WI-045, WI-080 and WI-085).
 
@@ -30,6 +31,7 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- Listings now read supported GitHub Copilot app `data.db` rows from the resolved Copilot home in read-only mode. They show app chats, agent sessions, projects and app-visible CLI sessions with archive, workspace, branch and availability metadata. Matching SDK backings merge into existing Agent Host or CLI conversations. App-only rows stay visible but remain listing-only (WI-091).
 - `--info <selector>` prints a compact terminal detail view for one Local or agent chat. It now includes:
   - Identity, local activity span, model chain and cancellation or error counts
   - Recorded AI credits, cache use, cost by model and expensive turns

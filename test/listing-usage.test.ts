@@ -128,7 +128,7 @@ test('card actions sit in the title row as small Arial Narrow controls and stay 
 });
 test('summary charts use semantic colors and the same display labels as the cards', () => {
   const html = formatDetailedSessionListingHtml([detailedOccurrence('one')], new Map([['one', detailedEvidence()]]));
-  assert.ok(html.includes('<span>Local</span><span class="bar" aria-label="100%"><i class="bar-local" style="width:100%"></i>'));
+  assert.ok(html.includes('<span>VS Code chat</span><span class="bar" aria-label="100%"><i class="bar-local" style="width:100%"></i>'));
   assert.ok(html.includes('<span>verified</span><span class="bar" aria-label="100%"><i class="bar-verified" style="width:100%"></i>'));
   assert.ok(compactCss(html).includes('.chart-row .bar i.bar-verified{background:#139577}'));
 });

@@ -37,7 +37,7 @@ Capture every Copilot chat session, wherever it lives (VS Code Local journals, A
 - Save review reports, runtime captures, and logs under `temp-tool-output/`, in timestamped run folders, and keep earlier outputs. For listing runs, pass `--html-output` explicitly. Don't change the CLI's default working-directory behavior. Automated test folders keep their own cleanup.
 - Keep changes focused. Don't reformat unrelated code or docs.
 - Follow [code-style](.github/instructions/code-style.instructions.md) for TypeScript and JavaScript. Follow [writing-style](.github/instructions/writing-style.instructions.md) for all prose, including chat. That file holds the core rules and all word lists, and it's always loaded. The [full reference](.github/instructions/writing-style-reference.md) isn't auto-loaded. It has worked examples, naming rules and the detailed "shape" and "surface" rules.
-- **Style check (required before sending):** run the checker once on agent-authored prose. Skip chat replies under 3 sentences.
+- **Style check (required before sending):** run the checker once on agent-authored prose. Skip chat replies under 3 sentences. Skip it during implementation work and for edits to code or other non-Markdown files.
   - Check each draft chat reply, commit message and prose file the agent created or changed in this task.
   - Pipe only the agent's own words. Leave out quoted user text, code blocks and tool output.
   - Don't run the checker on files changed by the user or another session unless the agent edits them.
@@ -114,7 +114,7 @@ The rules are in SPEC [Agent usage and credits](docs/SPEC.md#agent-usage-and-cre
 | `node scripts/check-prose.mjs [--ai] <file-or-folder...>` | Pilot writing-style check for Markdown. It reports advisory findings and never edits files. The default check is local and free. `--ai` adds a cheap-model review (default `claude-haiku-5.5`, `--model` overrides) and sends the text to the model service. With `--ai`, the model judges word choice and the word-list rule only prints if the AI review fails. `--stdin` checks piped prose such as a chat reply or extracted code comment. Not part of `verify` yet. See [WI-060](work-log.md#wi-060). |
 
 - Run the narrowest relevant test right after the first real edit. Then run the additional checks affected by the change.
-- Run `pnpm run verify` for shared source, cross-cutting changes, generated output or public behavior.
+- Prefer targeted tests (`pnpm test <files>`) during implementation. Run `pnpm run verify` only when targeted tests can't cover the change, such as a broad cross-cutting refactor, generated output or golden rendering changes.
 - Do not require full verification for an isolated script with focused tests that cover the change.
 - Write inline probes as `temp-tool-output\*.mts` that import `../src/...`.
 - **Windows fallback:** For a custom preload invocation, use `pnpm test --command --import <preload-file-URL> --test <file...>`. Resolve `test\cache-isolation.ts` to an absolute `file:///` URL, not a backslash path. This keeps the wrapper's cache isolation and checks. The [WI-015 run](work-items/WI-015-discovery-and-selection.md#validation-and-limits) used a file URL after a backslash path failed.

@@ -2,6 +2,9 @@ import type { SessionOccurrence } from './sources.ts';
 import type { SessionListingOptions } from './listing-model.ts';
 import type { ConversationGroup } from './listing-model.ts';
 import { cleanCell, dateCell, diagnosticCounts, fit, groupOccurrences, ignoredCounts, localWorkspaceCounts, offsetLabel, parentKey, sessionType, shortIds } from './listing-model.ts';
+import { listingSourceLabel } from './listing-source-metadata.ts';
+import type { ListingEvidence } from './listing-evidence-types.ts';
+import { listingMetadataMap } from './listing-metadata.ts';
 
 const DIM = '\u001b[2m';
 const UNDIM = '\u001b[22m';
@@ -10,24 +13,31 @@ const ID_CAP = 36;
 const TITLE_CAP = 90;
 
 function consoleType (session: SessionOccurrence): string {
-  const type = sessionType(session);
-  return type === 'CLI agent' ? 'cli-agt' : type;
+  return listingSourceLabel(session);
 }
 
 export function formatSessionListing (
   occurrences: readonly SessionOccurrence[],
   options: SessionListingOptions = {},
+  evidence: ReadonlyMap<string, ListingEvidence> = new Map(),
 ): string {
   const groups = groupOccurrences(occurrences);
+  const metadata = listingMetadataMap(groups, evidence);
   const ignored = ignoredCounts(groups);
   const eligible = groups.filter((group) => group.visibility.status === 'included');
   const ids = shortIds(groups);
   const isChild = (group: ConversationGroup) => sessionType(group.representative) === 'sub-agent';
-  const selectorOf = (group: ConversationGroup) => options.fullIds
-    ? group.representative.sessionId : ids.get(group.key) ?? group.representative.sessionId;
+  const selectorOf = (group: ConversationGroup) => {
+    const appOnly = group.representative.route === 'app-catalog'
+      && !group.occurrences.some((row) => row.selector);
+    if (appOnly)
+      return '-';
+    return options.fullIds ? group.representative.sessionId : ids.get(group.key) ?? group.representative.sessionId;
+  };
   const needle = options.find?.toLowerCase();
   const matches = (group: ConversationGroup) => !needle
-    || [group.representative.title, group.representative.sessionId, selectorOf(group)]
+    || [group.representative.title, group.representative.sessionId, selectorOf(group), consoleType(group.representative),
+      metadata.get(group.key)?.firstPrompt.value ?? '', metadata.get(group.key)?.workspace.value ?? '']
       .some((value) => value.toLowerCase().includes(needle));
   const pool = (options.showIgnored ? groups : eligible).filter(matches);
   const hiddenChildren = options.subagents ? [] : pool.filter(isChild);
@@ -104,7 +114,7 @@ export function formatSessionListing (
             ? '✅'
             : session.backing.status === 'unsupported' ? '❌' : '❓';
     const children = childCounts.get(session.sessionId) ?? 0;
-    const title = `${session.title || '(untitled)'}${children ? ` (+${children} sub)` : ''}`;
+    const title = `${session.title || '(untitled)'}${session.archived ? ' [archived]' : ''}${children ? ` (+${children} sub)` : ''}`;
     lines.push(renderLine([
       created,
       updated,
@@ -142,12 +152,12 @@ export function formatSessionListing (
     diagnostics.scopeWarnings > 0 ? `${diagnostics.scopeWarnings} child-scope warning(s)` : '',
   ].filter(Boolean);
   warningParts.length > 0 && lines.push(`Warnings: ${warningParts.join(', ')}. Detailed storage paths are omitted.`);
-  lines.push('Types: local (VS Code), agent (Agent Host), cli-agt (Copilot CLI), sub-agent (child chat), external (unsupported provider).');
+  lines.push('Types: VS Code chat, VS Code Agent Host chat, Copilot CLI session, Copilot app + item kind, Sub-agent. Filters and selectors keep their existing internal tokens.');
   lines.push('Status: ✅ verified, ❓ unresolved, ❌ unsupported, ⚠ +N = N ambiguous child scopes (parent still works), 📁 exact Local path, ⏭ ignored.');
   lines.push('A ? in a date or prompt count means unknown, not zero.');
   options.referenceYear !== undefined && lines.push(`Year ${options.referenceYear} is omitted from matching dates; other years use YYMMDD.`);
   lines.push('New Chat rows with unknown creation and prompt count are hidden by default; use --show-ignored to include them.');
-  lines.push('ID/PREFIX is a copy-ready selector. ❓ means no verified source. 📁 means an exact .jsonl path is required.');
+  lines.push('ID/PREFIX is copy-ready except for -. ❓ means no verified source. App-only catalog rows are listing-only until WI-092. 📁 means an exact .jsonl path is required.');
   const root = occurrences[0]?.provenance.userDataRoot;
   const rootArgument = root ? ` --user-data-root "${root}"` : ' --user-data-root <path>';
   lines.push('', `Export: copilot-chat-export <ID/PREFIX> [outputPath]${rootArgument}`);

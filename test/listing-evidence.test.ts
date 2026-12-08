@@ -182,6 +182,32 @@ test('SDK optional metadata retains persisted fork, workspace context and date/t
   assert.deepEqual(evidence.models, ['scope-answer-model']);
   assert.equal(evidence.responsePresent, true);
 });
+test('SDK enrichment and storage composition read an unchanged log once', async (context) => {
+  const { root } = await fixture(context);
+  const file = path.join(root, 'events.jsonl');
+  const raw = [
+    { type: 'session.start', data: { version: 1, sessionId: id } },
+    { type: 'user.message', timestamp: '2026-10-08T19:00:00Z', data: { content: 'Question' } },
+  ].map((event) => JSON.stringify(event)).join('\n');
+  await fs.writeFile(file, raw);
+  const log = await readSdkEvents(file, id);
+  const row = occurrence(root, file, raw);
+  row.backing = { status: 'verified', source: {
+    kind: 'sdk-events', provider: 'copilot-cli', sessionId: id, path: file, schemaVersion: 1,
+    producer: null, scope: { kind: 'main' }, chatIdentity: 'chat', provenance: row.provenance,
+    identityEvidence: [], identityWarnings: [], scopeWarnings: [], sha256: log.sha256,
+  } };
+  const original = fs.readFile;
+  let reads = 0;
+  context.mock.method(fs, 'readFile', async (candidate: string, ...args: unknown[]) => {
+    String(candidate) === file && reads++;
+    return original(candidate, ...args as []);
+  });
+  const evidence = (await collectListingEvidence([row])).get('occurrence')!;
+  assert.equal(reads, 1);
+  assert.equal(evidence.storage!.find((item) => item.path === file)!.bytes, Buffer.byteLength(raw));
+});
+
 test('SDK model intervals, child delegation and bytes exclude unrelated scopes', async (context) => {
   const { root } = await fixture(context);
   const file = path.join(root, 'events.jsonl');
@@ -220,9 +246,10 @@ test('SDK model intervals, child delegation and bytes exclude unrelated scopes',
   ], 'missing scoped delegation message is recovered only from the unique recorded parent task');
   const failedStart = { ...log.events[2]!, data: { toolCallId: 'failed-edit', toolName: 'create_file', arguments: { filePath: 'bad.ts', content: 'bad' } } };
   const failedFinish = { ...log.events[9]!, type: 'tool.execution_complete', data: { toolCallId: 'failed-edit', success: false } };
-  const asyncFailure = [...log.events.slice(0, 7), failedStart, ...log.events.slice(7), failedFinish];
+  const repeatedFailedStart = { ...failedStart, line: failedStart.line + 1 };
+  const asyncFailure = [...log.events.slice(0, 7), failedStart, repeatedFailedStart, ...log.events.slice(7), failedFinish];
   assert.ok(sdkListingTurns(asyncFailure, base).every((turn) => !turn.files.some((file) => file.file === 'bad.ts')),
-    'failed completion after the next prompt must not become a successful file-change count');
+    'repeated failed tool IDs, including completion after the next prompt, must not become successful file-change counts');
   const row: SessionOccurrence = { ...occurrence(root, file, raw), provider: 'copilot-cli', backing: { status: 'verified', source: child } };
   row.parentOccurrenceId = 'parent-occurrence';
   const parent: SessionOccurrence = { ...row, occurrenceId: 'parent-occurrence', parentOccurrenceId: undefined, backing: { status: 'verified', source: base } };

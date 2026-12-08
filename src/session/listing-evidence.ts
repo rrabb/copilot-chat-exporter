@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { redactText } from '../redaction.ts';
-import { parseChatSession, messageText } from './journal.ts';
+import { parseListingChatSession, messageText } from './journal.ts';
 import { readChatIndex } from './inventory.ts';
 import { childScopes, eventsInScope, isRecord, readSdkEvents } from './sdk-events.ts';
 import { attachSdkListingUsage, readLogUsage } from './listing-sdk-usage.ts';
@@ -11,7 +11,8 @@ import type { SdkEvent } from './sdk-events.ts';
 import type { SessionOccurrence, SdkEventSource } from './sources.ts';
 import type { ListingEvidence, ListingTurnEvidence, ListingArtifactLocation } from './listing-evidence-types.ts';
 import { localListingChanges, listingToolChanges, incompleteLocalListingEdits, listingRecordedItems } from './listing-edits.ts';
-import { collectListingStorage } from './listing-storage.ts';
+import { collectListingStorage, readListingDirectory, type ListingDirectoryCache } from './listing-storage.ts';
+import { createListingFileCache, ListingFileChangedError, readListingFile, type ListingFileCache } from './listing-file-cache.ts';
 
 function describe (error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -83,7 +84,7 @@ function fields (evidence: ListingEvidence, record: unknown, source: string) {
     key === 'timing' && fields(evidence, value, `${source}.timing`);
   }
 }
-export function localListingTurn (request: Record<string, unknown>, id: string, prompt: string): ListingTurnEvidence {
+export function localListingTurn (request: Record<string, unknown>, id: string, prompt: string, includeFiles = true): ListingTurnEvidence {
   const result = isRecord(request.result) ? request.result : {};
   const metadata = isRecord(result.metadata) ? result.metadata : {};
   const rounds = listingRecordedItems(metadata.toolCallRounds) ?? [];
@@ -105,7 +106,7 @@ export function localListingTurn (request: Record<string, unknown>, id: string, 
     responsePresent: Array.isArray(request.response) ? request.response.length > 0 : null,
     canceled: request.isCanceled === true || (isRecord(request.modelState) && request.modelState.value === 2),
     error: isRecord(result.errorDetails) || isRecord(request.responseErrorDetails),
-    files: localListingChanges(request),
+    files: includeFiles ? localListingChanges(request) : [],
   };
 }
 function summarize (evidence: ListingEvidence) {
@@ -139,7 +140,7 @@ async function history (evidence: ListingEvidence, journal: string, id: string, 
   }
   evidence.history = { state: ids.size ? 'recorded' : 'empty', turns: ids.size, path: file };
 }
-async function artifacts (evidence: ListingEvidence, workspace: string, id: string, journal: string) {
+async function artifacts (evidence: ListingEvidence, workspace: string, id: string, journal: string, directories: ListingDirectoryCache) {
   const copilot = path.join(workspace, 'GitHub.copilot-chat');
   const locations: { kind: string; path: string; form: 'file' | 'directory' }[] = [
     { kind: 'journal', path: journal, form: 'file' },
@@ -155,7 +156,9 @@ async function artifacts (evidence: ListingEvidence, workspace: string, id: stri
     let files = 0;
     let present = false;
     const walk = async (folder: string): Promise<void> => {
-      for (const entry of (await fs.readdir(folder, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+      const entries = [...(await readListingDirectory(directories, folder)).entries]
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
         const file = path.join(folder, entry.name);
         if (entry.isSymbolicLink())
           throw new Error(`Artifact link not followed: ${file}. Directory size is unknown.`);
@@ -197,6 +200,9 @@ async function artifacts (evidence: ListingEvidence, workspace: string, id: stri
 
 export function sdkListingTurns (all: readonly SdkEvent[], source: SdkEventSource): ListingTurnEvidence[] {
   const scoped = eventsInScope(all, source.scope);
+  const failedToolCallIds = new Set(scoped.flatMap((event) =>
+    event.type === 'tool.execution_complete' && event.data.success === false
+      && typeof event.data.toolCallId === 'string' ? [event.data.toolCallId] : []));
   const prompts = scoped.filter((event) => event.type === 'user.message'
     && typeof event.data.content === 'string' && event.data.content.trim()
     && (source.scope.kind === 'subagent' || event.data.source === undefined || event.data.source === ''
@@ -210,8 +216,7 @@ export function sdkListingTurns (all: readonly SdkEvent[], source: SdkEventSourc
     if (seenCalls.has(toolCallId))
       return [];
     seenCalls.add(toolCallId);
-    if (scoped.some((other) => other.type === 'tool.execution_complete'
-      && other.data.toolCallId === toolCallId && other.data.success === false))
+    if (failedToolCallIds.has(toolCallId))
       return [];
     return listingToolChanges(event.data.toolName, event.data.arguments, `events.line:${event.line}`);
   });
@@ -283,6 +288,36 @@ export function sdkListingTurns (all: readonly SdkEvent[], source: SdkEventSourc
   return result;
 }
 
+function sdkListingCoreTurns (all: readonly SdkEvent[], source: SdkEventSource): ListingTurnEvidence[] {
+  const child = source.scope.kind === 'subagent' ? source.scope : null;
+  const scoped = eventsInScope(all, source.scope);
+  const prompts = scoped.filter((event) => event.type === 'user.message'
+    && typeof event.data.content === 'string' && event.data.content.trim()
+    && (source.scope.kind === 'subagent' || event.data.source === undefined || event.data.source === ''
+      || (typeof event.data.source === 'string' && event.data.source.toLowerCase() === 'user')));
+  const turns: ListingTurnEvidence[] = prompts.map((prompt, index) => ({
+    id: prompt.id ?? `line:${prompt.line}`, prompt: String(prompt.data.content),
+    role: source.scope.kind === 'subagent' ? index === 0 ? 'delegated' : 'follow-up' : 'human',
+    timestamp: listingTimestamp(prompt.timestamp), selectedModel: null, models: [], auto: false,
+    effort: null, files: [], responsePresent: null, canceled: false, error: false,
+  }));
+  if (child) {
+    const calls = all.filter((event) => event.type === 'tool.execution_start'
+      && event.data.toolCallId === child.parentToolCallId);
+    const args = calls.length === 1 && isRecord(calls[0].data.arguments) ? calls[0].data.arguments : {};
+    const task = text(args.prompt) ?? text(args.task);
+    if (task && turns[0]?.prompt.trim() === task.trim())
+      turns[0].role = 'delegated';
+    else if (task)
+      turns.unshift({
+        id: child.parentToolCallId, prompt: task, role: 'delegated', timestamp: listingTimestamp(calls[0].timestamp),
+        selectedModel: null, models: [], auto: false, effort: null, files: [], responsePresent: null,
+        canceled: false, error: false,
+      });
+  }
+  return turns;
+}
+
 async function sdkMetadata (evidence: ListingEvidence, source: SdkEventSource) {
   const folder = path.dirname(source.path);
   const metadataFile = path.join(folder, 'vscode.metadata.json');
@@ -340,11 +375,22 @@ async function sdkMetadata (evidence: ListingEvidence, source: SdkEventSource) {
 }
 
 /** Optional enrichment never changes backing verification, grouping, selection or visibility. */
-export async function collectListingEvidence (occurrences: readonly SessionOccurrence[]): Promise<Map<string, ListingEvidence>> {
+export interface ListingEvidenceOptions {
+  fileCache?: ListingFileCache;
+  /** Core metadata avoids sibling, history and storage scans used only by detailed reports. */
+  detail?: 'core' | 'detailed';
+}
+
+export async function collectListingEvidence (
+  occurrences: readonly SessionOccurrence[], options: ListingEvidenceOptions = {},
+): Promise<Map<string, ListingEvidence>> {
+  const detail = options.detail ?? 'detailed';
+  const fileCache = options.fileCache ?? createListingFileCache();
   const result = new Map<string, ListingEvidence>();
   const indexes = new Map<string, ReturnType<typeof readChatIndex>>();
   const logs = new Map<string, { log: Awaited<ReturnType<typeof readSdkEvents>>; size: number; mtime: number }>();
   const logUsage = new Map<string, LogUsage>();
+  const directories: ListingDirectoryCache = new Map();
   for (const occurrence of occurrences) {
     const evidence = emptyEvidence();
     result.set(occurrence.occurrenceId, evidence);
@@ -371,19 +417,19 @@ export async function collectListingEvidence (occurrences: readonly SessionOccur
       const before = await fs.stat(source.path);
       if (source.kind === 'local-journal') {
         !provenance.indexKey && evidence.flags.push('journal-only');
-        const bytes = await fs.readFile(source.path);
+        const bytes = (await readListingFile(fileCache, source.path)).bytes;
         if (createHash('sha256').update(bytes).digest('hex') !== source.sha256) {
           evidence.state = 'changed';
           throw new Error('Backing changed since inventory; rich conversation evidence omitted. Refresh the report.');
         }
-        const session = parseChatSession(source.path, new TextDecoder('utf-8', { fatal: true }).decode(bytes),
-          (state) => {
-            fields(evidence, state, 'journal');
-            if (isRecord(state) && (state.hasPendingEdits === true || (Array.isArray(state.pendingRequests) && state.pendingRequests.length > 0)))
-              evidence.flags.push('pending-work');
-            if (isRecord(state) && text(state.workingDirectory))
-              evidence.context.push({ field: 'workingDirectory', value: String(state.workingDirectory), source: 'journal' });
-          });
+        const replayed = parseListingChatSession(fileCache, source.path, bytes);
+        const session = replayed.session;
+        fields(evidence, replayed.state, 'journal');
+        if (isRecord(replayed.state) && (replayed.state.hasPendingEdits === true
+          || (Array.isArray(replayed.state.pendingRequests) && replayed.state.pendingRequests.length > 0)))
+          evidence.flags.push('pending-work');
+        if (isRecord(replayed.state) && text(replayed.state.workingDirectory))
+          evidence.context.push({ field: 'workingDirectory', value: String(replayed.state.workingDirectory), source: 'journal' });
         if (session.errors.length)
           throw new Error(session.errors.join(' '));
         let synthetic = 0;
@@ -400,7 +446,7 @@ export async function collectListingEvidence (occurrences: readonly SessionOccur
           const request = requests.get(turn.requestId)?.shift();
           if (!request)
             throw new Error(`Replayed request identity missing for turn ${turn.number}; rich evidence omitted.`);
-          const item = localListingTurn(request, turn.requestId, turn.prompt);
+          const item = localListingTurn(request, turn.requestId, turn.prompt, detail === 'detailed');
           const prose = turn.prose.filter((node) => node.type === 'text' || node.type === 'ref')
             .map((node) => node.text).join('\n');
           item.responsePreview = listingResponsePreview(prose);
@@ -417,12 +463,14 @@ export async function collectListingEvidence (occurrences: readonly SessionOccur
           request.isCanceled === true || (isRecord(request.modelState) && request.modelState.value === 2)).length;
         evidence.flags.push(...session.census.unhandled.map(([kind, count]) => `unhandled:${kind}=${count}`),
           ...session.census.unrecognizedToolData.map(([kind, count]) => `unrecognized-tool:${kind}=${count}`));
-        await history(evidence, source.path, source.sessionId, new Set(requests.keys()));
-        await artifacts(evidence, provenance.workspaceStoragePath, source.sessionId, source.path);
+        if (detail === 'detailed') {
+          await history(evidence, source.path, source.sessionId, new Set(requests.keys()));
+          await artifacts(evidence, provenance.workspaceStoragePath, source.sessionId, source.path, directories);
+        }
       } else {
         let cached = logs.get(source.path);
         if (!cached) {
-          const log = await readSdkEvents(source.path, source.sessionId);
+          const log = await readSdkEvents(source.path, source.sessionId, fileCache);
           const stat = await fs.stat(source.path);
           cached = { log, size: stat.size, mtime: stat.mtimeMs };
           logs.set(source.path, cached);
@@ -464,13 +512,15 @@ export async function collectListingEvidence (occurrences: readonly SessionOccur
           && /(?:apply_?patch|create_?file|replace_?string|multi_?replace_?string)/iu.test(event.data.toolName)
           && listingToolChanges(event.data.toolName, event.data.arguments, `line:${event.line}`).length === 0)
           && evidence.flags.push('incomplete-edit-evidence');
-        evidence.turns = sdkListingTurns(log.events, source);
-        let usage = logUsage.get(source.path);
-        if (!usage) {
-          usage = readLogUsage(log.events, source);
-          logUsage.set(source.path, usage);
+        evidence.turns = detail === 'detailed' ? sdkListingTurns(log.events, source) : sdkListingCoreTurns(log.events, source);
+        if (detail === 'detailed') {
+          let usage = logUsage.get(source.path);
+          if (!usage) {
+            usage = readLogUsage(log.events, source);
+            logUsage.set(source.path, usage);
+          }
+          attachSdkListingUsage(evidence, log.events, scoped, source, usage);
         }
-        attachSdkListingUsage(evidence, log.events, scoped, source, usage);
         source.scope.kind === 'subagent' && !evidence.turns.some((turn) => turn.role === 'delegated')
           && evidence.flags.push('delegated-task-unavailable');
         evidence.bytes = scoped.reduce((sum, event) => sum + Buffer.byteLength(event.recordedLine, 'utf8'), 0);
@@ -506,6 +556,7 @@ export async function collectListingEvidence (occurrences: readonly SessionOccur
           : evidence.turns.some((turn) => turn.responsePresent === null) ? null : false;
       summarize(evidence);
     } catch (error) {
+      error instanceof ListingFileChangedError && (evidence.state = 'changed');
       evidence.diagnostics.push({ path: source.path, description: describe(error) });
       evidence.turns = [];
       delete evidence.usage;
@@ -550,6 +601,6 @@ export async function collectListingEvidence (occurrences: readonly SessionOccur
       }
     }
   }
-  await collectListingStorage(occurrences, result);
+  detail === 'detailed' && await collectListingStorage(occurrences, result, directories, fileCache);
   return result;
 }

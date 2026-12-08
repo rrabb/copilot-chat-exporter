@@ -9,6 +9,7 @@ import { escapeHtml } from './listing-html.ts';
 import { formatLocalListingDate } from './listing-preview.ts';
 import { listingFileIdentity } from './listing-edits.ts';
 import { detailedTitleAttribute } from './detailed-search.ts';
+import { listingSourceMetadata, sourceMetadataFields } from './listing-source-metadata.ts';
 
 const safe = (value: string) => escapeHtml(redactText(value).text);
 const pill = (value: string, hint = '') => `<span class="tag"${detailedTitleAttribute(value, hint)}>${safe(value)}</span>`;
@@ -25,6 +26,8 @@ export function storageBytes (bytes: number | null | undefined): string {
 }
 
 export function referenceBasis (row: SessionOccurrence): string {
+  if (row.route === 'app-catalog')
+    return 'Copilot app catalog entry';
   if (row.provenance.indexKey)
     return 'Persisted index entry';
   if (row.parentOccurrenceId)
@@ -46,6 +49,8 @@ function purpose (artifact: StorageArtifact): { purpose: string; impact: string 
     return { purpose: 'Recorded folder or workspace identity for this storage directory.', impact: 'Workspace association becomes unavailable to this tool. Recreation behavior is not verified.' };
   if (name === 'events.jsonl' || /chatSessions[\\/]/u.test(artifact.path))
     return { purpose: 'Backing conversation records. A single SDK file can contain parent, child and peer scopes.', impact: 'Removes this backing content for every scope using this file. Other copies or recovery mechanisms are not established.' };
+  if (name === 'data.db')
+    return { purpose: 'Copilot app catalog: product item type, archive, project and execution metadata.', impact: 'May affect multiple app sessions. Catalog metadata is separate from SDK conversation records.' };
   if (name === 'agent-host.db')
     return { purpose: 'Global Agent Host metadata; identity evidence only where explicitly recorded below.', impact: 'May affect multiple agent sessions. Do not remove a shared database to clean up one chat.' };
   if (name === 'session.db')
@@ -116,6 +121,7 @@ export function renderDetailedSource (
   };
   refs.forEach((row, index) => {
     const data = evidence.get(row.occurrenceId);
+    row.appCatalog && note(`Copilot app catalog: ${row.appCatalog.sessionType}; ${row.appCatalog.archived ? `archived ${row.appCatalog.archivedAt}` : 'not archived'}.`, index, 'info');
     row.backing.status !== 'verified' && note(`${name(row)}: ${row.backing.reason}`, index, 'danger');
     data?.state !== 'read' && note(`Conversation enrichment: ${data?.state ?? 'not collected'}.`, index, 'danger');
     row.diagnostics.forEach((item) => note(`${item.category}: ${item.path}: ${item.description}`, index));
@@ -128,6 +134,14 @@ export function renderDetailedSource (
   });
   const healthHtml = health.size ? `<section class="source-health"><h3>🩺 Health checks · 🔎 Audit flags / diagnostics</h3><div class="health-cards">${[...health].map(([text, item]) => `<div class="health-${item.tone}"${searchRefs(item.refs)}>${item.tone === 'danger' ? '🚨' : item.tone === 'info' ? 'ℹ️' : '⚠️'} ${safe(text)}</div>`).join('')}</div></section>`
     : '<div class="field-line"><strong>🩺 Health checks · 🔎 Audit flags / diagnostics:</strong> none detected in the checks performed.</div>';
+  const sourceModelRows = refs.flatMap((row, index) => {
+    const metadata = listingSourceMetadata(row);
+    return sourceMetadataFields.map(([key, label]) => {
+      const field = metadata[key];
+      return `<tr${searchRefs([index])}><th>${chip(index)} ${escapeHtml(label)}</th><td><code>${escapeHtml(field.value ?? 'unknown')}</code></td><td class="caption">${escapeHtml(field.confidence)}</td><td class="caption"><code>${escapeHtml(field.sourceRoute ?? 'unknown')}</code></td><td class="caption">${escapeHtml(field.evidence)}</td></tr>`;
+    });
+  }).join('');
+  const sourceModels = `<section><h3>🧭 Source model / normalized evidence</h3><p class="caption">Each workspace or catalog reference keeps its own values, confidence and evidence.</p><div class="table-wrap"><table><thead><tr><th>Reference / field</th><th>Value</th><th>Confidence</th><th>Evidence source</th><th>Evidence</th></tr></thead><tbody>${sourceModelRows}</tbody></table></div></section>`;
   const referenceSummary = `<section><h3>📍 Where it is referenced (${refs.length})</h3><div class="table-wrap"><table class="reference-summary"><thead><tr><th>Ref</th><th>Project / workspace</th><th>Reference basis</th><th>Context</th></tr></thead><tbody>${refs.map((row, index) => {
     const data = evidence.get(row.occurrenceId);
     const cwd = data?.context.find((item) => item.field === 'cwd' || item.field === 'workingDirectory')?.value;
@@ -168,6 +182,14 @@ export function renderDetailedSource (
     add('Activity timestamp', row.activityTimestamp == null ? 'Not recorded' : String(row.activityTimestamp), index);
     add('Visibility', row.visibility.status === 'hidden' ? `hidden: ${row.visibility.reason}` : 'included', index);
     add('Provider', row.provider, index);
+    if (row.appCatalog) {
+      add('Copilot app catalog', row.appCatalog.databasePath, index);
+      add('Copilot app session type', row.appCatalog.sessionType, index);
+      add('Copilot app archived', row.appCatalog.archivedAt ?? 'false', index);
+      row.appCatalog.workspaces.forEach((workspace) => {
+        add('Copilot app workspace', [workspace.workspaceName, workspace.path, workspace.branch, workspace.projectName].filter(Boolean).join(' · '), index);
+      });
+    }
     add('Backing status', row.backing.status, index);
     add('User-data root', row.provenance.userDataRoot, index);
     add('Workspace name', name(row), index);
@@ -216,5 +238,5 @@ export function renderDetailedSource (
   const statusSummary = `<p class="source-status">${pill(status)}${pill(`Content: ${representativeData?.state ?? 'not read'}`)}${group.representative.backing.status === 'verified' && group.representative.backing.source.kind === 'sdk-events' && group.representative.backing.source.scope.kind === 'subagent' ? pill('Shared parent backing · scoped child', 'This child has no independent events.jsonl; its recorded scope is inside the parent backing file.') : ''}</p>`;
   const summary = `<section><h3>📦 Storage summary</h3><p>Scoped payload: ${storageBytes(representativeData?.bytes)}. ${representativeData?.byteScope && representativeData.byteScope !== 'unknown' ? safe(representativeData.byteScope) : 'Scope not measured.'}</p>${representativeData?.auditedBytes != null ? `<p>Checked Local journal / sibling total: ${storageBytes(representativeData.auditedBytes)}; includes the journal, excludes workspace databases.</p>` : ''}<p class="caption">Artifact sizes below are whole-file or directory measurements.   Shared files are listed once per card, not additional copies; do not sum across parent/child cards or directory and descendant-file rows. Database logical values and scoped SDK bytes are not reclaimable-space estimates.</p></section>`;
   const unified = details('🧰 Unified evidence table', `<p class="caption">W labels identify workspace references, not exclusive artifact ownership. Potential removal impacts are informational, not cleanup instructions.</p>${workspaceDetails}<div class="table-wrap"><table class="unified-evidence"><thead><tr><th>Artifact</th><th>Value</th><th>Size / state</th><th>Tied to</th><th>Purpose</th><th>Potential impact if removed</th></tr></thead><tbody>${artifactRows || '<tr><td colspan="6">Storage artifacts were not collected.</td></tr>'}</tbody></table></div>${technical}`);
-  return statusSummary + healthHtml + referenceSummary + chain + summary + unified;
+  return statusSummary + healthHtml + sourceModels + referenceSummary + chain + summary + unified;
 }

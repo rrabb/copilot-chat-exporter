@@ -68,6 +68,10 @@ export function shortIds (groups: readonly ConversationGroup[]): Map<string, str
     }));
   const pick = (group: ConversationGroup): string => {
     const session = group.representative;
+    if (session.provider === 'copilot-app' || group.occurrences.some((row) => row.provider === 'copilot-app')) {
+      const selectors = [...new Set(group.occurrences.map((row) => row.selector).filter((value): value is string => Boolean(value)))];
+      return selectors.length === 1 ? selectors[0]! : '-';
+    }
     if (session.provider !== 'local' && session.backing.status !== 'verified')
       return '-';
     const id = nativeId(session.sessionId);
@@ -107,6 +111,8 @@ export function sessionType (session: SessionOccurrence): string {
     return 'agent';
   if (session.provider === 'copilot-cli')
     return 'CLI agent';
+  if (session.provider === 'copilot-app')
+    return 'app';
   return session.provider;
 }
 
@@ -131,7 +137,7 @@ export function groupOccurrences (occurrences: readonly SessionOccurrence[]): Co
     group.occurrences.sort((left, right) =>
       (right.activityTimestamp ?? -Infinity) - (left.activityTimestamp ?? -Infinity)
       || left.occurrenceId.localeCompare(right.occurrenceId));
-    group.representative = group.occurrences[0];
+    group.representative = group.occurrences.find((row) => row.route === 'app-catalog') ?? group.occurrences[0];
     const latest = group.occurrences.reduce((timestamp, session) =>
       Math.max(timestamp, session.activityTimestamp ?? -Infinity), -Infinity);
     group.activityTimestamp = Number.isFinite(latest) ? latest : null;

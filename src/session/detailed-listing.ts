@@ -15,10 +15,12 @@ import { detailedListingStyles } from './detailed-listing-styles.ts';
 import { detailedListingController } from './detailed-listing-controller.ts';
 import { listingFileIdentity } from './listing-edits.ts';
 import { detailedChatType, detailedTypeOf, detailedTitle, detailedTitles, detailedWorkspace, detailedProjects, detailedHeaderId, detailedMetrics } from './detailed-listing-presentation.ts';
+import { listingSourceLabel } from './listing-source-metadata.ts';
 import { compactTokenCount, listingUsage } from './listing-usage.ts';
 import { sumKnown } from './usage-figures.ts';
 import type { ListingUsageMetric } from './listing-usage.ts';
 import { detailedSearchAttribute, detailedTitleAttribute } from './detailed-search.ts';
+import { listingMetadataMap } from './listing-metadata.ts';
 
 const safe = (value: string) => html(redactText(value).text);
 const unknownReasons = {
@@ -55,7 +57,7 @@ function editTag (files: readonly ListingFileChange[]): string {
 }
 function typeTag (row: SessionOccurrence): string {
   const type = detailedChatType(row);
-  return `<span class="tag type-${type.key}" title="${safe(`Chat type: ${sessionType(row)}; provider: ${row.provider}`)}">${withGlyphs(type.icon)} ${type.label}</span>`;
+  return `<span class="tag type-${type.key}" title="${safe(`Chat type: ${type.label}. Internal filter: ${sessionType(row)}.`)}">${withGlyphs(type.icon)} ${type.label}</span>`;
 }
 function fileTable (files: readonly ListingFileChange[]): string {
   return `<div class="table-wrap"><table><thead><tr><th>File</th><th>Operation</th><th>Added</th><th>Removed</th><th>Evidence / precision</th></tr></thead><tbody>${files.map((file) =>
@@ -189,6 +191,7 @@ export function formatDetailedSessionListingHtml (
   if (!Number.isFinite(Date.parse(generatedAt)))
     throw new Error('Detailed report generatedAt must be a valid timestamp.');
   const groups = groupOccurrences(occurrences);
+  const normalizedMetadata = listingMetadataMap(groups, evidence);
   const metadata = (group: ConversationGroup) => group.occurrences.map((row) => evidence.get(row.occurrenceId))
     .find((item) => item?.state === 'read') ?? evidence.get(group.representative.occurrenceId);
   groups.sort((left, right) =>
@@ -254,6 +257,7 @@ export function formatDetailedSessionListingHtml (
   const ignored = groups.filter((group) => group.visibility.status === 'hidden');
   const allModels = new Map<string, number>();
   const types = new Map<string, number>();
+  const typeLabels = new Map<string, Set<string>>();
   const statuses = new Map<string, number>();
   const flags = new Map<string, number>();
   for (const group of groups) {
@@ -262,11 +266,15 @@ export function formatDetailedSessionListingHtml (
       allModels.set(model, (allModels.get(model) ?? 0) + 1);
     const type = sessionType(group.representative);
     types.set(type, (types.get(type) ?? 0) + 1);
+    const labels = typeLabels.get(type) ?? new Set<string>();
+    labels.add(listingSourceLabel(group.representative));
+    typeLabels.set(type, labels);
     const status = group.representative.backing.status;
     statuses.set(status, (statuses.get(status) ?? 0) + 1);
     for (const flag of new Set([...(data?.flags ?? []), ...group.occurrences.flatMap((row) => row.diagnostics.map((item) => item.category))]))
       flags.set(flag, (flags.get(flag) ?? 0) + 1);
   }
+  const typeLabel = (type: string) => [...(typeLabels.get(type) ?? [type])].sort().join(' / ');
   const edgeLink = (edge: ListingRelationship, reverse = false) => {
     const key = reverse ? edge.from : edge.to;
     const target = key ? groups.find((group) => group.key === key) : undefined;
@@ -310,6 +318,7 @@ export function formatDetailedSessionListingHtml (
   };
   const attributes = (group: ConversationGroup, data: ListingEvidence | undefined) => {
     const metrics = detailedMetrics(group, data);
+    const rich = normalizedMetadata.get(group.key)!;
     const projectKeys = (projectsByGroup.get(group.key) ?? []).map((project) => project.key);
     return `data-title="${safe(titleFor(group))}" data-type="${safe(sessionType(group.representative))}" data-status="${group.representative.backing.status}" data-projects="${html(JSON.stringify(projectKeys))}" data-models="${html(JSON.stringify(data?.models ?? []))}" data-chips="${chipsFor(group, data)}" data-prompts="${metrics.turns ?? ''}" data-bytes="${data?.bytes ?? ''}" data-created="${metrics.created ?? ''}" data-updated="${metrics.updated ?? ''}" data-created-day="${day(metrics.created)}" data-updated-day="${day(metrics.updated)}" data-limited="${options.last25 && !selected.has(group.key)}"`;
   };
@@ -322,11 +331,13 @@ export function formatDetailedSessionListingHtml (
     const local = row.backing.status === 'verified' && row.backing.source.kind === 'local-journal';
     const exact = (workspaceCounts.get(row.sessionId) ?? 0) > 1;
     const sdkMain = row.backing.status === 'verified' && row.backing.source.kind === 'sdk-events' && row.backing.source.scope.kind === 'main';
-    const selector = local && exact && row.backing.status === 'verified' ? row.backing.source.path
-      : sdkMain ? row.sessionId : ids.get(group.key) ?? row.sessionId;
+    const appOnly = row.route === 'app-catalog' && !group.occurrences.some((item) => item.selector);
+    const selector = appOnly ? '-' : local && exact && row.backing.status === 'verified' ? row.backing.source.path
+      : sdkMain ? row.selector ?? row.sessionId : ids.get(group.key) ?? row.sessionId;
     const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
     const command = `copilot-chat-export ${quote(selector)} --user-data-root ${quote(row.provenance.userDataRoot)}`;
-    const readiness = sdkMain ? data?.state === 'changed' ? 'Source changed; refresh before export' : 'Agent MD export supported (main conversation)'
+    const readiness = appOnly ? 'Listing only; Copilot app export is not implemented'
+      : sdkMain ? data?.state === 'changed' ? 'Source changed; refresh before export' : 'Agent MD export supported (main conversation)'
       : !local ? row.backing.status === 'verified' ? 'Sub-agent: exported inside its parent chat' : 'No verified export backing'
         : data?.state === 'changed' ? 'Source changed; refresh before export' : exact ? 'Local export: exact path required' : 'Local MD export supported';
     const workspace = detailedWorkspace(group, parentOf(group), data);
@@ -346,18 +357,26 @@ export function formatDetailedSessionListingHtml (
       : listingUsage(data?.state === 'read' ? data.turns : []);
     const usageNote = sdkUsage?.scope === 'main' ? sdkChatCreditsNote(sdkUsage) : sdkUsage?.scope === 'subagent' ? 'This delegated agent\'s own recorded calls, matched by agent ID.' : '';
     const modelTags = modelTag(data?.models ?? [], true);
-    const top = `<summary class="session-summary"><span class="title-line"><span class="index-circle" title="Position in this generated snapshot">${groups.indexOf(group) + 1}</span>${typeTag(row)}<strong class="session-title">${safe(titleFor(group))}</strong>${children ? tag(`↳ ${plural(children, 'subagent')}`, 'Recorded immediate child conversations', 'child') : ''}${forks ? tag(`🌿 ${plural(forks, 'fork')}`, 'Recorded fork children', 'fork') : ''}${edges.some((edge) => edge.kind === 'fork' && edge.from === group.key) ? tag('🌿 Forked', 'Persisted fork metadata', 'fork') : ''}${workspaceIds.length > 1 ? tag(`${workspaceIds.length} w/s refs · 1 conv`, 'One verified conversation referenced from distinct workspace stores', 'refs') : ''}${edges.some((edge) => edge.kind === 'likely-fork') ? tag('⑂? Likely fork', 'Unproven content-based hint; not identity evidence', 'hint') : ''}${edges.some((edge) => edge.kind === 'likely-copy') ? tag('⑂? Likely copy', 'Unproven content-based hint; not identity evidence', 'hint') : ''}</span>
+    const top = `<summary class="session-summary"><span class="title-line"><span class="index-circle" title="Position in this generated snapshot">${groups.indexOf(group) + 1}</span>${typeTag(row)}<strong class="session-title">${safe(titleFor(group))}</strong>${children ? tag(`↳ ${plural(children, 'subagent')}`, 'Recorded immediate child conversations', 'child') : ''}${forks ? tag(`🌿 ${plural(forks, 'fork')}`, 'Recorded fork children', 'fork') : ''}${edges.some((edge) => edge.kind === 'fork' && edge.from === group.key) ? tag('🌿 Forked', 'Persisted fork metadata', 'fork') : ''}${workspaceIds.length > 1 ? tag(`${workspaceIds.length} w/s refs · 1 conv`, 'One verified conversation referenced from distinct workspace stores', 'refs') : ''}${edges.some((edge) => edge.kind === 'likely-fork') ? tag('⑂? Likely fork', 'Unproven content-based hint; not identity evidence', 'hint') : ''}${row.archived ? tag('📦 Archived', 'The Copilot app catalog records an archive timestamp', 'neutral') : ''}${edges.some((edge) => edge.kind === 'likely-copy') ? tag('⑂? Likely copy', 'Unproven content-based hint; not identity evidence', 'hint') : ''}</span>
 <span class="subtitle"><strong title="Recorded prompts/delegated tasks including child follow-ups, not assistant iterations">${known(metrics.turns, headline)} ${metrics.turns === 1 ? 'turn' : 'turns'}</strong><span class="workspace-name" title="${safe(workspace.uri)}${workspace.inherited ? ' (from recorded parent)' : ''}">📁 ${workspace.known ? safe(workspace.name) : unk(2, 'workspace/project not recorded')}</span><span title="Created: recorded creation evidence${sameMoment ? '; last updated in the same minute' : ''}" aria-label="Created">🌅 <span class="datetime">${createdText}</span></span>${sameMoment ? '' : `<span title="Updated: recorded latest scoped activity" aria-label="Updated">🔄 <span class="datetime">${when(metrics.updated, headline, 'no recorded activity evidence')}</span></span>`}${modelTags}${usageTags(usage, usageNote)}${data?.files.length ? editTag(data.files) : ''}</span>
 <span class="subtitle status-line">${tag(`${row.backing.status === 'verified' ? '✅' : row.backing.status === 'unsupported' ? '⛔' : '❓'} ${row.backing.status}`, 'Backing identity status, not a completeness guarantee', row.backing.status === 'verified' ? 'success' : 'warning')}${tag(readiness, 'Markdown (MD) export support is independent of source verification', local || sdkMain ? 'success' : 'neutral')}${group.visibility.status === 'hidden' ? tag(`🙈 Ignored: ${group.visibility.reason}`, 'Hidden by default inventory rules', 'warning') : ''}${group.childWarnings ? tag(`❓ ${plural(group.childWarnings, 'ambiguous child scope')}`, 'Main identity remains separate', 'warning') : ''}${group.occurrences.some((item) => item.diagnostics.some((diagnostic) => diagnostic.category === 'ambiguous')) ? tag('🟠 Ambiguous mapping', 'Source mapping is not uniquely established; see Why/source', 'warning') : ''}${data?.errors ? tag(`🚨 ${plural(data.errors, 'error')}`, 'Recorded request/session errors, not all tool failures', 'danger') : ''}${data?.canceled ? tag(`🚫 ${data.canceled} canceled`, 'Recorded cancellation/abort indicators', 'warning') : ''}${data?.flags.length ? tag(`🔎 ${plural(new Set(data.flags).size, 'audit note')}`, data.flags.join(', '), 'warning') : ''}<span>wsID: <code>${safe(workspaceIds.join(', '))}</code></span><span${detailedTitleAttribute(headerId.value, headerId.title)}>${headerIdLabel}: <code>${safe(headerId.value)}</code></span></span></summary>`;
-    const first = data?.turns[0]?.prompt;
-    const last = data?.turns.at(-1)?.prompt;
+    const rich = normalizedMetadata.get(group.key)!;
+    const first = rich.firstPrompt.value;
+    const last = rich.lastPrompt.value;
     const displayPrompt = (prompt: string) => row.backing.status === 'verified'
       && row.backing.source.kind === 'sdk-events' && row.backing.source.scope.kind === 'main' ? sdkListingPromptOverview(prompt) : prompt;
+    const normalizedRows = Object.entries(rich).map(([name, item]) => {
+      const value = item.value === null ? unk(1, `no ${name} value was found`) : Array.isArray(item.value)
+        ? item.value.map(safe).join(' · ') : typeof item.value === 'number' ? (name === 'created' || name === 'updated' || name === 'lastEvent'
+          ? date(item.value) : known(item.value)) : safe(String(item.value));
+      return [name, value, item.source ? safe(item.source) : unk(1, 'source unknown'), safe(item.confidence)];
+    });
+    const normalized = disclosure('Normalized search metadata', table(['Field', 'Value', 'Source / route', 'Confidence'], normalizedRows));
     const summary = `<div class="comparison-summary"><div class="evidence-grid">
 <section class="evidence-card"><h3>Conversation</h3><dl>${field('Created', `<span class="datetime">${createdText}</span>`)}${field('Updated', `<span class="datetime">${when(metrics.updated, headline, 'no recorded activity evidence')}</span>`)}${field('Recorded turns / tasks', `<strong>${known(metrics.turns, headline)}</strong>`)}${field('Compact inventory prompt count', known(group.promptCount))}${field('Models that answered', data?.models.length ? modelTag(data.models) : 'Not recorded (model selection is separate).')}${field('Scoped payload', bytes(data?.bytes))}${field('Export', html(readiness))}</dl></section>
 <section class="evidence-card"><h3>Workspace / project</h3><dl>${field('Workspace URI', row.provenance.workspaceIdentity?.uri ? safe(row.provenance.workspaceIdentity.uri) : unk(1, 'workspace/project not recorded'))}${field('Storage hash', `<code>${safe(path.basename(row.provenance.workspaceStoragePath))}</code>`)}${field('References', String(group.occurrences.length))}${(data?.context ?? []).map((item) => field(item.field, `${safe(item.value)} <span class="caption">(${safe(item.source)})</span>`)).join('')}</dl></section>
 <section class="evidence-card"><h3>Changes / outcomes</h3><dl>${field('Files changed', data?.state === 'read' ? `${data.flags.includes('incomplete-edit-evidence') ? 'Incomplete: at least ' : ''}<strong>${uniqueFiles(data.files)}</strong> in ${known(data.editTurns)} turns; ${safe(sumChanges(data.files))}` : unk(headline, 'edit evidence was not read'))}${field('Editing history', `${data?.history.state ? safe(data.history.state) : unk(1, 'editing-history state was not read')}; ${known(data?.history.turns)} matching turns`)}${field('Request errors', known(data?.errors))}${field('Canceled requests / events', known(data?.canceled))}${field('Recorded response', data?.responsePresent == null ? unk(1, 'response presence could not be determined') : data.responsePresent ? 'present' : 'not found in counted prompts')}${field('Artifacts', data?.artifactLocations.length ? `${data.artifactLocations.filter((item) => item.state === 'present').length} present locations / ${data.artifactLocations.length} checked; ${bytes(data.auditedBytes)}` : data?.artifactState === 'not-applicable' ? 'not applicable to scoped SDK evidence' : unk(1, 'artifact locations were not checked'))}</dl></section>
-</div><p><strong>First:</strong> ${first ? safe(previewListingPrompt(displayPrompt(first)).text) : unk(headline, 'no recorded first prompt')}</p><p><strong>Last:</strong> ${last ? safe(previewListingPrompt(displayPrompt(last)).text) : unk(headline, 'no recorded last prompt')}</p></div>`;
+</div><p><strong>First:</strong> ${first ? safe(first) : unk(headline, 'no recorded first prompt')}</p><p><strong>Last:</strong> ${last ? safe(last) : unk(headline, 'no recorded last prompt')}</p>${normalized}</div>`;
     const breadcrumb: string[] = [group.key];
     while (breadcrumb.length < 32) {
       const parent = relationships.find((edge) => edge.kind === 'parent' && edge.from === breadcrumb[0] && edge.to !== null);
@@ -418,7 +437,7 @@ ${turn.files.length ? disclosure('✏️ Files changed by this turn', fileTable(
     const timelineSection = timeline.length > 1
       ? disclosure('🤖 Model-switch timeline', `<p class="caption">${timelineCaption}</p><div class="timeline">${timeline.join('')}</div>`)
       : fieldLine('🤖 Model-switch timeline', timeline[0] ?? unk(headline, 'no recorded model evidence'), timeline.length ? `No model switch recorded. ${timelineCaption}` : timelineCaption);
-    const copyable = (local || sdkMain) && data?.state !== 'changed';
+    const copyable = !appOnly && (local || sdkMain) && data?.state !== 'changed';
     const exportSection = fieldLine('📋 Export selector / command',
       `<code class="selector">${safe(selector)}</code>${copyable ? ` <button type="button" title="Copy the exact supported export selector" class="enhanced-only" data-copy="${html(selector)}">📋 Copy selector</button> <button type="button" title="Copy quoted PowerShell export command" class="enhanced-only" data-copy="${html(command)}">💻 Copy command</button>` : ''}`,
       copyable ? `Command: ${command}` : `${readiness}. The selector is shown for reference only.`);
@@ -494,12 +513,12 @@ ${exportSection}
 <nav><a href="#conversation-index">📚 Session TOC</a> · <a href="#models-used">🤖 Models used</a> · <a href="#storage-guide">🗂️ Storage / IDs / statuses</a> · <a href="#ids-sizes">📦 IDs / sizes</a> · <a href="#how-to">ℹ️ How to use / limits</a> · <a href="#audit-legend">🔎 Audit legend</a> · <a href="#ignored-sessions">🙈 Ignored (${ignored.length})</a></nav>
 <p class="warning">This report contains private prompt text and local paths. Best-effort credential redaction is applied to newly collected prompt/title text, not a guarantee of sanitization. Keep the report private. Agent Host and Copilot CLI main conversations can be exported; sub-agent conversations are included in their parent chat's export.</p></header>
 <section class="metrics">${[[groups.length, 'conversations after merging duplicates'], [occurrences.length, 'workspace occurrences'], [mainGroups.length, 'main candidates'], [selected.size, 'initially shown'], [ignored.length, 'ignored groups'], [allModels.size, 'answering model IDs']].map(([value, label]) => `<div class="metric"><strong>${value}</strong>${label}</div>`).join('')}</section>
-<section class="grid"><div class="panel"><h2>Backing status</h2>${chartRows(statuses, groups.length, (value) => value, (value) => `bar-${value}`)}</div><div class="panel"><h2>Chat types</h2>${chartRows(types, groups.length, (value) => detailedTypeOf(value).label, (value) => `bar-${detailedTypeOf(value).key}`)}</div><div class="panel"><h2>Answering models</h2><p class="caption">Top eight raw IDs by conversation count. Mixed-model conversations appear more than once; totals are not additive.</p>${chartRows(new Map([...allModels].sort((a, b) => b[1] - a[1]).slice(0, 8)), groups.length, listingModelLabel)}<a href="#models-used">All ${allModels.size} answering model IDs ↓</a></div></section>
+<section class="grid"><div class="panel"><h2>Backing status</h2>${chartRows(statuses, groups.length, (value) => value, (value) => `bar-${value}`)}</div><div class="panel"><h2>Chat types</h2>${chartRows(types, groups.length, typeLabel, (value) => `bar-${detailedTypeOf(value).key}`)}</div><div class="panel"><h2>Answering models</h2><p class="caption">Top eight raw IDs by conversation count. Mixed-model conversations appear more than once; totals are not additive.</p>${chartRows(new Map([...allModels].sort((a, b) => b[1] - a[1]).slice(0, 8)), groups.length, listingModelLabel)}<a href="#models-used">All ${allModels.size} answering model IDs ↓</a></div></section>
 ${projectChart}
 ${attentionPanel}
 <details class="guide" id="conversation-index"><summary>📚 Session TOC / conversation index (${groups.length})</summary><p class="caption">All conversations, including ignored and newest-25-limited entries. Follow a title to reveal and open its card.</p><ol class="index-list">${indexLinks}</ol></details>
 <section class="panel"><h2>Find the chat you remember</h2><div class="controls"><input id="search" data-filter type="search" aria-label="Search titles, full prompts, identifiers, workspaces, models, files, artifacts and diagnostics" placeholder="Search prompts, IDs, files, artifacts, diagnostics or projects…">
-<label>Type <select id="type" data-filter><option value="">All</option>${[...types.keys()].map((type) => `<option>${safe(type)}</option>`).join('')}</select></label><label>Backing <select id="status" data-filter><option value="">All</option>${[...statuses.keys()].map((status) => `<option>${status}</option>`).join('')}</select></label><label>Project <select id="project" data-filter title="Projects are the recorded workspaces/folders a chat is referenced from"><option value="">All projects</option><option value="__multi">Multiple projects (${multiProjectCount})</option><option value="__unknown">No recorded project (${unknownProjectCount})</option>${projectOptions}</select></label>
+<label>Type <select id="type" data-filter><option value="">All</option>${[...types.keys()].map((type) => `<option value="${html(type)}">${safe(typeLabel(type))}</option>`).join('')}</select></label><label>Backing <select id="status" data-filter><option value="">All</option>${[...statuses.keys()].map((status) => `<option>${status}</option>`).join('')}</select></label><label>Project <select id="project" data-filter title="Projects are the recorded workspaces/folders a chat is referenced from"><option value="">All projects</option><option value="__multi">Multiple projects (${multiProjectCount})</option><option value="__unknown">No recorded project (${unknownProjectCount})</option>${projectOptions}</select></label>
 <label>Model <select id="model" data-filter><option value="">All answering models</option><option value="?">Unknown answering model</option>${[...allModels.keys()].sort().map((model) => `<option value="${html(model)}">${safe(listingModelLabel(model))} (${safe(model)})</option>`).join('')}</select></label></div><p class="caption">Detailed turns include recorded child delegated tasks and follow-ups. SDK dates use first/last scoped event activity. The compact console retains its narrower prompt-count policy.</p>
 <div class="chips">${chipLabels.map(([key, label]) => `<button type="button" title="Filter: ${html(label)}. All active chips must match." data-chip="${key}" aria-pressed="false">${withGlyphs(label)}</button>`).join('')}</div>
 ${disclosure('Date / numeric ranges', `<div class="controls"><label>Date field <select id="date-kind" data-filter data-default="updated"><option value="updated">Updated</option><option value="created">Created</option></select></label><label>From <input type="date" id="date-from" data-filter></label><label>Through <input type="date" id="date-to" data-filter></label>${numberFilter('prompts', 'Turns/tasks')}${numberFilter('bytes', 'Scoped bytes')}</div><p class="caption">Date ranges use generator-local calendar days, regardless of the browser's timezone. Unknown values sort last and never satisfy a numeric/date range.</p>`)}

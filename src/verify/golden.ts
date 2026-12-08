@@ -117,6 +117,13 @@ export function normalizeRender (markdown: string): string {
     .replace(/\bgolden\.render_assets_\d{6}_\d{6}(?:_\d+)?\//gu, 'golden.render_assets_<volatile>/')
     .replace(/(### Current Worktree Snapshot\n\n```text\n)[\s\S]*?(\n```)/, '$1<volatile>$2')
     .replace(/(### Chat Export Artifact\n\n)- `[^`]*`$/m, '$1- `<volatile>`')
+    .replace(/(\[`c:\/fixture\/)([^`]+)(`\]\()([^)]+)(\))/gu,
+      (match, before: string, file: string, link: string, href: string, after: string) => {
+        const target = `fixture/${file}`;
+        return href.replaceAll('\\', '/').startsWith('../') && href.replaceAll('\\', '/').endsWith(target)
+          ? `${before}${file}${link}../../../../${target}${after}`
+          : match;
+      })
     .replace(/^(- (?:✏️|🆕) (?:modified|created) `[^`]+`)(?: \((?:[\d,]+|<volatile>) lines\))?$/gm, '$1');
 }
 
