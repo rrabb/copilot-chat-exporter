@@ -62,6 +62,7 @@ test('multiple roots without a chooser report candidates and remediation', async
     assert.ok(error.message.includes(code));
     assert.ok(error.message.includes(insiders));
     assert.ok(error.message.includes('--user-data-root'));
+    assert.ok(error.message.includes('CCE_USER_DATA_ROOT'));
     return true;
   });
 });
@@ -88,4 +89,16 @@ test('non-missing discovery failures surface rather than skipping a root', async
     assert.ok(error.cause instanceof Error);
     return true;
   });
+});
+
+
+test('environment root is a fallback and errors identify CCE_USER_DATA_ROOT', async (context) => {
+  const { directory, code } = await fixture(context);
+  assert.equal(await resolveUserDataRoot({ environmentUserDataRoot: code, candidates: [] }), code);
+  assert.equal(await resolveUserDataRoot({
+    userDataRoot: code, environmentUserDataRoot: path.join(directory, 'missing'), candidates: [],
+  }), code);
+  await assert.rejects(resolveUserDataRoot({
+    environmentUserDataRoot: path.join(directory, 'missing'), candidates: [code],
+  }), /CCE_USER_DATA_ROOT path does not exist/u);
 });

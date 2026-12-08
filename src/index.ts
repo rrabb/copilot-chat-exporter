@@ -41,7 +41,12 @@ export { formatDetailedSessionListingHtml } from './session/detailed-listing.ts'
 export { compressDetailedListingHtml } from './session/compressed-listing.ts';
 export type { ReportCompression } from './session/compressed-listing.ts';
 export type { ListingEvidence, ListingTurnEvidence, ListingFileChange, ListingTitleEvidence, ListingDateEvidence } from './session/listing-evidence-types.ts';
-export type { SessionListingOptions } from './session/listing.ts';
+export { LISTING_CSV_COLUMNS, formatListingCsv, formatListingJson, listingConversationOutputs, listingScopeObject } from './session/listing-output.ts';
+export type { ListingConversationOutput } from './session/listing-output.ts';
+export { LISTING_GROUP_CSV_COLUMNS, formatListingGroups, formatListingGroupsCsv, formatListingGroupsJson, listingWorkspaceGroups } from './session/listing-groups.ts';
+export type { ListingWorkspaceGroup } from './session/listing-groups.ts';
+export type { SessionListingOptions, ListingSelection, ListingSelectionDate } from './session/listing.ts';
+export { LISTING_CLIENT_FILTERS, LISTING_KIND_FILTERS, listingScopeBanner, listingSelectionDate, parseCalendarDay, parsePastDuration, selectListingSessions } from './session/listing.ts';
 export { createProviderSourceResolver } from './session/provider-sources.ts';
 export type { ProviderResolverOptions, ResolvedProviderSource } from './session/provider-sources.ts';
 export { readSdkEvents, eventsInScope } from './session/sdk-events.ts';

@@ -264,9 +264,12 @@ export async function inventorySessions (userDataRoot: string, options: Provider
           const timestamps = parsed.turns.flatMap((turn) =>
             [validTimestamp(turn.ts), validTimestamp(turn.scalar.responseTimestamp)].filter((value) => value !== null));
           const recordedDate = timestamps.length ? Math.max(...timestamps) : validTimestamp(parsed.creationDate);
-          if (indexedDate === null) {
-            row.activityTimestamp = recordedDate ?? before.mtimeMs;
-            row.activitySource = recordedDate === null ? 'filesystem' : 'journal';
+          if (recordedDate !== null) {
+            row.activityTimestamp = recordedDate;
+            row.activitySource = 'journal';
+          } else if (indexedDate === null) {
+            row.activityTimestamp = before.mtimeMs;
+            row.activitySource = 'filesystem';
           }
           if (parsed.rawRequests.length === 0 && !(parsed.pendingRequests?.length)
             && parsed.hasPendingEdits !== true && metadata?.hasPendingEdits !== true)

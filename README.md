@@ -122,7 +122,7 @@ The command creates or replaces `.github/skills/export-chat/SKILL.md` and
 
 The library now exposes `resolveUserDataRoot`, `discoverUserDataRoots` and `inventorySessions`. Root resolution accepts an explicit `userDataRoot`, auto-selects a single discovered root, and throws `UserDataRootError` with candidates when selection is ambiguous. An optional injected `choose` callback supports a host-owned chooser; the library itself never prompts.
 
-`inventorySessions(userDataRoot, { copilotHome? })` returns workspace journal/index occurrences, Copilot app catalog occurrences and diagnostics. It supplies both listing views. It retains index-only, provider, app and unknown entries even without an exportable backing. Unreadable is not empty. It verifies Agent Host, Copilot CLI and app-local SDK backings and expands exact child scopes from the existing provider routes. The console groups only verified identities (and Local journals with matching session IDs and byte digests), reports prompt counts and evidence-based creation/activity dates, and keeps each displayed record on one line. It hides `/fix`, confirmed-empty and ambiguous entries by default; `--show-ignored` restores them and `--last25` limits output to the newest 25 after grouping/filtering. Main prompt counts exclude delegated prompts; a subagent row counts one verified delegation plus any separately recorded child-scope human `user.message` records. Workspace discovery currently covers `User/workspaceStorage` under the selected root; it does not claim profile/remote/cloud discovery completeness. The legacy `listSessions` API returns journal-only entries from one resolved root; use `inventorySessions` for the expanded inventory.
+`inventorySessions(userDataRoot, { copilotHome? })` returns workspace journal/index occurrences, Copilot app catalog occurrences and diagnostics. It supplies both listing views. It retains index-only, provider, app and unknown entries even without an exportable backing. Unreadable is not empty. It verifies Agent Host, Copilot CLI and app-local SDK backings and expands exact child scopes from the existing provider routes. The console groups only verified identities (and Local journals with matching session IDs and byte digests), reports prompt counts and evidence-based creation/activity dates, and keeps each displayed record on one line. It hides `/fix`, confirmed-empty and ambiguous entries by default; `--show-ignored` restores them. `--limit`, absolute date filters, `--past`, `--client`, `--kind`, `--workspace`, size filters and exportability filters run through one shared selection policy before any renderer adds rows. Main prompt counts exclude delegated prompts; a subagent row counts one verified delegation plus any separately recorded child-scope human `user.message` records. Workspace discovery currently covers `User/workspaceStorage` under the selected root; it does not claim profile/remote/cloud discovery completeness. The legacy `listSessions` API returns journal-only entries from one resolved root; use `inventorySessions` for the expanded inventory.
 
 SDK files and the Copilot app's `data.db` are read from explicit library `copilotHome`, otherwise `COPILOT_HOME`, otherwise `~/.copilot`. The app catalog reader is strict, read-only and schema-pinned. It lists supported app sessions without adding an app export selector. A row gets an existing exact SDK selector only when another indexed route resolves to the same checked backing. No provider is started and no storage is repaired. Agent Host central chat-catalog records take precedence over compatibility metadata; SDK IDs must match a single version 1 `session.start` header. Default-chat provider-ID fallback is allowed only when its local session database exists and the header matches, with a console warning and retained `identityWarnings` for the future Markdown renderer. This fallback is never used for peer chats or corrupt recorded mappings. `🟠 ❓` marks ambiguous scopes: an independently verified main chat stays available while affected children remain unresolved. Nested parent links require unique persisted tool-start evidence.
 
@@ -138,11 +138,44 @@ These additive contracts support the staged implementation. Both export commands
 
 ### Running it
 
+New to the tool? Start with the [listing guide](docs/LISTING-GUIDE.md). It has a quick start, common tasks, and the known limitations.
+
 #### Detailed identification report
 
 The [HTML report design guide](docs/HTML-REPORT-DESIGN.md) documents the page/card outline, abbreviations, ID rules, typography, semantic colors, progressive disclosure and design rationale for both report levels.
 
-Use `--detailed` alone or with `--list` to generate the combined detailed HTML report instead of basic HTML. Console output stays compact and unchanged. The default filename is `copilot-chat-sessions-detailed-listing-<timestamp>.html` in the invoking directory; `--html-output`, `--overwrite`, ignored-session rules and root selection behave as before. `--detailed --no-html` produces only the console listing and prints an explicit conflicting-flags warning. Detailed mode is listing-only, not an export format.
+Use `--detailed` alone or with `--list` to generate the detailed HTML report instead of basic HTML. Console output stays compact and uses the same selected conversations. The default filename is `copilot-chat-sessions-detailed-listing-<timestamp>.html` in the invoking directory; `--html-output`, `--overwrite`, ignored-session rules and root selection behave as before. `--detailed --no-html` produces only the console listing and prints an explicit conflicting-flags warning. Detailed mode is listing-only, not an export format.
+
+Listing filters apply in this order: merge duplicates, apply visibility and child policy, search, filter by client, kind, workspace, size, exportability, archive state and date, then sort and limit. Optional workspace grouping runs after the limit, so the summary contains exactly the conversations the listing would show. Every sort is descending. `--sort updated` and `--sort created` choose that date directly. `--date-field` controls only `--since`, `--until` and `--past`. For size and turn ties, updated date and then selector or ID decide the order. Unknown values sort last. Bounded date ranges don't match unknown dates. Selector prefixes are checked against the complete inventory.
+
+| Flag | Behavior |
+| --- | --- |
+| `--limit N` | Keep the first `N` conversations after the selected sort. |
+| `--last25` | Compatibility alias for `--limit 25`. It conflicts with `--limit`. |
+| `--since YYYY-MM-DD` | Include the chosen date on or after this local calendar day. |
+| `--until YYYY-MM-DD` | Include the chosen date through this local calendar day. |
+| `--past <n><h|d|w>` | Include a rolling period from the current time. It conflicts with `--since`. |
+| `--date-field updated|created` | Choose `updated` (default) or `created` for date filters only. |
+| `--sort updated|created|size|turns` | Sort matching conversations descending before `--limit`. Default: `updated`. |
+| `--client <value[,value]>` | Match normalized client values, including `copilot-app`, `copilot-cli`, `vscode-local` and `vscode-agent-host`. |
+| `--kind <value[,value]>` | Match `chat`, `agent-session`, `project`, `cli-session` or `sub-agent`. |
+| `--workspace <text[,text]>` | Match a workspace folder, repository, project or branch. Repeat the flag or pass comma-separated text. Queries combine with OR. |
+| `--min-size <size>` | Keep conversations at or above the selected storage byte count. |
+| `--max-size <size>` | Keep conversations at or below the selected storage byte count. |
+| `--exportable` | Keep conversations with a non-null exact export selector. |
+| `--not-exportable` | Keep conversations without an exact selector and show the reason. It conflicts with `--exportable`. |
+| `--archived` / `--active` | Keep only known archived or active rows. The flags conflict, and unknown rows match neither. |
+| `--format text|json|csv` | Choose terminal output. Machine formats keep stdout clean and send diagnostics to stderr. |
+| `--group-by workspace` | Replace terminal chat rows with one summary per normalized workspace. Grouping runs after `--limit`. |
+| `--open` | Open the regular HTML output after writing it. With `--report-dir`, this opens `regular.html`. |
+| `--report-dir <folder>` | Write `terminal.txt`, both HTML reports, `conversations.json`, `conversations.csv` and `manifest.json` from one inventory and selection. With `--group-by workspace`, also write `groups.json` and `groups.csv`. |
+
+Byte sizes accept plain nonnegative bytes and `KB`, `MB`, `GB`, `KiB`, `MiB` or `GiB`. `KB` through `GB` use 1024-based units. For each conversation, the filter sums distinct readable verified journal files and scoped SDK event records. A Local journal includes separators, while SDK bytes exclude separators and unrelated scopes. If only some backings were measured, the filter uses the known subtotal and marks that size partial in selection metadata. A conversation with no measured backing bytes never matches.
+
+
+`--format json` writes `{ scope, conversations }`. With `--group-by workspace`, it writes `{ scope, groups }` instead. Each conversation has these stable keys: `selector`, `itemId`, `chatId`, `sdkSessionId`, `title`, `client`, `kind`, `storage`, `route`, `execution`, `workspace`, `created`, `updated`, `dateBasis`, `sizeBytes`, `turns`, `exportable`, `unavailableReason` and `archived`. Dates are ISO timestamps. Unknown values are `null`. `scope` contains the banner, filters, counts and storage totals. CSV uses the same conversation columns in that order, RFC 4180 quoting, a header row and UTF-8. Cells that start with `=`, `+`, `-` or `@` gain a leading apostrophe for spreadsheet safety. Each workspace group has `workspace`, `chatCount`, `totalSizeBytes`, `unknownSizeCount`, `incompleteSizeCount`, `lastActivity` and `clientCounts`. Client count keys use normalized values such as `vscode-local`, `vscode-agent-host`, `copilot-cli` and `copilot-app`. The `(no workspace)` group is last. Both formats redact workspace, title and reason text with the existing best-effort credential rules.
+
+The console and both HTML reports start with the same scope banner. Terminal grouping replaces the per-chat table and leaves a note that explains how to return to row output. Both HTML reports also add a workspace dropdown sorted by conversation count. The dropdown combines with search and existing filters using AND logic and updates the visible count. The banner includes selected and matching counts, selected storage bytes, unknown-size count, date range, sort and active filters. JSON repeats this data under `scope`. CSV keeps one header row and conversation columns only, so spreadsheet consumers can parse it directly. Excluded conversations aren't embedded in HTML. `--open` refuses `--no-html` without a report directory and never runs for a failed write. `--report-dir` refuses output inside native session stores and can't be combined with `--detailed`, `--html-output`, `--no-html` or compression.
 
 Choose an optional encoding for a smaller, directly openable detailed HTML file. Conventional HTML remains the default. Both compressed encodings require `--detailed`, reject `--no-html`, and preserve naming, root selection and overwrite protection.
 
@@ -195,11 +228,18 @@ List known sessions, then export one by id or exact journal path. No arguments m
 ```
 node src/cli.ts --list
 node src/cli.ts --list --user-data-root "C:\Users\you\AppData\Roaming\Code"
-node src/cli.ts --list --last25 --user-data-root "C:\Users\you\AppData\Roaming\Code"
-node src/cli.ts --list --show-ignored --user-data-root "C:\Users\you\AppData\Roaming\Code"
-node src/cli.ts --list --subagents --find "review" --user-data-root "C:\Users\you\AppData\Roaming\Code"
+node src/cli.ts --list --limit 25 --user-data-root "C:\Users\you\AppData\Roaming\Code"
+node src/cli.ts --list --since 2026-12-01 --limit 50 --user-data-root "C:\Users\you\AppData\Roaming\Code"
+node src/cli.ts --list --past 2d --client copilot-app --user-data-root "C:\Users\you\AppData\Roaming\Code"
+node src/cli.ts --list --workspace copilot-chat-exporter --min-size 20MB --limit 20
+node src/cli.ts --list --sort size --limit 10
+node src/cli.ts --list --archived --format csv --limit 20 > temp-tool-output/archived.csv
+node src/cli.ts --list --client copilot-app --format json > temp-tool-output/copilot-app.json
+node src/cli.ts --list --not-exportable --past 7d --open
+$env:CCE_USER_DATA_ROOT = "$env:APPDATA\Code"
+node src/cli.ts --list --workspace copilot-chat-exporter --past 7d
 node src/cli.ts --list --full-ids --user-data-root "C:\Users\you\AppData\Roaming\Code"
-node src/cli.ts --list --no-html --user-data-root "C:\Users\you\AppData\Roaming\Code"
+node src/cli.ts --list --limit 50 --report-dir temp-tool-output/latest50 --user-data-root "C:\Users\you\AppData\Roaming\Code"
 node src/cli.ts --detailed --user-data-root "C:\Users\you\AppData\Roaming\Code"
 node src/cli.ts --list --detailed --html-output temp-tool-output/detailed-listing.html --user-data-root "C:\Users\you\AppData\Roaming\Code"
 node src/cli.ts --list --html-output docs/temp/chat-list.html --user-data-root "C:\Users\you\AppData\Roaming\Code"
@@ -230,7 +270,7 @@ Listing writes a self-contained offline HTML report in the invoking directory by
 
 For development and review in this repository, put generated reports, runtime captures, test output and validation logs in the Git-ignored `temp-tool-output/` directory. Pass `--html-output temp-tool-output/<report-name>.html` for listing reports and use timestamped log names to preserve earlier runs. This is a development convention, not a change to the CLI default. Automated test fixture sandboxes still use their existing temporary locations and cleanup.
 
-HTML dates use the generator's local time in `YYMMDD_HH:MM` format, with smaller Arial Narrow styling for dates and selectors and bold prompt counts. Each “Why / source” section includes full IDs, workspace storage hash, recorded folder/workspace URI, URI-basename labels, provenance, diagnostics and local path/JSONL links. Missing metadata stays unknown; multi-root project folders are not inferred. Links do not guarantee that a file still exists, and browsers may restrict opening them. All ignored sessions are retained in a separate collapsed section at the bottom, independently of `--last25` and the main-table filters. `--show-ignored` also includes them in the main table and console.
+HTML dates use the generator's local time in `YYMMDD_HH:MM` format, with smaller Arial Narrow styling for dates and selectors and bold prompt counts. Each “Why / source” section includes full IDs, workspace storage hash, recorded folder/workspace URI, URI-basename labels, provenance, diagnostics and local path/JSONL links. Missing metadata stays unknown; multi-root project folders are not inferred. Links do not guarantee that a file still exists, and browsers may restrict opening them. Reports embed only the selected conversations. Ignored or filtered-out sessions aren't retained in a separate body or table. Use `--show-ignored` or loosen the filters to select them.
 
 Console dates use local time with compact offsets. A line above the table names the current offset, for example `Times are local (UTC-5h)`. A cell shows a different offset as `0722-11:26-4h` or `1102-22:18+5:30`. The current year's `YY` is omitted and named in the legend. Successful terminal listing runs end with a dashed separator. Redirected output has no separator. JSON output is unchanged.
 
@@ -241,7 +281,7 @@ The console table is built for copying a selector:
 | `ID/PREFIX` | A copy-ready selector. Local chats show a unique ID prefix. Verified agent chats show a unique prefix of their native UUID. Rows that can't be exported show `-`. |
 | `see [n]` | A selector longer than 36 characters, such as a qualified SDK key, prints in a numbered note under the table. |
 | Sub-agents | Hidden by default. A line above the table counts them, and the parent title gets `(+N sub)`. The count line says that parent exports include sub-agent conversations. Pass `--subagents` to list child rows. |
-| `--find <text>` | Shows only rows whose title, ID or selector contains the text (case-insensitive). |
+| `--find <text>` | Shows only rows whose title, ID, selector, client, workspace, or first or last prompt contains the text (case-insensitive). |
 | Dimming | In a color terminal, unresolved rows and `unknown` cells are dimmed. `NO_COLOR` or redirected output turns this off. |
 | Types | `VS Code chat`, `VS Code Agent Host chat`, `Copilot CLI session`, `Sub-agent`, `External` or `Unknown`. |
 | Status | `✅` verified, `❓` unresolved, `❌` unsupported, `⚠ +N` ambiguous child scopes (the parent still works), `📁` exact Local path required, and `⏭` ignored. |
@@ -261,7 +301,7 @@ The `ID/PREFIX` column shows `-` for an app-only catalog row because direct app 
 
 `verified` means the corresponding journal/event backing was found and its identity checked; it does not necessarily mean that Markdown export is implemented for that provider. `unresolved` means the listing has an index/reference but no verified conversation backing. `ambiguous` / `🟠 ❓` means the inventory could not safely identify one backing or child scope. Unknown creation dates or prompt counts mean no trustworthy source value was available, not zero. To reduce placeholders, `New Chat` rows with both creation date and prompt count unknown are hidden by default and restored by `--show-ignored`.
 
-Multiple discovered roots prompt for a numbered selection only in an interactive terminal. Non-interactive use fails with candidate paths and `--user-data-root` remediation; it never picks the first root. Explicit journal paths validate Local format/identity without scanning unrelated roots. Current Agent Host/SDK main-conversation export is available by chat ID, backing ID or prefix (see "Exporting an Agent Host or Copilot CLI chat"); the detailed listing marks each exportable agent chat and shows its copy-ready export command. Listing distinguishes verified backing identity from unresolved sources and does not export guessed conversations.
+Multiple discovered roots prompt for a numbered selection only in an interactive terminal. Non-interactive use fails with candidate paths and suggests `--user-data-root` or `CCE_USER_DATA_ROOT`; it never picks the first root. `CCE_USER_DATA_ROOT` supplies the default root only when the flag is absent. An invalid or missing environment path fails without falling back. The flag wins. Explicit journal paths validate Local format/identity without scanning unrelated roots. Current Agent Host/SDK main-conversation export is available by chat ID, backing ID or prefix (see "Exporting an Agent Host or Copilot CLI chat"); the detailed listing marks each exportable agent chat and shows its copy-ready export command. Listing distinguishes verified backing identity from unresolved sources and does not export guessed conversations.
 > ```
 > node ./dist/cli.js --list   
 > node ./src/cli.ts eeeeeeee-1111-4111-8111-111111111111 docs/temp/Migration-vite-svelte5.md
@@ -471,8 +511,7 @@ An existing archive destination is refused unless `--overwrite` is supplied. Wit
 `YYMMDD_slug_<idPrefix>.md` - dated by the session's first turn, not by the export - so
 re-exporting a growing conversation targets the same archive; pass `--overwrite` to refresh it deliberately.
 
-Markdown is the only output format. There is no `--format` flag: see `sessionToJson` below if you
-want the parsed model as data.
+Chat export still writes Markdown. The listing-only `--format json|csv` options serialize the selected inventory, while `sessionToJson` below returns the full parsed chat model.
 
 The output directory is the first of: `--out-dir`, `chatExport.outDir` in the workspace's
 `package.json`, `outDir` in `.chatexportrc.json`, an existing `docs/chat-exports/`, then

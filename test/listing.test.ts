@@ -5,8 +5,12 @@ import { Script } from 'node:vm';
 import { spawnSync } from 'node:child_process';
 import { formatSessionListing, formatSessionListingHtml } from '../src/session/listing.ts';
 import { dateCell, groupOccurrences, offsetLabel, shortIds } from '../src/session/listing-model.ts';
+import { listingScopeBanner, selectListingSessions } from '../src/session/listing-selection.ts';
+import { LISTING_CSV_COLUMNS, formatListingCsv, formatListingJson, listingConversationOutputs } from '../src/session/listing-output.ts';
 import type { SessionOccurrence } from '../src/session/sources.ts';
+import type { ListingConversationOutput } from '../src/session/listing-output.ts';
 import { detailedEvidence } from './detailed-listing-fixture.ts';
+import { LISTING_GROUP_CSV_COLUMNS, formatListingGroups, formatListingGroupsJson, listingWorkspaceGroups } from '../src/session/listing-groups.ts';
 import { listingMetadata } from '../src/session/listing-metadata.ts';
 
 function localOccurrence (
@@ -365,16 +369,15 @@ test('HTML uses local compact datetimes, bold prompts and complete linked worksp
   assert.match(html, /Dates use the report generator's local time/);
 });
 
-test('HTML retains all ignored sessions in a collapsed bottom table independently of main filters', () => {
+test('HTML omits ignored sessions unless --show-ignored selects them', () => {
   const included = localOccurrence('visible');
   const ignored = localOccurrence('hidden', { title: 'Ignored unique title', visibility: { status: 'hidden', reason: 'fix' } });
   const html = formatSessionListingHtml([included, ignored], { last25: true });
   const main = html.split('<table id="sessions">')[1].split('</table>')[0];
   const bottom = html.split('<details class="guide" id="ignored-sessions">')[1];
   assert.doesNotMatch(main, /Ignored unique title/);
-  assert.match(bottom, /Ignored unique title/);
-  assert.match(bottom, /ignored: fix/);
-  assert.match(bottom, /Full session ID/);
+  assert.match(bottom, /Excluded conversations aren't embedded/u);
+  assert.doesNotMatch(bottom, /Ignored unique title|Full session ID/u);
   assert.match(html, /href="#ignored-sessions"/);
   const all = formatSessionListingHtml([included, ignored], { showIgnored: true });
   assert.match(all.split('<table id="sessions">')[1].split('</table>')[0], /Ignored unique title/);
@@ -425,8 +428,8 @@ test('source panels span all table columns, provide grouped cards and unique acc
     localOccurrence('ignored', { visibility: { status: 'hidden', reason: 'fix' } }),
   ], { showIgnored: true });
   const ids = [...html.matchAll(/<tr class="source-detail-row" id="([^"]+)"><td colspan="7">/gu)].map((match) => match[1]);
-  assert.equal(ids.length, 3);
-  assert.equal(new Set(ids).size, 3);
+  assert.equal(ids.length, 2);
+  assert.equal(new Set(ids).size, 2);
   for (const id of ids)
     assert.ok(html.includes(`aria-controls="${id}" hidden>Why / source</button>`));
   assert.match(html, /<h4>Conversation identity<\/h4>/);
@@ -505,4 +508,327 @@ test('console titles are capped at 90 characters on wide terminals', () => {
   const titleCell = row.split(' | ')[5]!;
   assert.equal(Array.from(titleCell).length, 90);
   assert.match(titleCell, /…\s*$/u);
+});
+
+
+test('date filters use inclusive local calendar days and exclude unknown dates', () => {
+  const start = localOccurrence('start', { activityTimestamp: new Date(2026, 11, 1, 0, 0, 0).getTime() });
+  const end = localOccurrence('end', { activityTimestamp: new Date(2026, 11, 8, 23, 59, 59, 999).getTime() });
+  const late = localOccurrence('late', { activityTimestamp: new Date(2026, 11, 9, 0, 0, 0).getTime() });
+  const unknown = localOccurrence('unknown', { activityTimestamp: null, activitySource: 'unknown' });
+  const selection = selectListingSessions([start, end, late, unknown], {
+    since: '2026-12-01', until: '2026-12-08', dateField: 'updated', now: Date.UTC(2026, 11, 8),
+  });
+  assert.deepEqual(selection.selectedGroups.map((group) => group.representative.sessionId), ['end', 'start']);
+  assert.equal(selection.matchingConversations, 2);
+});
+
+test('past is rolling from now and created uses its own date field', () => {
+  const now = new Date(2026, 11, 8, 12).getTime();
+  const recent = localOccurrence('recent', {
+    createdTimestamp: now - 11 * 3_600_000,
+    activityTimestamp: now - 2 * 3_600_000,
+  });
+  const oldCreated = localOccurrence('old-created', {
+    createdTimestamp: now - 30 * 3_600_000,
+    activityTimestamp: now - 30 * 60_000,
+  });
+  const updated = selectListingSessions([recent, oldCreated], { past: '12h', now });
+  assert.deepEqual(updated.selectedGroups.map((group) => group.representative.sessionId), ['old-created', 'recent']);
+  const created = selectListingSessions([recent, oldCreated], { past: '12h', dateField: 'created', now });
+  assert.deepEqual(created.selectedGroups.map((group) => group.representative.sessionId), ['recent']);
+});
+
+test('limit applies after client and kind filters and grouping duplicates', () => {
+  const first = localOccurrence('same', { occurrenceId: 'one', client: 'vscode', itemKind: 'chat', activityTimestamp: 30 });
+  const duplicate = { ...first, occurrenceId: 'two', provenance: { ...first.provenance, workspaceStoragePath: 'C:\\Other' } };
+  const second = localOccurrence('newer', { client: 'copilot-app', itemKind: 'project', activityTimestamp: 40 });
+  const third = localOccurrence('older', { client: 'vscode', itemKind: 'chat', activityTimestamp: 20 });
+  const selected = selectListingSessions([first, duplicate, second, third], {
+    clients: ['vscode'], kinds: ['chat'], limit: 1,
+  });
+  assert.deepEqual(selected.selectedGroups.map((group) => group.representative.sessionId), ['same']);
+  assert.equal(selected.inventoryOccurrences, 4);
+  assert.equal(selected.matchingConversations, 2);
+  assert.equal(selected.selectedConversations, 1);
+});
+
+test('selector uniqueness uses the complete inventory outside the selected subset', () => {
+  const newer = localOccurrence('abcdef12-0000-4000-8000-000000000001', { activityTimestamp: 20 });
+  const excluded = localOccurrence('abcdef12-1000-4000-8000-000000000002', { activityTimestamp: 10 });
+  const selection = selectListingSessions([newer, excluded], { limit: 1 });
+  assert.equal(selection.selectedGroups.length, 1);
+  assert.equal(selection.ids.get(selection.selectedGroups[0]!.key), 'abcdef120');
+});
+
+test('client and kind aliases are case-insensitive and scope banner names the selection', () => {
+  const local = localOccurrence('local', { client: 'vscode', itemKind: 'chat', activityTimestamp: new Date(2026, 11, 8, 16, 40).getTime() });
+  const host = localOccurrence('host:/id', {
+    provider: 'agent-host', client: 'vscode', itemKind: 'agent-session',
+    activityTimestamp: new Date(2026, 11, 1, 9, 15).getTime(),
+  });
+  const selected = selectListingSessions([host, local], { clients: ['VSCODE-AGENT-HOST'], kinds: ['AGENT-SESSION'], limit: 50 });
+  const banner = listingScopeBanner(selected, { clients: ['vscode-agent-host'], kinds: ['agent-session'], limit: 50 });
+  assert.equal(selected.selectedGroups.length, 1);
+  assert.match(banner, /all 1 conversations · 0 B \(1 unknown\) · 1201-09:15 to 1201-09:15/u);
+  assert.match(banner, /client: vscode-agent-host/u);
+  assert.match(banner, /kind: agent-session/u);
+});
+
+test('HTML embeds only selected conversations', () => {
+  const selected = localOccurrence('selected', { title: 'Selected title', activityTimestamp: 20 });
+  const excluded = localOccurrence('excluded', { title: 'Excluded title', activityTimestamp: 10 });
+  const html = formatSessionListingHtml([selected, excluded], { limit: 1 });
+  assert.match(html, /Selected title/u);
+  assert.doesNotMatch(html, /Excluded title/u);
+});
+
+
+test('workspace matching uses normalized workspace, project and branch values and excludes unknown rows', () => {
+  const workspace = localOccurrence('workspace', {
+    provenance: { userDataRoot: 'C:\\Code', workspaceStoragePath: 'C:\\Code\\User\\workspaceStorage\\workspace',
+      workspaceIdentity: { kind: 'folder', uri: 'file:///C:/Projects/Copilot-Chat-Exporter' } },
+  });
+  const project = localOccurrence('project', { title: 'Project row', provider: 'copilot-app', route: 'app-catalog',
+    backing: { status: 'unresolved', reason: 'catalog item has no backing' },
+    appCatalog: { databasePath: 'C:\\data.db', sessionType: 'chat', archived: false, archivedAt: null,
+      createdAt: null, updatedAt: null, parentId: null,
+      workspaces: [{ id: 'w', projectId: 'p', projectName: 'Exporter-Core', workspaceName: 'Exporter workspace',
+        path: 'C:\\Projects\\Exporter', branch: 'agents/feature-work' }] },
+  });
+  const unknown = localOccurrence('unknown-workspace', {
+    title: 'Unknown row', provenance: { userDataRoot: 'C:\\Code', workspaceStoragePath: 'C:\\Code\\User\\workspaceStorage\\unknown' },
+  });
+  const evidence = new Map([
+    [workspace.occurrenceId, detailedEvidence({ context: [
+      { field: 'git_root', value: 'C:\\src\\Exporter-Repository', source: 'workspace.yaml' },
+      { field: 'branch', value: 'agents/WORKSPACE-branch', source: 'workspace.yaml' },
+    ] })],
+  ]);
+  for (const query of ['copilot-chat-exporter', 'exporter-repository', 'workspace-branch']) {
+    const selection = selectListingSessions([workspace, project, unknown], { workspaces: [query.toUpperCase()] }, evidence);
+    assert.deepEqual(selection.selectedGroups.map((group) => group.representative.sessionId), ['workspace']);
+  }
+  const projectSelection = selectListingSessions([workspace, project, unknown], { workspaces: ['exporter-core', 'feature-work'] }, evidence);
+  assert.deepEqual(projectSelection.selectedGroups.map((group) => group.representative.sessionId), ['project']);
+});
+
+test('size filters sum unique conversation backings and unknown sizes never match', () => {
+  const id = '11111111-2222-4333-8444-555555555555';
+  const first = localOccurrence(id, { occurrenceId: 'first' });
+  const second = localOccurrence(id, {
+    occurrenceId: 'second',
+    localJournalPath: 'C:\\Other\\same.jsonl',
+    provenance: { userDataRoot: 'C:\\Code', workspaceStoragePath: 'C:\\Other' },
+    backing: { status: 'verified', source: {
+      kind: 'local-journal', sessionId: id, path: 'C:\\Other\\same.jsonl', schemaVersion: 3, sha256: id,
+      provenance: { userDataRoot: 'C:\\Code', workspaceStoragePath: 'C:\\Other' },
+    } },
+  });
+  const unknown = localOccurrence('unknown-size');
+  const evidence = new Map([
+    [first.occurrenceId, detailedEvidence({ bytes: 1024 })],
+    [second.occurrenceId, detailedEvidence({ bytes: 1536 })],
+  ]);
+  const selection = selectListingSessions([first, second, unknown], { minSize: '2.5KB' }, evidence);
+  assert.equal(selection.selectedGroups.length, 1);
+  assert.equal(selection.sizes.get(selection.selectedGroups[0]!.key)?.bytes, 2560);
+  assert.equal(selection.sizes.get(selection.selectedGroups[0]!.key)?.complete, true);
+  assert.equal(selectListingSessions([first, second, unknown], { maxSize: '1KB' }, evidence).selectedGroups.length, 0);
+});
+
+test('exportability split follows exact selectors and scope banner names every added filter', () => {
+  const ready = localOccurrence('ready', { title: 'Ready chat', activityTimestamp: 20 });
+  const appOnly = localOccurrence('app-only', {
+    title: 'App-only chat', provider: 'copilot-app', route: 'app-catalog', execution: 'cloud', activityTimestamp: 10,
+    backing: { status: 'unresolved', reason: 'catalog item has no backing' },
+  });
+  const exportable = selectListingSessions([ready, appOnly], { exportable: true });
+  const notExportable = selectListingSessions([ready, appOnly], { exportable: false });
+  assert.deepEqual(exportable.selectedGroups.map((group) => group.representative.sessionId), ['ready']);
+  assert.deepEqual(notExportable.selectedGroups.map((group) => group.representative.sessionId), ['app-only']);
+  const banner = listingScopeBanner(notExportable, {
+    workspaces: ['alpha'], minSize: '500KB', maxSize: '10MB', exportable: false,
+  });
+  assert.match(banner, /workspace: alpha/u);
+  assert.match(banner, /min size 500KB/u);
+  assert.match(banner, /max size 10MB/u);
+  assert.match(banner, /not exportable/u);
+  assert.match(formatSessionListing([ready, appOnly], { exportable: false }), /cloud storage.*local exportable backing/iu);
+});
+
+
+test('sort fields are descending, put unknown values last and apply the limit after sorting', () => {
+  const a = localOccurrence('a', { promptCount: 2, createdTimestamp: 10, activityTimestamp: 30 });
+  const b = localOccurrence('b', { promptCount: 4, createdTimestamp: 40, activityTimestamp: 20 });
+  const c = localOccurrence('c', { promptCount: 4, createdTimestamp: null, activityTimestamp: null });
+  const unknown = localOccurrence('unknown', { promptCount: null, createdTimestamp: 50, activityTimestamp: 50 });
+  const evidence = new Map([
+    [a.occurrenceId, detailedEvidence({ bytes: 200 })],
+    [b.occurrenceId, detailedEvidence({ bytes: 200 })],
+    [c.occurrenceId, detailedEvidence({ bytes: 500 })],
+  ]);
+  const ids = (sort: 'updated' | 'created' | 'size' | 'turns', limit?: number) =>
+    selectListingSessions([unknown, b, a, c], { sort, limit, dateField: 'updated' }, sort === 'size' ? evidence : new Map())
+      .selectedGroups.map((group) => group.representative.sessionId);
+
+  assert.deepEqual(ids('updated'), ['unknown', 'a', 'b', 'c']);
+  assert.deepEqual(ids('created'), ['unknown', 'b', 'a', 'c']);
+  assert.deepEqual(ids('size'), ['c', 'a', 'b', 'unknown']);
+  assert.deepEqual(ids('turns'), ['b', 'c', 'a', 'unknown']);
+  assert.deepEqual(ids('size', 2), ['c', 'a']);
+});
+
+test('archive filters match known states and count unknown rows excluded', () => {
+  const archived = localOccurrence('archived', { archived: true, appCatalog: {
+    databasePath: 'C:\\data.db', sessionType: 'general_chat', archived: true,
+    archivedAt: '2026-12-08T12:00:00Z', createdAt: null, updatedAt: null, workspaces: [], parentId: null,
+  } });
+  const active = localOccurrence('active', { archived: false });
+  const unknown = localOccurrence('unknown');
+
+  const archivedSelection = selectListingSessions([unknown, active, archived], { archived: true });
+  assert.deepEqual(archivedSelection.selectedGroups.map((group) => group.representative.sessionId), ['archived']);
+  assert.equal(archivedSelection.archiveUnknownExcluded, 1);
+  assert.match(listingScopeBanner(archivedSelection, { archived: true }), /1 unknown archive state excluded/u);
+  assert.deepEqual(selectListingSessions([unknown, active, archived], { archived: false })
+    .selectedGroups.map((group) => group.representative.sessionId), ['active']);
+});
+
+test('JSON listing has stable keys, redacts titles and reports scope totals', () => {
+  const known = localOccurrence('known', {
+    title: 'api_key=secret, next', itemId: 'item-1', client: 'vscode', itemKind: 'chat',
+    route: 'vscode-index', execution: 'local', storage: 'vscode-journal',
+  });
+  const unknown = localOccurrence('unknown-size');
+  const evidence = new Map([[known.occurrenceId, detailedEvidence({ bytes: 1536 })]]);
+  const selection = selectListingSessions([known, unknown], {}, evidence);
+  const parsed = JSON.parse(formatListingJson(selection));
+
+  assert.deepEqual(Object.keys(parsed), ['scope', 'conversations']);
+  assert.deepEqual(Object.keys(parsed.conversations[0]), [...LISTING_CSV_COLUMNS]);
+  assert.match(parsed.conversations.find((row: ListingConversationOutput) => row.title.includes('api_key')).title,
+    /api_key=\[REDACTED\]/u);
+  assert.equal(parsed.scope.totals.sizeBytes, 1536);
+  assert.equal(parsed.scope.totals.unknownSizes, 1);
+  assert.match(parsed.scope.banner, /1.5 KiB \(1 unknown\)/u);
+  assert.doesNotMatch(formatListingJson(selection), /\\u001b\[/u);
+});
+
+test('CSV listing uses RFC 4180 quoting and guards spreadsheet formulas', () => {
+  const session = localOccurrence('csv', { title: '=SUM(1,2),"quoted"\nnext line' });
+  const selection = selectListingSessions([session]);
+  const csv = formatListingCsv(selection);
+  const rows = parseCsv(csv);
+
+  assert.equal(rows[0]!.length, LISTING_CSV_COLUMNS.length);
+  assert.deepEqual(rows[0], [...LISTING_CSV_COLUMNS]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1]![LISTING_CSV_COLUMNS.indexOf('title')], `'=SUM(1,2),"quoted"\nnext line`);
+  for (const value of ['@cmd', '+1', '-1']) {
+    const guarded = formatListingCsv(selectListingSessions([localOccurrence(value, { title: value })]));
+    const parsed = parseCsv(guarded);
+    assert.equal(parsed[1]![LISTING_CSV_COLUMNS.indexOf('title')], `'${value}`);
+  }
+  assert.deepEqual(listingConversationOutputs(selection)[0]!.title, '=SUM(1,2),"quoted"\nnext line');
+});
+
+function parseCsv (text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index]!;
+    if (quoted) {
+      if (character === '"' && text[index + 1] === '"') {
+        cell += '"';
+        index += 1;
+      } else if (character === '"') {
+        quoted = false;
+      } else {
+        cell += character;
+      }
+    } else if (character === '"') {
+      quoted = true;
+    } else if (character === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (character === '\r' && text[index + 1] === '\n') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+      index += 1;
+    } else {
+      cell += character;
+    }
+  }
+  return rows;
+}
+
+
+test('workspace groups count unknown sizes, sort by activity and put no-workspace last', () => {
+  const alpha = localOccurrence('alpha', { activityTimestamp: 40 });
+  const alphaSecond = localOccurrence('alpha-second', { activityTimestamp: 30, provider: 'agent-host' });
+  const beta = localOccurrence('beta', { activityTimestamp: 50, provider: 'copilot-cli' });
+  const unknown = localOccurrence('unknown-workspace', { activityTimestamp: 60, provider: 'copilot-app' });
+  const workspaceEvidence = (workspace: string) => detailedEvidence({ bytes: 500, context: [
+    { field: 'cwd', value: workspace, source: 'workspace.yaml' },
+  ] });
+  const evidence = new Map([
+    [alpha.occurrenceId, workspaceEvidence('C:\\Projects\\alpha')],
+    [alphaSecond.occurrenceId, workspaceEvidence('C:\\Projects\\alpha')],
+    [beta.occurrenceId, workspaceEvidence('C:\\Projects\\beta')],
+    [unknown.occurrenceId, detailedEvidence({ bytes: null })],
+  ]);
+  evidence.set(alphaSecond.occurrenceId, detailedEvidence({ bytes: 0, context: [
+    { field: 'cwd', value: 'C:\\Projects\\alpha', source: 'workspace.yaml' },
+  ] }));
+  const selection = selectListingSessions([alpha, alphaSecond, beta, unknown], {}, evidence);
+  const groups = listingWorkspaceGroups(selection);
+
+  assert.deepEqual(groups.map((group) => group.workspace), ['C:\\Projects\\beta', 'C:\\Projects\\alpha', '(no workspace)']);
+  assert.equal(groups[1]!.chatCount, 2);
+  assert.equal(groups[1]!.totalSizeBytes, 500);
+  assert.equal(groups[1]!.clientCounts['vscode-local'], 1);
+  assert.equal(groups[1]!.clientCounts['vscode-agent-host'], 1);
+  assert.equal(groups[2]!.unknownSizeCount, 1);
+  assert.equal(groups[2]!.lastActivity, new Date(60).toISOString());
+  assert.match(formatListingGroups(selection), /group summary replaces the chat rows/u);
+});
+
+test('workspace group JSON has stable group fields and grouped scope', () => {
+  const row = localOccurrence('json-group');
+  const selection = selectListingSessions([row], { groupBy: 'workspace', limit: 1 });
+  const parsed = JSON.parse(formatListingGroupsJson(selection, { groupBy: 'workspace', limit: 1 }));
+
+  assert.deepEqual(Object.keys(parsed), ['scope', 'groups']);
+  assert.equal(parsed.scope.filters.groupBy, 'workspace');
+  assert.deepEqual(Object.keys(parsed.groups[0]), [
+    'workspace', 'chatCount', 'totalSizeBytes', 'unknownSizeCount', 'incompleteSizeCount',
+    'lastActivity', 'clientCounts',
+  ]);
+  assert.deepEqual(Object.keys(parsed.groups[0].clientCounts), LISTING_GROUP_CSV_COLUMNS.slice(6));
+  assert.equal(parsed.groups[0].workspace, '(no workspace)');
+  assert.equal(parsed.groups[0].chatCount, 1);
+  assert.equal(parsed.groups[0].clientCounts['vscode-local'], 1);
+});
+
+
+test('basic HTML workspace filter escapes labels and combines with existing filters', () => {
+  const malicious = 'file:///C:/A&B/<unsafe> workspace';
+  const known = localOccurrence('known-workspace', { provenance: {
+    userDataRoot: 'C:\\Code', workspaceStoragePath: 'C:\\Code\\known',
+    workspaceIdentity: { kind: 'folder', uri: malicious },
+  } });
+  const unknown = localOccurrence('missing-workspace');
+  const html = formatSessionListingHtml([known, unknown]);
+
+  assert.match(html, /id="workspace-filter"/u);
+  assert.match(html, /A&amp;B\/&lt;unsafe&gt; workspace \(1\)/u);
+  assert.doesNotMatch(html, /<unsafe> workspace/u);
+  assert.match(html, /\(no workspace\) \(1\)/u);
+  assert.match(html, /row\.dataset\.workspace===workspace\.value/u);
+  assert.match(html, /&&\(!status\.value\|\|row\.dataset\.status===status\.value\)&&\(!workspace/u);
 });

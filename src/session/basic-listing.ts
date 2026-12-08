@@ -1,11 +1,14 @@
 import { escapeHtml, pathLink, sourceDetails, chartRows, storageGuideHtml } from './listing-html.ts';
+import { redactText } from '../redaction.ts';
 import type { SessionOccurrence } from './sources.ts';
 import type { ConversationGroup, SessionListingOptions } from './listing-model.ts';
-import { UUID, groupOccurrences, localWorkspaceCounts, sessionType, shortIds } from './listing-model.ts';
+import { UUID, localWorkspaceCounts, sessionType } from './listing-model.ts';
 import { formatLocalListingDate as localDateCell } from './listing-preview.ts';
 import { listingSourceLabel } from './listing-source-metadata.ts';
 import type { ListingEvidence } from './listing-evidence-types.ts';
 import { listingMetadataMap } from './listing-metadata.ts';
+import { listingConversationExportability, listingScopeBanner, selectListingSessions } from './listing-selection.ts';
+import type { ListingSelection } from './listing-selection.ts';
 
 function listingStatus (group: ConversationGroup): string {
   if (group.visibility.status === 'hidden')
@@ -41,18 +44,19 @@ export function formatSessionListingHtml (
   options: SessionListingOptions = {},
   generatedAt = new Date().toISOString(),
   evidence: ReadonlyMap<string, ListingEvidence> = new Map(),
+  selectionOverride?: ListingSelection,
 ): string {
-  const groups = groupOccurrences(occurrences);
+  const selection = selectionOverride ?? selectListingSessions(occurrences, options, evidence);
+  const groups = selection.groups;
   const metadata = listingMetadataMap(groups, evidence);
   const eligible = groups.filter((group) => group.visibility.status === 'included');
-  const candidates = options.showIgnored ? groups : eligible;
-  const shown = options.last25 ? candidates.slice(0, 25) : candidates;
-  const ids = shortIds(groups);
+  const shown = selection.selectedGroups;
+  const ids = selection.ids;
   const localCounts = localWorkspaceCounts(groups);
   const statuses = new Map<string, number>();
   const types = new Map<string, number>();
   const typeLabels = new Map<string, Set<string>>();
-  for (const group of groups) {
+  for (const group of shown) {
     const status = listingStatus(group);
     const type = sessionType(group.representative);
     statuses.set(status, (statuses.get(status) ?? 0) + 1);
@@ -63,6 +67,7 @@ export function formatSessionListingHtml (
   }
   const typeLabel = (type: string) => [...(typeLabels.get(type) ?? [type])].sort().join(' / ');
   const hiddenCount = groups.length - eligible.length;
+  const excludedCount = selection.inventoryConversations - selection.selectedConversations;
   const root = occurrences[0]?.provenance.userDataRoot ?? 'selected VS Code user-data root';
   const renderRows = (rows: readonly ConversationGroup[], tableId: string) => rows.map((group, index) => {
     const session = group.representative;
@@ -81,6 +86,7 @@ export function formatSessionListingHtml (
       `<p class="callout">${escapeHtml(statusExplanation(group))}</p>`,
       sourceDetails(group),
       isPathRequired ? `<p><strong>This ID occurs in multiple workspaces.</strong> Select the exact journal file:</p><ul>${sourcePaths.map((file) => `<li>${pathLink(file)}</li>`).join('')}</ul>` : '',
+      !listingConversationExportability(group).exportable ? `<p><strong>Not exportable:</strong> ${escapeHtml(listingConversationExportability(group).reason)}</p>` : '',
       group.childWarnings > 0 ? `<p>${group.childWarnings} child scope(s) have unresolved identity evidence; the verified parent remains available.</p>` : '',
     ].filter(Boolean).join('');
     const promptCount = group.promptCount === null ? 'unknown' : String(group.promptCount);
@@ -92,7 +98,7 @@ export function formatSessionListingHtml (
     const firstPrompt = rich.firstPrompt.value;
     const rowText = [sessionType(session), typeLabel, selector, session.sessionId, title, status, promptCount,
       localDateCell(group.createdTimestamp), localDateCell(group.activityTimestamp), firstPrompt ?? '', rich.workspace.value ?? ''].join(' ');
-    return `<tr data-type="${escapeHtml(sessionType(session))}" data-details="${detailsId}" data-status="${escapeHtml(status)}" data-search="${escapeHtml(rowText.toLocaleLowerCase())}">
+    return `<tr data-type="${escapeHtml(sessionType(session))}" data-details="${detailsId}" data-status="${escapeHtml(status)}" data-workspace="${escapeHtml(JSON.stringify(rich.workspace.value === null ? null : redactText(rich.workspace.value).text))}" data-search="${escapeHtml(rowText.toLocaleLowerCase())}">
       <td class="datetime" data-timestamp="${group.createdTimestamp ?? ''}">${escapeHtml(localDateCell(group.createdTimestamp))}</td>
       <td class="datetime" data-timestamp="${group.activityTimestamp ?? ''}">${escapeHtml(localDateCell(group.activityTimestamp))}</td>
       <td class="numeric"><strong>${escapeHtml(promptCount)}</strong></td>
@@ -104,15 +110,19 @@ export function formatSessionListingHtml (
     <tr class="source-detail-row" id="${detailsId}"><td colspan="7"><details class="row-details"><summary>Why / source: ${escapeHtml(title)}</summary><div class="source-panel"><div class="source-panel-heading"><h3>${escapeHtml(title)}</h3><button class="source-close" type="button" hidden>Close details</button></div>${details}</div></details></td></tr>`;
   }).join('\n');
   const tableRows = renderRows(shown, 'sessions');
-  const ignoredRows = renderRows(groups.filter((group) => group.visibility.status === 'hidden'), 'ignored');
   const generated = new Date(generatedAt);
   if (!Number.isFinite(generated.getTime()))
     throw new Error('Listing report generatedAt must be a valid timestamp.');
   const typeOptions = [...new Set(shown.map((group) => sessionType(group.representative)))].sort();
   const statusOptions = [...new Set(shown.map(listingStatus))].sort();
-  const summary = options.showIgnored
-    ? `Showing ${shown.length} of ${candidates.length} conversations, including ignored rows.`
-    : `Showing ${shown.length} of ${candidates.length} eligible conversations. ${hiddenCount} ignored by default.`;
+  const workspaceCounts = new Map<string, number>();
+  for (const group of shown) {
+    const workspace = metadata.get(group.key)!.workspace.value ?? '';
+    workspaceCounts.set(workspace, (workspaceCounts.get(workspace) ?? 0) + 1);
+  }
+  const workspaceOptions = [...workspaceCounts].sort((left, right) =>
+    right[1] - left[1] || (left[0] || '(no workspace)').localeCompare(right[0] || '(no workspace)', undefined, { sensitivity: 'base' }));
+  const summary = listingScopeBanner(selection, options);
 
   return `<!doctype html>
 <html lang="en">
@@ -132,23 +142,23 @@ export function formatSessionListingHtml (
 </style>
 </head>
 <body><main>
-<header><div class="eyebrow">Local, read-only inventory</div><h1>VS Code Copilot chat sessions</h1><p>${escapeHtml(summary)} This report was generated <span class="datetime">${escapeHtml(localDateCell(generated.getTime()))}</span> for <code>${escapeHtml(root)}</code>. Dates use the report generator's local time (${escapeHtml(Intl.DateTimeFormat().resolvedOptions().timeZone)}).</p><a class="top-link" href="#storage-guide" data-open-guide>How storage, IDs, and statuses work ↓</a> · <a href="#ignored-sessions" data-open-ignored>Ignored sessions (${hiddenCount}) ↓</a></header>
+<header><div class="eyebrow">Local, read-only inventory</div><h1>VS Code Copilot chat sessions</h1><p>${escapeHtml(summary)}. This report was generated <span class="datetime">${escapeHtml(localDateCell(generated.getTime()))}</span> for <code>${escapeHtml(root)}</code>. Dates use the report generator's local time (${escapeHtml(Intl.DateTimeFormat().resolvedOptions().timeZone)}).</p><a class="top-link" href="#storage-guide" data-open-guide>How storage, IDs, and statuses work ↓</a> · <a href="#ignored-sessions" data-open-ignored>Excluded sessions (${excludedCount}) ↓</a></header>
 <section class="metrics" aria-label="Inventory totals">
-<div class="metric"><strong>${groups.length}</strong><span>conversations after merging duplicates</span></div><div class="metric"><strong>${occurrences.length}</strong><span>workspace/provider references</span></div><div class="metric"><strong>${eligible.length}</strong><span>eligible before default filters</span></div><div class="metric"><strong>${hiddenCount}</strong><span>hidden by default</span></div><div class="metric"><strong>${shown.length}</strong><span>main-table rows</span></div>
+<div class="metric"><strong>${groups.length}</strong><span>conversations after merging duplicates</span></div><div class="metric"><strong>${occurrences.length}</strong><span>workspace/provider references</span></div><div class="metric"><strong>${selection.matchingConversations}</strong><span>matching conversations before limit</span></div><div class="metric"><strong>${hiddenCount}</strong><span>hidden by default</span></div><div class="metric"><strong>${shown.length}</strong><span>selected rows</span></div>
 </section>
 <section class="grid" aria-label="Inventory charts">
-<div class="panel"><h2>Backing status</h2><p class="caption">Conversations after matching duplicate source entries, not physical files.</p>${chartRows(statuses, groups.length, (value) => value.replace('ignored: ', 'Hidden: ')) || '<p>No rows discovered.</p>'}</div>
-<div class="panel"><h2>Chat types</h2><p class="caption">Type names the client item. Source storage and discovery route remain in each row's source details.</p>${chartRows(types, groups.length, typeLabel) || '<p>No rows discovered.</p>'}</div>
+<div class="panel"><h2>Backing status</h2><p class="caption">Conversations after matching duplicate source entries, not physical files.</p>${chartRows(statuses, shown.length, (value) => value.replace('ignored: ', 'Hidden: ')) || '<p>No rows discovered.</p>'}</div>
+<div class="panel"><h2>Chat types</h2><p class="caption">Type names the client item. Source storage and discovery route remain in each row's source details.</p>${chartRows(types, shown.length, typeLabel) || '<p>No rows discovered.</p>'}</div>
 </section>
-<section class="panel"><h2>Find a session</h2><div class="controls"><label for="search">Search</label><input id="search" type="search" placeholder="Title, first prompt, workspace, ID, type, status"><label for="type-filter">Type</label><select id="type-filter"><option value="">All types</option>${typeOptions.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(typeLabel(type))}</option>`).join('')}</select><label for="status-filter">Status</label><select id="status-filter"><option value="">All statuses</option>${statusOptions.map((status) => `<option>${escapeHtml(status)}</option>`).join('')}</select><button id="reset" type="button">Reset filters</button><span id="row-count" aria-live="polite">${shown.length} rows</span></div><p class="caption">Select/copy a verified Local ID prefix for export. Rows marked “path required” show the exact journal path in their details. File links point to recorded or expected local locations; they do not confirm that a path still exists. Your browser may restrict opening local files.</p></section>
+<section class="panel"><h2>Find a session</h2><div class="controls"><label for="search">Search</label><input id="search" type="search" placeholder="Title, first prompt, workspace, ID, type, status"><label for="type-filter">Type</label><select id="type-filter"><option value="">All types</option>${typeOptions.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(typeLabel(type))}</option>`).join('')}</select><label for="status-filter">Status</label><select id="status-filter"><option value="">All statuses</option>${statusOptions.map((status) => `<option>${escapeHtml(status)}</option>`).join('')}</select><label for="workspace-filter">Workspace</label><select id="workspace-filter"><option value="">All workspaces</option>${workspaceOptions.map(([workspace, count]) => `<option value="${escapeHtml(JSON.stringify(workspace ? redactText(workspace).text : null))}">${escapeHtml(workspace ? redactText(workspace).text : '(no workspace)')} (${count})</option>`).join('')}</select><button id="reset" type="button">Reset filters</button><span id="row-count" aria-live="polite">${shown.length} rows</span></div><p class="caption">Select/copy a verified Local ID prefix for export. Rows marked “path required” show the exact journal path in their details. File links point to recorded or expected local locations; they do not confirm that a path still exists. Your browser may restrict opening local files.</p></section>
 <section class="panel"><h2>Sessions</h2><div class="table-wrap"><table id="sessions"><thead><tr>${[['created','Created'],['updated','Updated'],['prompts','Prompts'],['type','Type'],['selector','ID / selector'],['title','Title'],['status','Backing / visibility']].map(([key,label]) => `<th scope="col"><button type="button" data-sort="${key}">${label} ↕</button></th>`).join('')}</tr></thead><tbody>${tableRows || '<tr><td colspan="7" class="empty">No sessions match the selected listing options.</td></tr>'}</tbody></table></div></section>
 ${storageGuideHtml}
-<details class="guide" id="ignored-sessions"><summary>Ignored sessions (${hiddenCount})</summary><div class="guide-content"><p>All grouped sessions hidden by the default rules, including their reasons and source details. This section is independent of the main table's filters and newest-25 limit. With --show-ignored, these rows also appear in the main table.</p><div class="table-wrap"><table id="ignored-table"><thead><tr><th>Created</th><th>Updated</th><th>Prompts</th><th>Type</th><th>ID / selector</th><th>Title</th><th>Backing / visibility</th></tr></thead><tbody>${ignoredRows || '<tr><td colspan="7" class="empty">No ignored sessions.</td></tr>'}</tbody></table></div></div></details>
+<details class="guide" id="ignored-sessions"><summary>Excluded sessions (${excludedCount})</summary><div class="guide-content"><p>Excluded conversations aren't embedded in this report. Use --show-ignored or loosen the requested filters to include them.</p></div></details>
 <footer>Generated locally by copilot-chat-exporter. Self-contained HTML; no external libraries, fonts, images, or network requests. The counters describe this inventory snapshot, not a count of every physical chat file or every chat ever created.</footer>
 </main>
 <script>
 (() => {
-  const table=document.querySelector('#sessions'), body=table.tBodies[0], rows=[...body.rows].filter(row=>row.dataset.search!==undefined), search=document.querySelector('#search'), type=document.querySelector('#type-filter'), status=document.querySelector('#status-filter'), counter=document.querySelector('#row-count');
+  const table=document.querySelector('#sessions'), body=table.tBodies[0], rows=[...body.rows].filter(row=>row.dataset.search!==undefined), search=document.querySelector('#search'), type=document.querySelector('#type-filter'), status=document.querySelector('#status-filter'), workspace=document.querySelector('#workspace-filter'), counter=document.querySelector('#row-count');
   const panels=new Map();
   for(const button of document.querySelectorAll('button.source-toggle')){
     const panel=document.getElementById(button.getAttribute('aria-controls')),details=panel.querySelector('details'),close=panel.querySelector('.source-close');
@@ -158,8 +168,8 @@ ${storageGuideHtml}
     button.addEventListener('click',()=>toggle(!details.open));
     close.addEventListener('click',()=>{toggle(false);button.focus();});
   }
-  const apply=()=>{let count=0;for(const row of rows){const match=(!search.value||row.dataset.search.includes(search.value.toLocaleLowerCase()))&&(!type.value||row.dataset.type===type.value)&&(!status.value||row.dataset.status===status.value);row.hidden=!match;const entry=panels.get(row.dataset.details);entry.panel.hidden=!match||!entry.details.open;if(match)count+=1;}counter.textContent=count+' of '+rows.length+' rows';};
-  search.addEventListener('input',apply);type.addEventListener('change',apply);status.addEventListener('change',apply);document.querySelector('#reset').addEventListener('click',()=>{search.value='';type.value='';status.value='';apply();});
+  const apply=()=>{let count=0;for(const row of rows){const match=(!search.value||row.dataset.search.includes(search.value.toLocaleLowerCase()))&&(!type.value||row.dataset.type===type.value)&&(!status.value||row.dataset.status===status.value)&&(!workspace||!workspace.value||row.dataset.workspace===workspace.value);row.hidden=!match;const entry=panels.get(row.dataset.details);entry.panel.hidden=!match||!entry.details.open;if(match)count+=1;}counter.textContent=count+' of '+rows.length+' rows';};
+  search.addEventListener('input',apply);type.addEventListener('change',apply);status.addEventListener('change',apply);workspace?.addEventListener('change',apply);document.querySelector('#reset').addEventListener('click',()=>{search.value='';type.value='';status.value='';if(workspace)workspace.value='';apply();});
   for(const button of table.querySelectorAll('th button[data-sort]'))button.addEventListener('click',()=>{const key=button.dataset.sort,index=[...button.closest('tr').cells].indexOf(button.closest('th'));const direction=button.dataset.direction==='asc'?'desc':'asc';button.dataset.direction=direction;const sorted=[...rows].sort((a,b)=>{const dates=key==='created'||key==='updated',x=dates?a.cells[index].dataset.timestamp:a.cells[index].innerText.trim(),y=dates?b.cells[index].dataset.timestamp:b.cells[index].innerText.trim(),xu=!x||x==='unknown',yu=!y||y==='unknown';if(xu||yu)return xu?(yu?0:1):-1;const cmp=dates||key==='prompts'?Number(x)-Number(y):x.localeCompare(y,undefined,{numeric:true,sensitivity:'base'});return direction==='asc'?cmp:-cmp;});for(const row of sorted)body.append(row,panels.get(row.dataset.details).panel);rows.splice(0,rows.length,...sorted);apply();});
   for(const button of document.querySelectorAll('button.copy'))button.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(button.dataset.copy);button.textContent='Copied';setTimeout(()=>button.textContent='Copy',1200);}catch{button.textContent='Select text';}});
   const guide=document.querySelector('#storage-guide'),openGuide=()=>{if(location.hash==='#storage-guide')guide.open=true;};document.querySelector('[data-open-guide]').addEventListener('click',()=>{guide.open=true;});window.addEventListener('hashchange',openGuide);openGuide();

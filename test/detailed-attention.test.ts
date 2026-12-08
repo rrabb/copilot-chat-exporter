@@ -47,14 +47,14 @@ test('each observed condition is counted once per chat, with a filter button and
   assert.ok(!chips.get('Chat ok')!.some((flag) => ['unresolved', 'unsupported', 'ambiguous', 'unreadable', 'journal-only'].includes(flag)));
 });
 
-test('hidden groups are pointed to, not counted, unless ignored rows are requested', () => {
+test('excluded groups are reported but not counted unless selected', () => {
   const hidden = detailedOccurrence('h', { visibility: { status: 'hidden', reason: 'fix' }, backing: { status: 'unresolved', reason: 'x' } });
   const rows = [unresolved('u'), hidden];
   const normal = panel(render(rows));
-  assert.match(normal, /1 more chat is hidden by default rules; see <a href="#ignored-sessions">Ignored sessions<\/a>/u);
+  assert.match(normal, /1 conversation is not embedded by this selection/u);
   assert.match(normal, /<strong>1<\/strong>/u, 'only the listed unresolved chat is counted');
   const shown = panel(render(rows, { showIgnored: true }));
-  assert.ok(!shown.includes('hidden by default rules'));
+  assert.ok(!shown.includes('not embedded by this selection'));
   assert.match(shown, /<strong>2<\/strong>/u);
 });
 

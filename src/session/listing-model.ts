@@ -18,6 +18,22 @@ export interface SessionListingOptions {
   /** Local year of the listing run. Omit to keep the year in every console date. */
   referenceYear?: number;
   diagnostics?: readonly InventoryDiagnostic[];
+  limit?: number;
+  since?: string;
+  until?: string;
+  past?: string;
+  dateField?: 'updated' | 'created';
+  sort?: 'updated' | 'created' | 'size' | 'turns';
+  groupBy?: 'workspace';
+  /** True keeps archived rows. False keeps active rows. Unknown archive state matches neither. */
+  archived?: boolean;
+  clients?: readonly string[];
+  kinds?: readonly string[];
+  workspaces?: readonly string[];
+  minSize?: string;
+  maxSize?: string;
+  /** True selects exportable conversations. False selects conversations without an exact selector. */
+  exportable?: boolean;
 }
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -252,3 +268,4 @@ export function diagnosticCounts (
         ? occurrence.backing.source.scopeWarnings : [])).size,
   };
 }
+

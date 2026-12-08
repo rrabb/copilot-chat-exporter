@@ -13,6 +13,76 @@ import { readLinkedArchiveCompanions } from '../src/verify/images.ts';
 const CLI = process.env.CCE_TEST_CLI ?? fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 const UUID = '11111111-1111-4111-8111-111111111111';
 
+
+test('report directory writes terminal, regular, detailed and manifest from one selection', async (context) => {
+  const { home, root, invoke } = await fixture(context);
+  const directory = path.join(home, 'latest-two');
+  const result = invoke('--list', '--limit', '2', '--report-dir', directory, '--user-data-root', root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual((await fs.readdir(directory)).sort(), ['conversations.csv', 'conversations.json', 'detailed.html', 'manifest.json', 'regular.html', 'terminal.txt']);
+  const [terminal, regular, detailed, manifestText] = await Promise.all([
+    fs.readFile(path.join(directory, 'terminal.txt'), 'utf8'),
+    fs.readFile(path.join(directory, 'regular.html'), 'utf8'),
+    fs.readFile(path.join(directory, 'detailed.html'), 'utf8'),
+    fs.readFile(path.join(directory, 'manifest.json'), 'utf8'),
+  ]);
+  const manifest = JSON.parse(manifestText);
+  assert.equal(manifest.counts.selectedConversations, 2);
+  assert.equal(manifest.counts.matchingConversations, 3);
+  assert.deepEqual(manifest.flags.workspaces, []);
+  assert.equal(manifest.flags.minSize, null);
+  assert.equal(manifest.flags.exportable, false);
+  assert.equal(manifest.flags.notExportable, false);
+  const blocked = invoke('--list', '--report-dir', path.join(root, 'private-report'), '--user-data-root', root);
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stderr, /outside native session stores/u);
+  assert.match(manifest.scope.banner, /2 newest of 3 conversations/u);
+  const conversations = JSON.parse(await fs.readFile(path.join(directory, 'conversations.json'), 'utf8'));
+  assert.equal(conversations.scope.counts.selectedConversations, 2);
+  assert.equal(conversations.conversations.length, 2);
+  assert.match(await fs.readFile(path.join(directory, 'conversations.csv'), 'utf8'), /^selector,itemId,chatId,sdkSessionId/u);
+  for (const output of [terminal, regular, detailed]) {
+    assert.match(output, /2 newest of 3 conversations/u);
+    assert.match(output, /GUI title/u);
+    assert.doesNotMatch(output, /Provider row/u);
+  }
+});
+
+test('machine listing formats keep stdout clean and diagnostics on stderr', async (context) => {
+  const { invoke } = await fixture(context);
+  const json = invoke('--list', '--format', 'json', '--limit', '1', '--no-html');
+  assert.equal(json.status, 0, json.stderr);
+  const parsed = JSON.parse(json.stdout);
+  assert.equal(parsed.conversations.length, 1);
+  assert.equal(parsed.scope.counts.selectedConversations, 1);
+  assert.match(json.stderr, /VS Code user-data root:/u);
+  assert.doesNotMatch(json.stdout, /VS Code user-data root:|\u001b\[/u);
+
+  const csv = invoke('--list', '--format', 'csv', '--limit', '1', '--no-html');
+  assert.equal(csv.status, 0, csv.stderr);
+  assert.match(csv.stdout, /^selector,itemId,chatId,sdkSessionId,title,client/u);
+  assert.match(csv.stderr, /VS Code user-data root:/u);
+  assert.doesNotMatch(csv.stdout, /VS Code user-data root:|\u001b\[/u);
+});
+
+test('grouped listing writes group records and report files', async (context) => {
+  const { home, invoke } = await fixture(context);
+  const directory = path.join(home, 'grouped');
+  const result = invoke('--list', '--group-by', 'workspace', '--limit', '2', '--report-dir', directory);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok((await fs.readdir(directory)).includes('groups.json'));
+  assert.ok((await fs.readdir(directory)).includes('groups.csv'));
+  const grouped = JSON.parse(await fs.readFile(path.join(directory, 'groups.json'), 'utf8'));
+  assert.deepEqual(Object.keys(grouped), ['scope', 'groups']);
+  assert.equal(grouped.groups.reduce((sum: number, group: { chatCount: number }) => sum + group.chatCount, 0), 2);
+  assert.match(await fs.readFile(path.join(directory, 'terminal.txt'), 'utf8'), /group summary replaces the chat rows/u);
+  assert.match(await fs.readFile(path.join(directory, 'groups.csv'), 'utf8'), /^workspace,chatCount,totalSizeBytes/u);
+
+  const machine = invoke('--list', '--group-by', 'workspace', '--format', 'json', '--limit', '1', '--no-html');
+  assert.equal(machine.status, 0, machine.stderr);
+  assert.ok('groups' in JSON.parse(machine.stdout));
+});
+
 test('detailed listing writes only a detailed report while retaining compact console output', async (context) => {
   const { invoke } = await fixture(context);
   const result = invoke('--detailed');
@@ -943,4 +1013,54 @@ test('CLI preserves an existing explicit output unless overwrite is requested', 
   assert.match(replaced.stdout, /Exported session/);
   assert.notEqual(await fs.readFile(output, 'utf8'), 'Previous archive');
   assert.equal((await fs.readdir(home)).filter((name) => name.startsWith('.chat-export-')).length, 0);
+});
+
+
+test('CCE_USER_DATA_ROOT supplies the listing root and the flag wins', async (context) => {
+  const { root, env, invoke } = await fixture(context, true);
+  Object.assign(env, { CCE_USER_DATA_ROOT: root });
+  const fromEnvironment = invoke('--list', '--no-html');
+  assert.equal(fromEnvironment.status, 0, fromEnvironment.stderr);
+  assert.match(fromEnvironment.stdout, /GUI title/u);
+
+  Object.assign(env, { CCE_USER_DATA_ROOT: path.join(root, 'missing') });
+  const invalidEnvironment = invoke('--list', '--no-html');
+  assert.equal(invalidEnvironment.status, 1);
+  assert.match(invalidEnvironment.stderr, /CCE_USER_DATA_ROOT path does not exist/u);
+  const explicitWins = invoke('--list', '--no-html', '--user-data-root', root);
+  assert.equal(explicitWins.status, 0, explicitWins.stderr);
+});
+
+test('--open records the written regular report and is not called on publication error', async (context) => {
+  const { home, root, env, invoke } = await fixture(context);
+  const directory = path.join(home, 'openable-report');
+  const log = path.join(home, 'open-log.txt');
+  Object.assign(env, { CCE_TEST_OPEN_LOG: log });
+  const opened = invoke('--list', '--open', '--report-dir', directory, '--user-data-root', root);
+  assert.equal(opened.status, 0, opened.stderr);
+  assert.equal((await fs.readFile(log, 'utf8')).trim(), path.join(directory, 'regular.html'));
+  await fs.rm(log);
+  const failed = invoke('--list', '--open', '--report-dir', directory, '--user-data-root', root);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /already exists/u);
+  await assert.rejects(fs.access(log), /ENOENT/u);
+});
+
+
+test('report manifest and scope banner retain every new filter', async (context) => {
+  const { home, root, invoke } = await fixture(context);
+  const directory = path.join(home, 'filtered-report');
+  const result = invoke('--list', '--workspace', 'missing-workspace', '--min-size', '1B', '--max-size', '10MB',
+    '--not-exportable', '--report-dir', directory, '--user-data-root', root);
+  assert.equal(result.status, 0, result.stderr);
+  const manifest = JSON.parse(await fs.readFile(path.join(directory, 'manifest.json'), 'utf8'));
+  assert.deepEqual(manifest.flags.workspaces, ['missing-workspace']);
+  assert.equal(manifest.flags.minSize, '1B');
+  assert.equal(manifest.flags.maxSize, '10MB');
+  assert.equal(manifest.flags.notExportable, true);
+  assert.match(manifest.scope.banner, /workspace: missing-workspace/u);
+  assert.match(manifest.scope.banner, /min size 1B/u);
+  assert.match(manifest.scope.banner, /max size 10MB/u);
+  assert.match(manifest.scope.banner, /not exportable/u);
+  assert.equal(manifest.counts.selectedConversations, 0);
 });

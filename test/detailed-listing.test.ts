@@ -53,7 +53,8 @@ test('ignored groups retain full evidence, anchors are unique and multi-workspac
   assert.ok(!html.includes('unexpected visibility'), '--show-ignored is not an unexpected visibility condition');
   assert.ok(html.includes('data-prompts=""'));
   assert.ok(html.includes('data-models="[&quot;answer-model&quot;]"'));
-  assert.ok(html.includes('All ignored groups and their reasons'));
+  assert.ok(html.includes("Excluded groups aren't embedded in this report"));
+  assert.doesNotMatch(html, /Ignored unique title/u);
 });
 test('cards collapse natively with type-colored headers, early title provenance, compact dates and unduplicated full prompts', () => {
   const row = detailedOccurrence('one', { provenance: {
@@ -108,7 +109,7 @@ test('child display title uses real alternate references or recorded description
   const workspace = detailedWorkspace(group, groupOccurrences([parent])[0]);
   assert.equal(workspace.name, 'project');
   assert.equal(workspace.inherited, true);
-  const html = formatDetailedSessionListingHtml([parent, child], new Map([[child.occurrenceId, detailedEvidence({ titles })]]), {}, '2026-10-08T19:00:00Z');
+  const html = formatDetailedSessionListingHtml([parent, child], new Map([[child.occurrenceId, detailedEvidence({ titles })]]), { subagents: true }, '2026-10-08T19:00:00Z');
   assert.ok(html.includes('class="session-title">Resolve hosted session transcripts'));
   assert.ok(html.includes('delegation.arguments.description'));
   assert.ok(html.includes('chat-child'));
@@ -128,10 +129,10 @@ test('nested missing child titles use the displayed parent title and cyclic inpu
   const ancestor = detailedOccurrence('ancestor', { title: 'Ancestor task' });
   const child = detailedOccurrence('host:/id#subagent/one', { title: '', titleSource: 'fallback', parentOccurrenceId: 'ancestor' });
   const grandchild = detailedOccurrence('host:/id#subagent/two', { title: '', titleSource: 'fallback', parentOccurrenceId: child.occurrenceId });
-  const html = formatDetailedSessionListingHtml([ancestor, child, grandchild], new Map(), {}, '2026-10-08T19:00:00Z');
+  const html = formatDetailedSessionListingHtml([ancestor, child, grandchild], new Map(), { subagents: true }, '2026-10-08T19:00:00Z');
   assert.ok(html.includes('class="session-title">Subagent (Subagent (Ancestor task))'));
   ancestor.parentOccurrenceId = grandchild.occurrenceId;
-  assert.doesNotThrow(() => formatDetailedSessionListingHtml([ancestor, child, grandchild], new Map(), {}, '2026-10-08T19:00:00Z'));
+  assert.doesNotThrow(() => formatDetailedSessionListingHtml([ancestor, child, grandchild], new Map(), { subagents: true }, '2026-10-08T19:00:00Z'));
 });
 
 test('detailed report keeps internal type filters while showing source labels and per-reference metadata', () => {
@@ -162,15 +163,15 @@ test('detailed report keeps internal type filters while showing source labels an
   assert.doesNotMatch(html, /Source model:|Source model evidence:|Source type label/u);
 });
 
-test('newest-25 detailed mode keeps all TOC targets while showing exactly 25 collapsed main cards', () => {
+test('newest-25 detailed mode embeds only 25 collapsed main cards', () => {
   const rows = Array.from({ length: 30 }, (_, index) => detailedOccurrence(`row-${index}`, { activityTimestamp: 1700000000000 + index }));
   const html = formatDetailedSessionListingHtml(rows, new Map(rows.map((row) => [row.occurrenceId, detailedEvidence()])), { last25: true }, '2026-10-08T19:00:00Z');
   const cards = [...html.matchAll(/<details class="session-card [^>]+>/gu)].map(([tag]) => tag);
-  assert.equal(cards.length, 30);
+  assert.equal(cards.length, 25);
   assert.equal(cards.filter((tag) => !tag.includes(' hidden')).length, 25);
   assert.ok(cards.every((tag) => !/\bopen\b/u.test(tag)));
-  assert.ok(html.includes('Session TOC / conversation index (30)'));
-  assert.ok(html.includes('data-limited="true"'));
+  assert.ok(html.includes('Session TOC / conversation index (25)')); 
+  assert.ok(html.includes('data-limited="false"'));
 });
 test('rich SDK headers, filters, index and initial ordering use every recorded child follow-up and last scoped event', () => {
   const base = detailedOccurrence('base');
@@ -190,7 +191,7 @@ test('rich SDK headers, filters, index and initial ordering use every recorded c
   const group = groupOccurrences([row])[0]!;
   assert.deepEqual(detailedMetrics(group, data), { turns: 2, created: 1700000000000, updated: 1800000000000 });
   const other = detailedOccurrence('other', { activityTimestamp: 1750000000000 });
-  const html = formatDetailedSessionListingHtml([other, row], new Map([['base', data], ['other', detailedEvidence()]]), {}, '2026-10-08T19:00:00Z');
+  const html = formatDetailedSessionListingHtml([other, row], new Map([['base', data], ['other', detailedEvidence()]]), { subagents: true }, '2026-10-08T19:00:00Z');
   assert.match(html, /data-title="Subagent \(parent title unavailable\)"[^>]+data-prompts="2"[^>]+data-updated="1800000000000"/u);
   assert.ok(html.includes('2 turns</strong>'));
   assert.ok(html.includes('agentID: <code>child</code>'));
@@ -229,4 +230,35 @@ test('verified parent relationships retain missing target and do not use inferre
   const html = formatDetailedSessionListingHtml([parent, child, orphan], evidence, {}, '2026-10-08T19:00:00Z');
   assert.ok(html.includes('Recorded parent breadcrumbs'));
   assert.ok(html.includes('outside this inventory or non-unique target'));
+});
+
+
+test('detailed output applies shared filters and shows selection date basis without excluded bodies', () => {
+  const included = detailedOccurrence('included', { title: 'Included title', activityTimestamp: new Date(2026, 11, 8, 12).getTime(), client: 'copilot-app' });
+  const excluded = detailedOccurrence('excluded', { title: 'Excluded secret title', activityTimestamp: new Date(2026, 11, 7, 12).getTime(), client: 'vscode' });
+  const evidence = new Map([[included.occurrenceId, detailedEvidence()], [excluded.occurrenceId, detailedEvidence()]]);
+  const html = formatDetailedSessionListingHtml([included, excluded], evidence, {
+    clients: ['COPILOT-APP'], since: '2026-12-08', until: '2026-12-08',
+  }, '2026-12-08T19:00:00Z');
+  assert.match(html, /all 1 conversations · 500 B \(0 unknown\)/u);
+  assert.match(html, /Selection date basis/u);
+  assert.match(html, /updated: journal/u);
+  assert.match(html, /Included title/u);
+  assert.doesNotMatch(html, /Excluded secret title/u);
+});
+
+
+test('detailed HTML workspace filter escapes labels and exposes exact match hooks', () => {
+  const malicious = 'file:///C:/A&B/<unsafe> workspace';
+  const row = detailedOccurrence('workspace-filter', { provenance: {
+    userDataRoot: 'C:\\Code', workspaceStoragePath: 'C:\\Code\\workspace-filter',
+    workspaceIdentity: { kind: 'folder', uri: malicious },
+  } });
+  const html = formatDetailedSessionListingHtml([row], new Map([[row.occurrenceId, detailedEvidence()]]), {}, '2026-12-08T19:00:00Z');
+
+  assert.match(html, /id="workspace" data-filter/u);
+  assert.match(html, /A&amp;B\/&lt;unsafe&gt; workspace \(1\)/u);
+  assert.doesNotMatch(html, /<unsafe> workspace \(1\)/u);
+  assert.match(html, /data-workspace="&quot;file:\/\/\/C:\/A&amp;B\/&lt;unsafe&gt; workspace&quot;"/u);
+  assert.match(html, /if\(workspace && workspace\.value && row\.dataset\.workspace!==workspace\.value\) return false/u);
 });

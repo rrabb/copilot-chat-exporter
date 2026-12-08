@@ -1,10 +1,11 @@
 import type { SessionOccurrence } from './sources.ts';
 import type { SessionListingOptions } from './listing-model.ts';
 import type { ConversationGroup } from './listing-model.ts';
-import { cleanCell, dateCell, diagnosticCounts, fit, groupOccurrences, ignoredCounts, localWorkspaceCounts, offsetLabel, parentKey, sessionType, shortIds } from './listing-model.ts';
+import { cleanCell, dateCell, diagnosticCounts, fit, ignoredCounts, localWorkspaceCounts, offsetLabel, parentKey, sessionType } from './listing-model.ts';
 import { listingSourceLabel } from './listing-source-metadata.ts';
 import type { ListingEvidence } from './listing-evidence-types.ts';
-import { listingMetadataMap } from './listing-metadata.ts';
+import { listingConversationExportability, listingScopeBanner, selectListingSessions } from './listing-selection.ts';
+import type { ListingSelection } from './listing-selection.ts';
 
 const DIM = '\u001b[2m';
 const UNDIM = '\u001b[22m';
@@ -20,12 +21,13 @@ export function formatSessionListing (
   occurrences: readonly SessionOccurrence[],
   options: SessionListingOptions = {},
   evidence: ReadonlyMap<string, ListingEvidence> = new Map(),
+  selectionOverride?: ListingSelection,
 ): string {
-  const groups = groupOccurrences(occurrences);
-  const metadata = listingMetadataMap(groups, evidence);
+  const selection = selectionOverride ?? selectListingSessions(occurrences, options, evidence);
+  const groups = selection.groups;
   const ignored = ignoredCounts(groups);
   const eligible = groups.filter((group) => group.visibility.status === 'included');
-  const ids = shortIds(groups);
+  const ids = selection.ids;
   const isChild = (group: ConversationGroup) => sessionType(group.representative) === 'sub-agent';
   const selectorOf = (group: ConversationGroup) => {
     const appOnly = group.representative.route === 'app-catalog'
@@ -34,15 +36,9 @@ export function formatSessionListing (
       return '-';
     return options.fullIds ? group.representative.sessionId : ids.get(group.key) ?? group.representative.sessionId;
   };
-  const needle = options.find?.toLowerCase();
-  const matches = (group: ConversationGroup) => !needle
-    || [group.representative.title, group.representative.sessionId, selectorOf(group), consoleType(group.representative),
-      metadata.get(group.key)?.firstPrompt.value ?? '', metadata.get(group.key)?.workspace.value ?? '']
-      .some((value) => value.toLowerCase().includes(needle));
-  const pool = (options.showIgnored ? groups : eligible).filter(matches);
-  const hiddenChildren = options.subagents ? [] : pool.filter(isChild);
-  const candidates = options.subagents ? pool : pool.filter((group) => !isChild(group));
-  const shown = options.last25 ? candidates.slice(0, 25) : candidates;
+  const hiddenChildren = options.subagents ? [] : groups.filter((group) => isChild(group)
+    && (options.showIgnored || group.visibility.status === 'included'));
+  const shown = selection.selectedGroups;
   const childCounts = new Map<string, number>();
   for (const child of hiddenChildren) {
     const parentId = parentKey(child.representative.sessionId);
@@ -86,10 +82,12 @@ export function formatSessionListing (
     return dimRow ? dim(line) : line;
   };
   const scope = options.find ? ` matching "${options.find}"` : '';
+  const limited = selection.limit === null ? '' : ` (${selection.limit === 25 && options.last25 ? 'newest 25' : `limit ${selection.limit}`})`;
   const lines = [
+    listingScopeBanner(selection, options),
     options.showIgnored
-      ? `Showing ${shown.length} of ${candidates.length} total conversations${scope} (${eligible.length} eligible before ignored filters)${options.last25 ? ' (newest 25)' : ''}.`
-      : `Showing ${shown.length} of ${candidates.length} eligible conversations${scope}${options.last25 ? ' (newest 25)' : ''}.`,
+      ? `Showing ${shown.length} of ${selection.matchingConversations} total conversations${scope} (${eligible.length} eligible before ignored filters)${limited}.`
+      : `Showing ${shown.length} of ${selection.matchingConversations} eligible conversations${scope}${limited}.`,
     `${occurrences.length} source occurrences across ${groups.length} conversations; ${duplicateCount} duplicate ${duplicateCount === 1 ? 'occurrence' : 'occurrences'} merged.`,
     ...(hiddenChildren.length
       ? [`${hiddenChildren.length} sub-agent ${hiddenChildren.length === 1 ? 'chat' : 'chats'} not shown. Sub-agent conversations are included in the parent chat export. Pass --subagents to list them.`]
@@ -126,6 +124,10 @@ export function formatSessionListing (
     ], session.backing.status !== 'verified' || group.visibility.status === 'hidden'));
   }
   notes.forEach((note, index) => lines.push(`[${index + 1}] ${note}`));
+  if (options.exportable === false) {
+    for (const group of shown)
+      lines.push(`Not exportable: ${cleanCell(group.representative.title || group.representative.sessionId)} - ${listingConversationExportability(group).reason}`);
+  }
   if (shown.length === 0)
     lines.push('(no conversations to show)');
   const ambiguousChildren = groups.filter((group) =>

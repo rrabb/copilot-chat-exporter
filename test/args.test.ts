@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseArgs } from '../src/args.ts';
+import { parseListingByteSize } from '../src/session/listing-size.ts';
 
 const ok = (argv: string[]) => {
   const parsed = parseArgs(argv);
@@ -62,11 +63,30 @@ test('--audit is an alias for --verify', () => {
 test('no arguments is valid: it means listing, never implicit export', () => {
   const options = ok([]);
   assert.deepEqual(options, {
+    help: false,
     list: true,
     info: false,
     full: false,
     showIgnored: false,
     last25: false,
+    limit: null,
+    since: null,
+    until: null,
+    past: null,
+    dateField: 'updated',
+    sort: 'updated',
+    archived: false,
+    active: false,
+    format: 'text',
+    groupBy: null,
+    clients: [],
+    kinds: [],
+    workspaces: [],
+    minSize: null,
+    maxSize: null,
+    exportable: false,
+    notExportable: false,
+    open: false,
     subagents: false,
     find: null,
     fullIds: false,
@@ -75,6 +95,7 @@ test('no arguments is valid: it means listing, never implicit export', () => {
     compressed: false,
     compression: null,
     htmlOutput: null,
+    reportDir: null,
     current: false,
     overwrite: false,
     keepSource: false,
@@ -266,4 +287,93 @@ test('--explain is available for chat export and verification only', () => {
   assert.equal(ok(['synthetic', '--explain']).explain, true);
   assert.equal(ok(['--verify', 'synthetic', '--explain']).explain, true);
   assert.match(err(['--list', '--explain']), /chat export or verification/u);
+});
+
+test('listing count, date, period, client and kind options parse and normalize', () => {
+  const options = ok([
+    '--limit', '50', '--since', '2026-12-01', '--until', '2026-12-08', '--date-field', 'created',
+    '--client', 'Copilot-App,vscode-local', '--kind', 'chat,agent-session',
+  ]);
+  assert.equal(options.limit, 50);
+  assert.equal(options.since, '2026-12-01');
+  assert.equal(options.until, '2026-12-08');
+  assert.equal(options.past, null);
+  assert.equal(ok(['--past', '2W']).past, '2w');
+  assert.equal(options.dateField, 'created');
+  assert.deepEqual(options.clients, ['copilot-app', 'vscode-local']);
+  assert.deepEqual(options.kinds, ['chat', 'agent-session']);
+});
+
+test('listing count, date and period errors are explicit', () => {
+  assert.match(err(['--last25', '--limit', '25']), /cannot be combined/u);
+  for (const value of ['0', '-1', '1.5', 'x'])
+    assert.match(err(['--limit', value]), /positive count/u);
+  for (const value of ['2026-02-30', '2026-2-01', 'today'])
+    assert.match(err(['--since', value]), /YYYY-MM-DD/u);
+  assert.match(err(['--since', '2026-12-09', '--until', '2026-12-01']), /cannot be after/u);
+  for (const value of ['0h', '12', '1m', '-2d'])
+    assert.match(err(['--past', value]), /<n><h\|d\|w>/u);
+  assert.match(err(['--past', '2d', '--since', '2026-12-01']), /cannot be combined/u);
+  assert.match(err(['--date-field', 'activity']), /updated\|created/u);
+  assert.match(err(['--client', 'copilot-web']), /Valid values/u);
+  assert.match(err(['--kind', 'session']), /Valid values/u);
+});
+
+test('--report-dir is listing-only and rejects competing output modes', () => {
+  assert.equal(ok(['--report-dir', 'reports/latest']).reportDir, 'reports/latest');
+  assert.match(err(['session-id', '--report-dir', 'reports/latest']), /only when listing/u);
+  assert.match(err(['--report-dir', 'reports/latest', '--html-output', 'one.html']), /cannot be combined/u);
+  assert.match(err(['--report-dir', 'reports/latest', '--detailed']), /cannot be combined/u);
+});
+
+
+test('listing help describes filter and report flags', () => {
+  assert.equal(ok(['--help']).help, true);
+});
+
+
+test('listing byte sizes use binary units and reject invalid values', () => {
+  assert.equal(parseListingByteSize('500'), 500);
+  assert.equal(parseListingByteSize('500KB'), 500 * 1024);
+  assert.equal(parseListingByteSize('10MiB'), 10 * 1024 ** 2);
+  assert.equal(parseListingByteSize('1.5GB'), 1.5 * 1024 ** 3);
+  for (const value of ['-1', '1.2', '10TB', 'MB', '1e3KB', '9007199254740992'])
+    assert.equal(parseListingByteSize(value), null);
+});
+
+test('workspace, size, exportability and open options parse and validate', () => {
+  const options = ok([
+    '--workspace', 'Copilot-Chat-Exporter', '--workspace', 'feature,project-two',
+    '--min-size', '500KB', '--max-size', '1.5GB', '--not-exportable', '--open',
+  ]);
+  assert.deepEqual(options.workspaces, ['copilot-chat-exporter', 'feature', 'project-two']);
+  assert.equal(options.minSize, '500KB');
+  assert.equal(options.maxSize, '1.5GB');
+  assert.equal(options.notExportable, true);
+  assert.equal(options.open, true);
+  assert.match(err(['--exportable', '--not-exportable']), /cannot be combined/u);
+  assert.match(err(['--min-size', 'wat']), /Invalid --min-size/u);
+  assert.match(err(['--min-size', '2MB', '--max-size', '1MB']), /cannot be greater/u);
+  assert.match(err(['--open', '--no-html']), /requires an HTML report/u);
+  assert.match(err(['session-id', '--exportable']), /only when listing/u);
+});
+
+
+test('listing grouping accepts only workspace', () => {
+  assert.equal(ok(['--group-by', 'workspace']).groupBy, 'workspace');
+  assert.equal(ok(['--group-by', 'WORKSPACE']).groupBy, 'workspace');
+  assert.match(err(['--group-by', 'client']), /Valid values: workspace/u);
+  assert.match(err(['--group-by']), /--group-by workspace/u);
+});
+
+test('listing sort, archive state and terminal format parse and validate', () => {
+  const parsed = ok(['--sort', 'size', '--archived', '--format', 'csv']);
+  assert.equal(parsed.sort, 'size');
+  assert.equal(parsed.archived, true);
+  assert.equal(parsed.active, false);
+  assert.equal(parsed.format, 'csv');
+  assert.equal(ok(['--active', '--format', 'JSON']).format, 'json');
+  assert.match(err(['--archived', '--active']), /cannot be combined/u);
+  assert.equal(err(['--sort', 'title']), 'Usage: --sort updated|created|size|turns');
+  assert.equal(err(['--format', 'yaml']), 'Usage: --format text|json|csv');
 });

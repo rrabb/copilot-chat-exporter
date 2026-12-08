@@ -36,6 +36,8 @@ export async function discoverUserDataRoots (candidates = userDataRoots()): Prom
 
 export interface RootSelectionOptions {
   userDataRoot?: string;
+  /** Optional environment fallback. An explicit userDataRoot always wins. */
+  environmentUserDataRoot?: string;
   /** Injected candidates for portable tests or hosts with a custom installation catalog. */
   candidates?: string[];
   /** The CLI may supply a terminal chooser; library calls never prompt on their own. */
@@ -43,29 +45,34 @@ export interface RootSelectionOptions {
 }
 
 export async function resolveUserDataRoot (options: RootSelectionOptions = {}): Promise<string> {
-  if (options.userDataRoot !== undefined) {
-    if (!options.userDataRoot.trim())
-      throw new UserDataRootError('--user-data-root requires a nonempty directory path.');
-    const root = path.resolve(options.userDataRoot);
+  const source = options.userDataRoot !== undefined ? '--user-data-root'
+    : options.environmentUserDataRoot !== undefined ? 'CCE_USER_DATA_ROOT' : null;
+  const selected = options.userDataRoot ?? options.environmentUserDataRoot;
+  if (selected !== undefined) {
+    if (!selected.trim())
+      throw new UserDataRootError(`${source} requires a nonempty directory path.`);
+    const root = path.resolve(selected);
     try {
       if (!(await fs.stat(root)).isDirectory())
-        throw new UserDataRootError(`VS Code user-data root is not a directory: ${root}`, [root]);
+        throw new UserDataRootError(`${source} is not a directory: ${root}`, [root]);
     } catch (error) {
       if (error instanceof UserDataRootError)
         throw error;
-      throw new UserDataRootError(`Unable to read VS Code user-data root: ${root}`, [root], error);
+      if (errorCode(error) === 'ENOENT')
+        throw new UserDataRootError(`${source} path does not exist: ${root}`, [root], error);
+      throw new UserDataRootError(`Unable to read ${source} path: ${root}`, [root], error);
     }
     return root;
   }
 
   const roots = await discoverUserDataRoots(options.candidates);
   if (roots.length === 0)
-    throw new UserDataRootError('No VS Code user-data root was found. Pass --user-data-root <path>.');
+    throw new UserDataRootError('No VS Code user-data root was found. Pass --user-data-root <path> or set CCE_USER_DATA_ROOT.');
   if (roots.length === 1)
     return roots[0];
   if (!options.choose)
     throw new UserDataRootError(
-      `More than one VS Code user-data root was found:\n${roots.map((root) => `  ${root}`).join('\n')}\nPass --user-data-root <path> to choose one.`,
+      `More than one VS Code user-data root was found:\n${roots.map((root) => `  ${root}`).join('\n')}\nPass --user-data-root <path> or set CCE_USER_DATA_ROOT to choose one.`,
       roots,
     );
   const choice = await options.choose(Object.freeze([...roots]));

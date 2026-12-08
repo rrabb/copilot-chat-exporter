@@ -502,7 +502,7 @@ export async function resolveProviderOccurrences (occurrences: SessionOccurrence
         });
       for (const warning of resolved.source.scopeWarnings)
         row.diagnostics.push({ path: resolved.source.path, category: 'ambiguous', description: warning });
-      if (row.activityTimestamp === null && resolved.activityTimestamp !== null) {
+      if (resolved.activityTimestamp !== null) {
         row.activityTimestamp = resolved.activityTimestamp;
         row.activitySource = 'events';
       }

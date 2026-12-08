@@ -5,7 +5,7 @@ export const detailedListingController = String.raw`
   const cards = [...document.querySelectorAll('.session-card[data-main="true"]')];
   const occurrences = [...document.querySelectorAll('#occurrence-table tbody tr[data-conversation]')];
   const input = id => document.getElementById(id);
-  const search = input('search'), type = input('type'), status = input('status'), model = input('model'), project = input('project');
+  const search = input('search'), type = input('type'), status = input('status'), model = input('model'), workspace = input('workspace'), project = input('project');
   const quick = [...document.querySelectorAll('[data-chip]')];
   const pins = new Map();
   const normalize = text => text.toLowerCase().replace(/\s+/g,' ').trim();
@@ -62,6 +62,7 @@ export const detailedListingController = String.raw`
     if(!words.every(word=>indexes.get(row).some(text=>text.includes(word)))) return false;
     if(type.value && row.dataset.type!==type.value) return false;
     if(status.value && row.dataset.status!==status.value) return false;
+    if(workspace && workspace.value && row.dataset.workspace!==workspace.value) return false;
     const models = JSON.parse(row.dataset.models || '[]');
     if(model.value && (model.value === '?' ? models.length>0 : !models.includes(model.value))) return false;
     if(project && project.value) {

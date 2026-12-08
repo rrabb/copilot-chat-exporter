@@ -1,0 +1,131 @@
+# Find, list and export your Copilot chats
+
+This guide is for new users. It shows how to find a chat among hundreds, see what's taking up space, and export one chat to Markdown. The tool reads chats from VS Code (Local and Agent Host), the Copilot CLI and the GitHub Copilot app. It never changes or deletes them.
+
+For every flag and the exact rules, see [Listing and export commands](../README.md#listing-and-export-commands) in the README.
+
+## Quick start
+
+Run these from the repository folder. They need Node.js 22.18 or newer.
+
+1. List your chats, newest first:
+
+   ```powershell
+   node src/cli.ts --list --limit 25
+   ```
+
+2. Copy the value in the `ID/PREFIX` column for the chat you want.
+3. Export it to Markdown:
+
+   ```powershell
+   node src/cli.ts <ID/PREFIX> temp-tool-output\my-chat.md
+   ```
+
+If the list is empty or misses VS Code chats, point the tool at your VS Code data folder. Use `--user-data-root "$env:APPDATA\Code"`, or set it once per terminal with `$env:CCE_USER_DATA_ROOT = "$env:APPDATA\Code"`. The flag wins over the variable.
+
+## Common tasks
+
+| I want to... | Command |
+| --- | --- |
+| See my latest 50 chats | `node src/cli.ts --list --limit 50` |
+| See chats from the last 2 days | `node src/cli.ts --list --past 2d` |
+| See chats between two dates | `node src/cli.ts --list --since 2026-12-01 --until 2026-12-07` |
+| Find a chat by words in its title, first or last prompt, or workspace | `node src/cli.ts --list --find "golden test"` |
+| See chats for one project | `node src/cli.ts --list --workspace copilot-chat-exporter` |
+| See which projects I chat in most | `node src/cli.ts --list --past 30d --group-by workspace` |
+| See only Copilot app chats | `node src/cli.ts --list --client copilot-app` |
+| Find the biggest chats | `node src/cli.ts --list --sort size --limit 10` |
+| Find chats over 20 MB | `node src/cli.ts --list --min-size 20MB` |
+| See chats I can't export yet, and why | `node src/cli.ts --list --not-exportable` |
+| Look at one chat before exporting | `node src/cli.ts --info <ID/PREFIX> --full` |
+| Open the HTML report in my browser | add `--open` to any listing command |
+| Save every output for one selection in a folder | `node src/cli.ts --list --limit 50 --report-dir temp-tool-output\latest50` |
+| Load the list into Excel | `node src/cli.ts --list --format csv > temp-tool-output\chats.csv` |
+| Use the list in a script | `node src/cli.ts --list --format json` |
+
+You can combine filters. For example, `--past 7d --client copilot-app --min-size 1MB` keeps only chats that match all three.
+
+## The flags at a glance
+
+| Group | Flags | Notes |
+| --- | --- | --- |
+| How many | `--limit N` | Keeps the first N after sorting. `--last25` is an older shortcut for `--limit 25`. |
+| When | `--past 12h`, `--past 7d`, `--past 2w` | A rolling window back from now. Units are hours, days and weeks. |
+| | `--since YYYY-MM-DD`, `--until YYYY-MM-DD` | Whole local calendar days, inclusive. `--since` can't be combined with `--past`. |
+| | `--date-field updated\|created` | Which date the date filters check. Default: last activity (`updated`). |
+| What | `--client` | `vscode-local`, `vscode-agent-host`, `copilot-cli`, `copilot-app`. Comma-separate to pick several. |
+| | `--kind` | `chat`, `agent-session`, `project`, `cli-session`, `sub-agent`. |
+| | `--workspace <text>` | Matches part of the folder, repository, project or branch name. Commas mean "any of these". |
+| | `--find <text>` | Searches the title, ID, selector, client, workspace, and first and last prompts. Prompts in the middle aren't searched. |
+| Size | `--min-size`, `--max-size` | Plain bytes or `KB`, `MB`, `GB` (all 1024-based, so `1MB` is 1,048,576 bytes). |
+| State | `--exportable`, `--not-exportable` | Whether the tool can export the chat today. |
+| | `--archived`, `--active` | Only chats with a recorded archive state. See the limitations. |
+| Order | `--sort updated\|created\|size\|turns` | Always newest or largest first. Default: `updated`. |
+| Output | `--format text\|json\|csv` | What the terminal prints. |
+| | `--group-by workspace` | One summary line per workspace instead of one line per chat. |
+| | `--detailed` | Writes the detailed HTML report instead of the regular one. |
+| | `--report-dir <folder>` | Writes the terminal text, both HTML reports, JSON, CSV and a manifest into one folder. |
+| | `--open` | Opens the regular HTML report when it's written. |
+| | `--no-html`, `--html-output <file>` | Skip the HTML file, or choose where it goes. |
+
+## How to read the output
+
+- **The banner** at the top shows the selected count, the count that matched before `--limit`, total size and date range. The range uses `MMDD-HH:MM` local time, for example `1201-09:30`.
+- **`ID/PREFIX`** is what you pass to export or `--info`. A `-` means the chat can't be exported yet.
+- **`?`** means unknown, not zero.
+- **Sub-agents** are hidden by default. Exporting a parent chat includes its sub-agents. Add `--subagents` to list them as rows.
+- **The HTML reports** have search boxes and dropdowns, including Workspace, that work together. The detailed report adds per-chat evidence, charts and storage details.
+
+## Limitations and caveats
+
+These are known today. Items with a work-item number are tracked for a fix.
+
+### Speed
+
+| Caveat | What it means for you |
+| --- | --- |
+| ⏳ Every run rescans all chats | A regular listing takes about 11 s, and `--detailed` or `--report-dir` takes 20-30 s on a large history. Filters don't make the scan faster, they only pick what to show. A cache is planned in [WI-095](../work-items/WI-095-rich-session-metadata-for-listing.md). |
+
+### Missing or unknown values
+
+| Caveat | What it means for you |
+| --- | --- |
+| ⚠️ Unknown values never match a bounded filter | A chat with an unknown date, size or workspace is left out by `--past`, `--since`, `--min-size` or `--workspace`. It sorts last with `--sort`. If you can't find a chat, try without filters. |
+| ⚠️ `--archived` and `--active` see few chats | Only the Copilot app records archive state. On one real history, 196 of 210 chats had no recorded state, so they match neither flag. |
+| ℹ️ "Last activity" is a best guess | The tool uses the last recorded event or journal entry, then the app catalog, then the VS Code index. The detailed report shows which one it used for each chat. |
+| ℹ️ Workspace can be empty | Chats with no recorded folder go in the `(no workspace)` group and match no `--workspace` filter. |
+
+### Counting and sizes
+
+| Caveat | What it means for you |
+| --- | --- |
+| ⚠️ Sizes aren't disk usage | Size counts the chat's own log records. It leaves out shared files, editing history and other side data. Don't add sizes together to estimate disk space you could free. |
+| ℹ️ Some sizes are partial | If only part of a chat could be measured, its known part is used and the banner counts it as incomplete. |
+| ℹ️ `--group-by` runs after `--limit` | `--limit 50 --group-by workspace` summarizes those 50 chats, not your whole history. Leave out `--limit` to group everything. |
+| ℹ️ A chat found in several places counts once | It's listed under the app of the copy chosen to represent it, for example Agent Host instead of Copilot app. |
+| ℹ️ Chat counts differ between views | The default list counts main chats you can see. Hidden placeholder chats, duplicates and sub-agents are counted separately. Use `--show-ignored` or `--subagents` to include them. |
+
+### Export
+
+| Caveat | What it means for you |
+| --- | --- |
+| ❌ Some Copilot app chats can't be exported | A chat that exists only in the app's catalog, with no event log on disk, shows `-` as its ID. Export for these is planned in [WI-092](../work-items/WI-092-copilot-app-exact-id-export.md). |
+| ⚠️ Older sub-agent IDs may not work | Short IDs shown for sub-agent rows by `--subagents` sometimes don't resolve. Export the parent chat instead. It includes its sub-agents. |
+| ℹ️ Terminal and HTML IDs can differ | The terminal shows a shorter ID than the HTML report for the same chat. Both work. |
+
+### Sources the tool may not see yet
+
+| Caveat | What it means for you |
+| --- | --- |
+| ⚠️ The Copilot app reader expects one database version | If an app update changes its database, app-only chats drop out of the list and the tool prints a warning. Chats with their own event logs still appear. |
+| ⚠️ Some Agent Host and CLI chats may be missing | Newer Agent Host storage and CLI folders the app doesn't list are tracked in [WI-093](../work-items/WI-093-agent-host-v2-catalog-discovery.md) and [WI-094](../work-items/WI-094-uncatalogued-sdk-folder-discovery.md). |
+
+### Reports and privacy
+
+| Caveat | What it means for you |
+| --- | --- |
+| 🔒 Reports contain your prompts and local paths | Redaction of credentials is best-effort only. Keep reports, JSON and CSV files private. |
+| ℹ️ The HTML has two folder dropdowns | In the detailed report, **Workspace** is the one folder picked for each chat, and **Project** lists every folder a chat was opened from. They usually agree. |
+| ℹ️ Banner dates omit the year | `MMDD-HH:MM` is short but can be unclear across a new year. |
+| ℹ️ Some flags can't be combined | `--report-dir` can't be used with `--detailed`, `--html-output`, `--no-html` or compression. `--open` needs an HTML file, so it can't be used with `--no-html` alone. |
+| ℹ️ Don't add `--` after `pnpm run list` | pnpm passes it on and the tool rejects it. |
