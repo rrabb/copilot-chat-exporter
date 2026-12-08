@@ -78,3 +78,11 @@ Prefer count and absolute-date options first. Don't overload “past N” to mea
 - Current console policy: [console listing](../src/session/console-listing.ts).
 - HTML date filters and enrichment sort: [detailed listing](../src/session/detailed-listing.ts).
 - Requested local run: [latest 50 reports](../temp-tool-output/261208-140334-latest-50/).
+
+## Implementation 261208
+
+Built with one shared selection step for all three outputs: merge duplicates, visibility and child policy, search, client, kind and date filters, sort, then limit. The date comes from recorded event or journal activity first, then the app catalog, then the index, and each row records its basis. Excluded chats aren't embedded in HTML. Flags: `--limit`, `--since`, `--until`, `--past 12h|7d|2w`, `--date-field`, `--client`, `--kind`, `--report-dir`. Every output has a scope banner with the MMDD-HH:MM range.
+
+Real data: `--limit 50` 50 of 210 in 11.2 s; `--client copilot-app` 14 of 14; `--past 2d` 8 of 8; `--report-dir` 21.5 s. `pnpm run verify` 963 of 963.
+
+Deferred ideas: filters for archive, execution, backing status and workspace; shell completion. Skip month or year units for `--past`.
