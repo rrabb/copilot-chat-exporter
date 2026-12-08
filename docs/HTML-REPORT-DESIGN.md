@@ -312,6 +312,8 @@ There is one row per unique artifact path across the card's references. Above th
 
 ## Vocabulary, abbreviations and IDs
 
+The type badge names the client item. Both reports put the full classification and IDs under **Why / source**, per reference. For example, an Agent Host chat and a CLI session can both use `sdk-events` storage. Neither the shared format nor a shared title proves they're the same chat.
+
 | Display | Meaning / convention |
 | --- | --- |
 | `MD` | Markdown; use in compact chips instead of spelling out the word |
@@ -336,10 +338,10 @@ There is one row per unique artifact path across the card's references. Above th
 
 | Type / signal | Convention | Why |
 | --- | --- | --- |
-| Local | 💬 Blue | Editor conversation |
-| Agent Host | 🤖 Purple | Agent-hosted conversation |
+| VS Code chat | 💬 Blue | Editor conversation |
+| VS Code Agent Host chat | 🤖 Purple | Agent-hosted conversation |
 | Sub-agent | ↳ Amber/brown | Delegation, not an unrelated main chat |
-| Copilot CLI | 💻 Teal/green | CLI agent conversation |
+| Copilot CLI session | 💻 Teal/green | Command-line session |
 | External | 🌐 Pink | Other provider |
 | Other | 📦 Neutral | Unclassified type, not automatically an error |
 | Human prompt | 👤 with `human` tooltip | Distinguish from delegated/follow-up tasks |

@@ -38,6 +38,8 @@ Tool file changes describe submitted patches/text changes, not current file diff
 
 The inventory distinguishes Local content version 3, chat index version 1 and SDK event version 1 as independent formats. Agent Host and Copilot CLI backings are verified for listing and scope selection. Their Markdown exports and independent content checks use the SDK event path, not Local journal replay. Identity verification alone doesn't establish content fidelity.
 
+**Observed here:** a matching SDK `workspace.yaml` can record `client_name` and `last_client_name`. The listing treats the first as the creator and the second as the last client. It doesn't substitute one when the other is missing. Known markers include `github/cli`, `github/autopilot`, `vscode` and `vscode-agent-host`. These private fields aren't a discovery catalog. In particular, seeing an app marker on a CLI reference doesn't turn that row into an app catalog item.
+
 | Source | Evidence used for identity | Missing/ambiguous behavior |
 | --- | --- | --- |
 | Agent Host main/peer | Exact owning `copilotcli:/<id>` and `ahp-chat` URI; central `agent-host.db` chat catalog's JSON `sdkSessionId`; legacy exact-chat/default metadata only when no central entry exists | Keep unresolved. A default-chat provider-ID fallback additionally requires its local database and a matching SDK header; retain explicit warnings. Never guess peer backings. |

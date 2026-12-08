@@ -15,6 +15,7 @@ import { detailedListingStyles } from './detailed-listing-styles.ts';
 import { detailedListingController } from './detailed-listing-controller.ts';
 import { listingFileIdentity } from './listing-edits.ts';
 import { detailedChatType, detailedTypeOf, detailedTitle, detailedTitles, detailedWorkspace, detailedProjects, detailedHeaderId, detailedMetrics } from './detailed-listing-presentation.ts';
+import { listingSourceLabel } from './listing-source-metadata.ts';
 import { compactTokenCount, listingUsage } from './listing-usage.ts';
 import { sumKnown } from './usage-figures.ts';
 import type { ListingUsageMetric } from './listing-usage.ts';
@@ -55,7 +56,7 @@ function editTag (files: readonly ListingFileChange[]): string {
 }
 function typeTag (row: SessionOccurrence): string {
   const type = detailedChatType(row);
-  return `<span class="tag type-${type.key}" title="${safe(`Chat type: ${sessionType(row)}; provider: ${row.provider}`)}">${withGlyphs(type.icon)} ${type.label}</span>`;
+  return `<span class="tag type-${type.key}" title="${safe(`Chat type: ${type.label}. Internal filter: ${sessionType(row)}.`)}">${withGlyphs(type.icon)} ${type.label}</span>`;
 }
 function fileTable (files: readonly ListingFileChange[]): string {
   return `<div class="table-wrap"><table><thead><tr><th>File</th><th>Operation</th><th>Added</th><th>Removed</th><th>Evidence / precision</th></tr></thead><tbody>${files.map((file) =>
@@ -254,6 +255,7 @@ export function formatDetailedSessionListingHtml (
   const ignored = groups.filter((group) => group.visibility.status === 'hidden');
   const allModels = new Map<string, number>();
   const types = new Map<string, number>();
+  const typeLabels = new Map<string, Set<string>>();
   const statuses = new Map<string, number>();
   const flags = new Map<string, number>();
   for (const group of groups) {
@@ -262,11 +264,15 @@ export function formatDetailedSessionListingHtml (
       allModels.set(model, (allModels.get(model) ?? 0) + 1);
     const type = sessionType(group.representative);
     types.set(type, (types.get(type) ?? 0) + 1);
+    const labels = typeLabels.get(type) ?? new Set<string>();
+    labels.add(listingSourceLabel(group.representative));
+    typeLabels.set(type, labels);
     const status = group.representative.backing.status;
     statuses.set(status, (statuses.get(status) ?? 0) + 1);
     for (const flag of new Set([...(data?.flags ?? []), ...group.occurrences.flatMap((row) => row.diagnostics.map((item) => item.category))]))
       flags.set(flag, (flags.get(flag) ?? 0) + 1);
   }
+  const typeLabel = (type: string) => [...(typeLabels.get(type) ?? [type])].sort().join(' / ');
   const edgeLink = (edge: ListingRelationship, reverse = false) => {
     const key = reverse ? edge.from : edge.to;
     const target = key ? groups.find((group) => group.key === key) : undefined;
@@ -494,12 +500,12 @@ ${exportSection}
 <nav><a href="#conversation-index">📚 Session TOC</a> · <a href="#models-used">🤖 Models used</a> · <a href="#storage-guide">🗂️ Storage / IDs / statuses</a> · <a href="#ids-sizes">📦 IDs / sizes</a> · <a href="#how-to">ℹ️ How to use / limits</a> · <a href="#audit-legend">🔎 Audit legend</a> · <a href="#ignored-sessions">🙈 Ignored (${ignored.length})</a></nav>
 <p class="warning">This report contains private prompt text and local paths. Best-effort credential redaction is applied to newly collected prompt/title text, not a guarantee of sanitization. Keep the report private. Agent Host and Copilot CLI main conversations can be exported; sub-agent conversations are included in their parent chat's export.</p></header>
 <section class="metrics">${[[groups.length, 'conversations after merging duplicates'], [occurrences.length, 'workspace occurrences'], [mainGroups.length, 'main candidates'], [selected.size, 'initially shown'], [ignored.length, 'ignored groups'], [allModels.size, 'answering model IDs']].map(([value, label]) => `<div class="metric"><strong>${value}</strong>${label}</div>`).join('')}</section>
-<section class="grid"><div class="panel"><h2>Backing status</h2>${chartRows(statuses, groups.length, (value) => value, (value) => `bar-${value}`)}</div><div class="panel"><h2>Chat types</h2>${chartRows(types, groups.length, (value) => detailedTypeOf(value).label, (value) => `bar-${detailedTypeOf(value).key}`)}</div><div class="panel"><h2>Answering models</h2><p class="caption">Top eight raw IDs by conversation count. Mixed-model conversations appear more than once; totals are not additive.</p>${chartRows(new Map([...allModels].sort((a, b) => b[1] - a[1]).slice(0, 8)), groups.length, listingModelLabel)}<a href="#models-used">All ${allModels.size} answering model IDs ↓</a></div></section>
+<section class="grid"><div class="panel"><h2>Backing status</h2>${chartRows(statuses, groups.length, (value) => value, (value) => `bar-${value}`)}</div><div class="panel"><h2>Chat types</h2>${chartRows(types, groups.length, typeLabel, (value) => `bar-${detailedTypeOf(value).key}`)}</div><div class="panel"><h2>Answering models</h2><p class="caption">Top eight raw IDs by conversation count. Mixed-model conversations appear more than once; totals are not additive.</p>${chartRows(new Map([...allModels].sort((a, b) => b[1] - a[1]).slice(0, 8)), groups.length, listingModelLabel)}<a href="#models-used">All ${allModels.size} answering model IDs ↓</a></div></section>
 ${projectChart}
 ${attentionPanel}
 <details class="guide" id="conversation-index"><summary>📚 Session TOC / conversation index (${groups.length})</summary><p class="caption">All conversations, including ignored and newest-25-limited entries. Follow a title to reveal and open its card.</p><ol class="index-list">${indexLinks}</ol></details>
 <section class="panel"><h2>Find the chat you remember</h2><div class="controls"><input id="search" data-filter type="search" aria-label="Search titles, full prompts, identifiers, workspaces, models, files, artifacts and diagnostics" placeholder="Search prompts, IDs, files, artifacts, diagnostics or projects…">
-<label>Type <select id="type" data-filter><option value="">All</option>${[...types.keys()].map((type) => `<option>${safe(type)}</option>`).join('')}</select></label><label>Backing <select id="status" data-filter><option value="">All</option>${[...statuses.keys()].map((status) => `<option>${status}</option>`).join('')}</select></label><label>Project <select id="project" data-filter title="Projects are the recorded workspaces/folders a chat is referenced from"><option value="">All projects</option><option value="__multi">Multiple projects (${multiProjectCount})</option><option value="__unknown">No recorded project (${unknownProjectCount})</option>${projectOptions}</select></label>
+<label>Type <select id="type" data-filter><option value="">All</option>${[...types.keys()].map((type) => `<option value="${html(type)}">${safe(typeLabel(type))}</option>`).join('')}</select></label><label>Backing <select id="status" data-filter><option value="">All</option>${[...statuses.keys()].map((status) => `<option>${status}</option>`).join('')}</select></label><label>Project <select id="project" data-filter title="Projects are the recorded workspaces/folders a chat is referenced from"><option value="">All projects</option><option value="__multi">Multiple projects (${multiProjectCount})</option><option value="__unknown">No recorded project (${unknownProjectCount})</option>${projectOptions}</select></label>
 <label>Model <select id="model" data-filter><option value="">All answering models</option><option value="?">Unknown answering model</option>${[...allModels.keys()].sort().map((model) => `<option value="${html(model)}">${safe(listingModelLabel(model))} (${safe(model)})</option>`).join('')}</select></label></div><p class="caption">Detailed turns include recorded child delegated tasks and follow-ups. SDK dates use first/last scoped event activity. The compact console retains its narrower prompt-count policy.</p>
 <div class="chips">${chipLabels.map(([key, label]) => `<button type="button" title="Filter: ${html(label)}. All active chips must match." data-chip="${key}" aria-pressed="false">${withGlyphs(label)}</button>`).join('')}</div>
 ${disclosure('Date / numeric ranges', `<div class="controls"><label>Date field <select id="date-kind" data-filter data-default="updated"><option value="updated">Updated</option><option value="created">Created</option></select></label><label>From <input type="date" id="date-from" data-filter></label><label>Through <input type="date" id="date-to" data-filter></label>${numberFilter('prompts', 'Turns/tasks')}${numberFilter('bytes', 'Scoped bytes')}</div><p class="caption">Date ranges use generator-local calendar days, regardless of the browser's timezone. Unknown values sort last and never satisfy a numeric/date range.</p>`)}

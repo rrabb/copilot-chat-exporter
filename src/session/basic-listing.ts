@@ -3,6 +3,7 @@ import type { SessionOccurrence } from './sources.ts';
 import type { ConversationGroup, SessionListingOptions } from './listing-model.ts';
 import { UUID, groupOccurrences, localWorkspaceCounts, sessionType, shortIds } from './listing-model.ts';
 import { formatLocalListingDate as localDateCell } from './listing-preview.ts';
+import { listingSourceLabel } from './listing-source-metadata.ts';
 
 function listingStatus (group: ConversationGroup): string {
   if (group.visibility.status === 'hidden')
@@ -46,12 +47,17 @@ export function formatSessionListingHtml (
   const localCounts = localWorkspaceCounts(groups);
   const statuses = new Map<string, number>();
   const types = new Map<string, number>();
+  const typeLabels = new Map<string, Set<string>>();
   for (const group of groups) {
     const status = listingStatus(group);
     const type = sessionType(group.representative);
     statuses.set(status, (statuses.get(status) ?? 0) + 1);
     types.set(type, (types.get(type) ?? 0) + 1);
+    const labels = typeLabels.get(type) ?? new Set<string>();
+    labels.add(listingSourceLabel(group.representative));
+    typeLabels.set(type, labels);
   }
+  const typeLabel = (type: string) => [...(typeLabels.get(type) ?? [type])].sort().join(' / ');
   const hiddenCount = groups.length - eligible.length;
   const root = occurrences[0]?.provenance.userDataRoot ?? 'selected VS Code user-data root';
   const renderRows = (rows: readonly ConversationGroup[], tableId: string) => rows.map((group, index) => {
@@ -74,14 +80,15 @@ export function formatSessionListingHtml (
     const promptCount = group.promptCount === null ? 'unknown' : String(group.promptCount);
     const title = session.title || '(untitled)';
     const status = listingStatus(group);
+    const typeLabel = listingSourceLabel(session);
     const detailsId = `${tableId}-source-${index}`;
-    const rowText = [sessionType(session), selector, session.sessionId, title, status, promptCount,
+    const rowText = [sessionType(session), typeLabel, selector, session.sessionId, title, status, promptCount,
       localDateCell(group.createdTimestamp), localDateCell(group.activityTimestamp)].join(' ');
     return `<tr data-type="${escapeHtml(sessionType(session))}" data-details="${detailsId}" data-status="${escapeHtml(status)}" data-search="${escapeHtml(rowText.toLocaleLowerCase())}">
       <td class="datetime" data-timestamp="${group.createdTimestamp ?? ''}">${escapeHtml(localDateCell(group.createdTimestamp))}</td>
       <td class="datetime" data-timestamp="${group.activityTimestamp ?? ''}">${escapeHtml(localDateCell(group.activityTimestamp))}</td>
       <td class="numeric"><strong>${escapeHtml(promptCount)}</strong></td>
-      <td><span class="type-badge">${escapeHtml(sessionType(session))}</span></td>
+      <td><span class="type-badge">${escapeHtml(typeLabel)}</span></td>
       <td><code class="selector">${escapeHtml(selector)}</code> <button class="copy" type="button" data-copy="${escapeHtml(selector)}" aria-label="Copy selector for ${escapeHtml(title)}">Copy</button>${isPathRequired ? '<strong class="path-required">path required</strong>' : ''}</td>
       <td class="title-cell">${escapeHtml(title)}</td>
       <td><span class="status status-${session.backing.status}">${escapeHtml(session.backing.status)}</span>${status !== session.backing.status ? `<span class="status status-filter">${escapeHtml(status)}</span>` : ''}<button class="source-toggle" type="button" aria-expanded="false" aria-controls="${detailsId}" hidden>Why / source</button></td>
@@ -123,9 +130,9 @@ export function formatSessionListingHtml (
 </section>
 <section class="grid" aria-label="Inventory charts">
 <div class="panel"><h2>Backing status</h2><p class="caption">Conversations after matching duplicate source entries, not physical files.</p>${chartRows(statuses, groups.length, (value) => value.replace('ignored: ', 'Hidden: ')) || '<p>No rows discovered.</p>'}</div>
-<div class="panel"><h2>Chat types</h2><p class="caption">Type describes the source family or verified child scope.</p>${chartRows(types, groups.length) || '<p>No rows discovered.</p>'}</div>
+<div class="panel"><h2>Chat types</h2><p class="caption">Type names the client item. Source storage and discovery route remain in each row's source details.</p>${chartRows(types, groups.length, typeLabel) || '<p>No rows discovered.</p>'}</div>
 </section>
-<section class="panel"><h2>Find a session</h2><div class="controls"><label for="search">Search</label><input id="search" type="search" placeholder="Title, ID, type, status"><label for="type-filter">Type</label><select id="type-filter"><option value="">All types</option>${typeOptions.map((type) => `<option>${escapeHtml(type)}</option>`).join('')}</select><label for="status-filter">Status</label><select id="status-filter"><option value="">All statuses</option>${statusOptions.map((status) => `<option>${escapeHtml(status)}</option>`).join('')}</select><button id="reset" type="button">Reset filters</button><span id="row-count" aria-live="polite">${shown.length} rows</span></div><p class="caption">Select/copy a verified Local ID prefix for export. Rows marked “path required” show the exact journal path in their details. File links point to recorded or expected local locations; they do not confirm that a path still exists. Your browser may restrict opening local files.</p></section>
+<section class="panel"><h2>Find a session</h2><div class="controls"><label for="search">Search</label><input id="search" type="search" placeholder="Title, ID, type, status"><label for="type-filter">Type</label><select id="type-filter"><option value="">All types</option>${typeOptions.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(typeLabel(type))}</option>`).join('')}</select><label for="status-filter">Status</label><select id="status-filter"><option value="">All statuses</option>${statusOptions.map((status) => `<option>${escapeHtml(status)}</option>`).join('')}</select><button id="reset" type="button">Reset filters</button><span id="row-count" aria-live="polite">${shown.length} rows</span></div><p class="caption">Select/copy a verified Local ID prefix for export. Rows marked “path required” show the exact journal path in their details. File links point to recorded or expected local locations; they do not confirm that a path still exists. Your browser may restrict opening local files.</p></section>
 <section class="panel"><h2>Sessions</h2><div class="table-wrap"><table id="sessions"><thead><tr>${[['created','Created'],['updated','Updated'],['prompts','Prompts'],['type','Type'],['selector','ID / selector'],['title','Title'],['status','Backing / visibility']].map(([key,label]) => `<th scope="col"><button type="button" data-sort="${key}">${label} ↕</button></th>`).join('')}</tr></thead><tbody>${tableRows || '<tr><td colspan="7" class="empty">No sessions match the selected listing options.</td></tr>'}</tbody></table></div></section>
 ${storageGuideHtml}
 <details class="guide" id="ignored-sessions"><summary>Ignored sessions (${hiddenCount})</summary><div class="guide-content"><p>All grouped sessions hidden by the default rules, including their reasons and source details. This section is independent of the main table's filters and newest-25 limit. With --show-ignored, these rows also appear in the main table.</p><div class="table-wrap"><table id="ignored-table"><thead><tr><th>Created</th><th>Updated</th><th>Prompts</th><th>Type</th><th>ID / selector</th><th>Title</th><th>Backing / visibility</th></tr></thead><tbody>${ignoredRows || '<tr><td colspan="7" class="empty">No ignored sessions.</td></tr>'}</tbody></table></div></div></details>

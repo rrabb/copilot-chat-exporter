@@ -9,6 +9,7 @@ import { resolveProviderOccurrences } from './provider-sources.ts';
 import type { ProviderResolverOptions } from './provider-sources.ts';
 import { occurrenceId } from './occurrence.ts';
 import { listJournalFiles } from './journal-files.ts';
+import { setSessionSourceFields } from './session-source-metadata.ts';
 import type {
   InventoryDiagnostic, SessionOccurrence, SessionProvider,
 } from './sources.ts';
@@ -222,6 +223,7 @@ export async function inventorySessions (userDataRoot: string, options: Provider
           reason: provider === 'local' ? 'Local index entry has no journal.'
             : 'Provider backing has not been verified; index metadata alone is not exportable content.',
         },
+        route: metadata === undefined ? 'journal-enumeration' : 'vscode-index',
         diagnostics: [...index.diagnostics, ...workspaceDiagnostics],
       };
       if (journalPath !== undefined && !options.identityOnly) {
@@ -283,6 +285,7 @@ export async function inventorySessions (userDataRoot: string, options: Provider
   for (const row of occurrences)
     for (const diagnostic of row.diagnostics)
       !diagnostics.includes(diagnostic) && diagnostics.push(diagnostic);
+  occurrences.forEach(setSessionSourceFields);
   occurrences.sort((a, b) => (b.activityTimestamp ?? -Infinity) - (a.activityTimestamp ?? -Infinity)
     || a.occurrenceId.localeCompare(b.occurrenceId));
   return { userDataRoot: root, occurrences, diagnostics };

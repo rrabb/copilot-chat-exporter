@@ -6,8 +6,12 @@ import { chatDataKey, defaultChat, parseAgentHostIdentity, validStorageId } from
 import type { AgentHostIdentity } from './provider-identity.ts';
 import { childScopes, eventsInScope, isRecord, readSdkEvents } from './sdk-events.ts';
 import type { SdkEventLog, ChildScopeProblem } from './sdk-events.ts';
-import type { SdkEventSource, SessionOccurrence, SourceProvenance, InventoryDiagnostic, VerifiedChildScope } from './sources.ts';
+import type {
+  InventoryDiagnostic, SdkEventSource, SessionClient, SessionOccurrence, SourceProvenance, VerifiedChildScope,
+} from './sources.ts';
 import { occurrenceId } from './occurrence.ts';
+import { inspectSdkSelection } from './sdk-export.ts';
+import { setSessionSourceFields } from './session-source-metadata.ts';
 
 class ProviderScopeError extends Error {
   readonly category: InventoryDiagnostic['category'];
@@ -84,6 +88,91 @@ function backingId (value: string) {
 
 interface Backing { id: string; evidence: string[]; warnings: string[] }
 
+interface WorkspaceClientMetadata {
+  idMatched: boolean;
+  createdByClient: SessionClient | null;
+  lastUsedByClient: SessionClient | null;
+  diagnostics: InventoryDiagnostic[];
+}
+
+function normalizedClient (value: string | undefined): SessionClient | null {
+  if (value === 'github/cli')
+    return 'copilot-cli';
+  if (value === 'vscode-agent-host' || value === 'vscode')
+    return 'vscode';
+  if (value === 'github/autopilot')
+    return 'copilot-app';
+  return null;
+}
+
+async function workspaceClientMetadata (
+  home: string, id: string, strict: boolean,
+): Promise<WorkspaceClientMetadata> {
+  const scopeRoot = path.join(home, 'session-state');
+  const directory = path.join(scopeRoot, id);
+  const file = path.join(home, 'session-state', id, 'workspace.yaml');
+  const diagnostics: InventoryDiagnostic[] = [];
+  const problem = (message: string): WorkspaceClientMetadata => ({
+    idMatched: false, createdByClient: null, lastUsedByClient: null,
+    diagnostics: [{ path: file, category: 'invalid-data', description: message }],
+  });
+  let raw: string;
+  try {
+    for (const candidate of [scopeRoot, directory, file]) {
+      const stat = await fs.lstat(candidate);
+      if (stat.isSymbolicLink()) {
+        if (strict)
+          throw new Error(`${candidate} is a symbolic link; workspace metadata was not followed.`);
+        return problem(`${candidate} is a symbolic link; workspace metadata was not followed.`);
+      }
+    }
+    raw = new TextDecoder('utf-8', { fatal: true }).decode(await fs.readFile(file));
+  } catch (error) {
+    if (missing(error) || !strict)
+      return {
+        idMatched: false, createdByClient: null, lastUsedByClient: null,
+        diagnostics: missing(error) ? diagnostics : [{
+          path: file, category: 'unreadable', description: `Cannot read optional workspace metadata: ${error instanceof Error ? error.message : String(error)}`,
+        }],
+      };
+    throw error;
+  }
+  const values = new Map<string, string[]>();
+  for (const line of raw.split(/\r?\n/u)) {
+    const match = /^(id|client_name|last_client_name)\s*:\s*(.*?)\s*$/u.exec(line);
+    if (!match)
+      continue;
+    const scalar = match[2].trim().replace(/^(['"])(.*)\1$/u, '$2');
+    values.set(match[1], [...(values.get(match[1]) ?? []), scalar]);
+  }
+  const identities = values.get('id') ?? [];
+  if (identities.length !== 1) {
+    const message = identities.length > 1
+      ? 'workspace.yaml has duplicate session identities.'
+      : 'workspace.yaml has no session identity; client metadata was not used.';
+    if (strict && identities.length > 1)
+      throw new Error(message);
+    return strict
+      ? { idMatched: false, createdByClient: null, lastUsedByClient: null, diagnostics }
+      : problem(message);
+  }
+  if (identities[0] !== id) {
+    if (strict)
+      throw new Error('workspace.yaml identity does not match the SDK folder.');
+    return problem('workspace.yaml identity does not match the SDK folder.');
+  }
+  const one = (field: string) => {
+    const entries = values.get(field) ?? [];
+    return entries.length === 1 ? entries[0] : undefined;
+  };
+  return {
+    idMatched: true,
+    createdByClient: normalizedClient(one('client_name')),
+    lastUsedByClient: normalizedClient(one('last_client_name')),
+    diagnostics,
+  };
+}
+
 async function resolveBacking (root: string, identity: AgentHostIdentity, entries: CatalogEntry[]): Promise<Backing> {
   const exact = entries.filter((entry) => entry.chat === identity.chat);
   if (exact.length > 1)
@@ -110,8 +199,8 @@ async function resolveBacking (root: string, identity: AgentHostIdentity, entrie
   if (!main.exists)
     throw new Error('No persisted default backing or local session database; fallback refused.');
   return {
-    id: identity.id, evidence: [`${file}:existing session database; SDK header-validated provider-ID fallback`],
-    warnings: ['Default Agent Host chat has no persisted SDK mapping. Provider session ID fallback was used only after verifying the existing local session database and matching SDK session.start header.'],
+    id: identity.id, evidence: [`${file}:existing session database; provider-ID fallback`],
+    warnings: ['Default Agent Host chat has no persisted SDK mapping. Provider session ID fallback used the existing local session database. SDK header validation depends on the inventory pass.'],
   };
 }
 
@@ -132,6 +221,9 @@ export interface ResolvedProviderSource {
   childCreated: Map<string, number | null>;
   childPromptCounts: Map<string, number | null>;
   childProblems: ChildScopeProblem[];
+  createdByClient: SessionClient | null;
+  lastUsedByClient: SessionClient | null;
+  workspaceDiagnostics: InventoryDiagnostic[];
 }
 
 /** Cache only scope/integrity metadata, not private conversation bodies across backing reads. */
@@ -241,6 +333,7 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
     if (options.identityOnly && key.includes('#subagent/'))
       throw new Error('Child selectors require event-scope verification, not metadata-only discovery.');
     let backing: Backing;
+    let clients: WorkspaceClientMetadata;
     let chat: string;
     let provider: 'agent-host' | 'copilot-cli';
     let tool: string | undefined;
@@ -251,25 +344,9 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
       provider = 'copilot-cli';
       chat = key;
       backing = { id, evidence: ['Exact Copilot CLI index key and SDK folder/header identity.'], warnings: [] };
-      const workspaceFile = path.join(home, 'session-state', id, 'workspace.yaml');
-      let workspace: string | undefined;
-      try {
-        workspace = new TextDecoder('utf-8', { fatal: true }).decode(await fs.readFile(workspaceFile));
-      } catch (error) {
-        if (!missing(error))
-          throw error;
-      }
-      if (workspace !== undefined) {
-        const identities = workspace.split(/\r?\n/).filter((line) => /^id\s*:/u.test(line));
-        if (identities.length > 1)
-          throw new Error('workspace.yaml has duplicate session identities.');
-        if (identities.length) {
-          const yamlId = identities[0].replace(/^id\s*:\s*/u, '').trim().replace(/^(['"])(.*)\1$/u, '$2');
-          if (yamlId !== id)
-            throw new Error('workspace.yaml identity does not match the SDK folder.');
-          backing.evidence.push(`${workspaceFile}:id matches exact SDK folder.`);
-        }
-      }
+      clients = await workspaceClientMetadata(home, id, true);
+      if (clients.idMatched)
+        backing.evidence.push(`${path.join(home, 'session-state', id, 'workspace.yaml')}:id matches exact SDK folder.`);
     } else {
       provider = 'agent-host';
       const identity = parseAgentHostIdentity(key);
@@ -303,6 +380,9 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
         );
       backing = matches[0].backing;
       chat = matches[0].chat;
+      clients = options.identityOnly
+        ? { idMatched: false, createdByClient: null, lastUsedByClient: null, diagnostics: [] }
+        : await workspaceClientMetadata(home, backing.id, false);
     }
     const summary = await log(backing.id);
     const scope = tool === undefined ? { kind: 'main' } as const
@@ -315,6 +395,7 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
       schemaVersion: 1, producer: summary.producer, scope, chatIdentity: chat, provenance,
       identityEvidence: backing.evidence, identityWarnings: backing.warnings, sha256: summary.sha256,
       scopeWarnings: summary.childProblems.map((problem) => `${problem.reason} Affected child remains unresolved; main scope is independently verified.`),
+      validation: options.identityOnly ? 'identity-only' : 'full',
     };
     return {
       source, activityTimestamp: summary.activity.get(scope.kind === 'main' ? '' : scope.agentId) ?? null,
@@ -327,9 +408,46 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
       childCreated: summary.created,
       childPromptCounts: summary.promptCounts,
       childProblems: summary.childProblems,
+      createdByClient: clients.createdByClient,
+      lastUsedByClient: clients.lastUsedByClient,
+      workspaceDiagnostics: clients.diagnostics,
     };
   }
   return { resolve };
+}
+
+/** A child exports with the indexed main chat that owns its exact backing and chat URI. */
+function setSdkExportSelectors (occurrences: readonly SessionOccurrence[]): void {
+  const ownerKey = (source: SdkEventSource) => JSON.stringify([source.provider, source.path, source.chatIdentity]);
+  const checkedKeys = new Map<string, string | null>();
+  const ownerSelectors = new Map<string, Map<string, string>>();
+  for (const row of occurrences) {
+    if (row.backing.status !== 'verified' || row.backing.source.kind !== 'sdk-events')
+      continue;
+    const source = row.backing.source;
+    row.selector = null;
+    if (source.scope.kind !== 'main' || source.validation === 'identity-only' || !row.provenance.indexKey)
+      continue;
+    const key = row.sessionId.toLowerCase();
+    if (!checkedKeys.has(key)) {
+      const { qualified, sdk, unresolvedSdk } = inspectSdkSelection(occurrences, [], row.sessionId);
+      checkedKeys.set(key, qualified && sdk && !Array.isArray(sdk) && !unresolvedSdk.length ? ownerKey(sdk.source) : null);
+    }
+    const owner = ownerKey(source);
+    if (checkedKeys.get(key) !== owner)
+      continue;
+    row.selector = row.sessionId;
+    const selectors = ownerSelectors.get(owner) ?? new Map<string, string>();
+    selectors.set(key, row.selector);
+    ownerSelectors.set(owner, selectors);
+  }
+  for (const row of occurrences) {
+    if (row.backing.status !== 'verified' || row.backing.source.kind !== 'sdk-events' || row.backing.source.scope.kind !== 'subagent')
+      continue;
+    const selectors = ownerSelectors.get(ownerKey(row.backing.source));
+    if (selectors?.size === 1)
+      row.selector = selectors.values().next().value ?? null;
+  }
 }
 
 export async function resolveProviderOccurrences (occurrences: SessionOccurrence[], options: ProviderResolverOptions = {}) {
@@ -338,10 +456,15 @@ export async function resolveProviderOccurrences (occurrences: SessionOccurrence
   for (const row of occurrences) {
     if (row.provider !== 'agent-host' && row.provider !== 'copilot-cli')
       continue;
+    row.createdByClient = null;
+    row.lastUsedByClient = null;
     try {
       const resolved = await resolver.resolve(row.sessionId, row.provenance);
       families.push({ row, resolved });
       row.backing = { status: 'verified', source: resolved.source };
+      row.createdByClient = resolved.createdByClient;
+      row.lastUsedByClient = resolved.lastUsedByClient;
+      row.diagnostics.push(...resolved.workspaceDiagnostics);
       row.createdTimestamp = resolved.createdTimestamp;
       row.promptCount = resolved.promptCount;
       if (resolved.confirmedEmpty)
@@ -391,6 +514,7 @@ export async function resolveProviderOccurrences (occurrences: SessionOccurrence
           promptCount: resolved.childPromptCounts.get(scope.agentId) ?? null,
           provenance: { ...row.provenance, indexKey: undefined },
           backing: { status: 'verified', source },
+          route: 'derived-event-child',
           visibility: { status: 'included' },
           diagnostics: resolved.childPromptCounts.get(scope.agentId) === null ? [{
             path: source.path, category: 'invalid-data',
@@ -412,8 +536,12 @@ export async function resolveProviderOccurrences (occurrences: SessionOccurrence
       const cycle = typeof ancestor === 'string' && seen.has(ancestor);
       if (parent !== undefined && !cycle) {
         const parentRow = parent === null ? row : family.get(parent);
-        parentRow && (child.parentOccurrenceId = parentRow.occurrenceId);
+        if (parentRow) {
+          child.parentOccurrenceId = parentRow.occurrenceId;
+          child.parentId = parentRow.sessionId;
+        }
       } else {
+        child.parentId = null;
         child.diagnostics.push({
           path: resolved.source.path, category: 'source-unavailable',
           description: cycle ? 'Child scope is verified, but persisted parent relationships form a cycle; parent link omitted.'
@@ -440,5 +568,12 @@ export async function resolveProviderOccurrences (occurrences: SessionOccurrence
         diagnostics: [{ path: resolved.source.path, category: 'ambiguous', description: problem.reason }],
       });
     }
+  }
+  setSdkExportSelectors(occurrences);
+  for (const row of occurrences) {
+    if (row.provider !== 'agent-host' && row.provider !== 'copilot-cli')
+      continue;
+    row.sourceMetadata = undefined;
+    setSessionSourceFields(row);
   }
 }

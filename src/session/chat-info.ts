@@ -8,11 +8,13 @@ import { inspectSdkSelection } from './sdk-export.ts';
 import { currentSessionFromEnv } from './locate.ts';
 import { dateCell, groupOccurrences, offsetLabel, parentKey, sessionType, shortIds } from './listing-model.ts';
 import type { ConversationGroup } from './listing-model.ts';
-import { detailedChatType, detailedMetrics, detailedProjects, detailedTitle, detailedTitles } from './detailed-listing-presentation.ts';
+import { detailedMetrics, detailedProjects, detailedTitle, detailedTitles } from './detailed-listing-presentation.ts';
 import { listingModelLabel } from './listing-preview.ts';
 import { compactTokenCount, listingUsage } from './listing-usage.ts';
 import { listingRelationships } from './listing-relationships.ts';
 import type { ListingRelationship } from './listing-relationships.ts';
+import type { ListingSourceMetadata } from './listing-source-metadata.ts';
+import { listingSourceLabel, listingSourceMetadata, sourceMetadataFields } from './listing-source-metadata.ts';
 
 export interface ChatInfoTitle { source: string; value: string }
 export interface ChatInfoDate { source: string; timestamp: number; recordedValue: string }
@@ -43,6 +45,10 @@ export interface ChatInfoStorageGroup {
   kind: 'chat' | 'vscode' | 'shared'; label: string; bytes: number | null;
   partial: boolean; lockFiles: number; artifacts: ChatInfoArtifact[];
 }
+export interface ChatInfoSource {
+  occurrenceId: string;
+  metadata: ListingSourceMetadata;
+}
 export interface ChatInfoFileChange {
   path: string; operation: string; added: number | null; removed: number | null;
   turns: number[]; estimated: boolean;
@@ -64,6 +70,7 @@ export interface ChatInfoUsage {
 export interface ChatInfo {
   schemaVersion: 0; unstable: true; title: string; titleSources: ChatInfoTitle[];
   type: string; status: 'verified' | 'unresolved' | 'unsupported'; exportSupport: 'yes' | 'no';
+  source: ListingSourceMetadata; sources: ChatInfoSource[];
   selector: string; fullKey: string; backingId: string; sourceKind: string; sourcePath: string | null;
   identityEvidence: string[]; indexKeys: string[]; occurrenceIds: string[];
   projects: ChatInfoProject[]; cwd: string | null; branch: string | null;
@@ -150,8 +157,7 @@ function statusFor (row: SessionOccurrence): 'verified' | 'unresolved' | 'unsupp
   return row.backing.status === 'verified' ? 'verified' : row.backing.status === 'unsupported' ? 'unsupported' : 'unresolved';
 }
 function typeFor (row: SessionOccurrence): string {
-  const type = detailedChatType(row);
-  return type.key === 'cli' ? 'cli-agt' : type.label;
+  return listingSourceLabel(row);
 }
 function firstAndLastPrompt (turns: readonly ListingTurnEvidence[]) {
   const prompts = turns.map((turn) => oneLine(turn.prompt, 160)).filter((prompt) => prompt !== '?');
@@ -316,6 +322,11 @@ export async function buildChatInfo (inventory: SessionInventory, selected: Sess
   const groupedStorage = storageGroups(artifacts);
   const ownBytes = groupedStorage.filter((group) => group.kind !== 'shared' && group.bytes !== null).map((group) => group.bytes!);
   const source = selected.backing.status === 'verified' ? selected.backing.source : null;
+  const sourceMetadata = listingSourceMetadata(selected);
+  const sourceOccurrences = selectedGroup.occurrences.map((row) => ({
+    occurrenceId: redacted(row.occurrenceId),
+    metadata: listingSourceMetadata(row),
+  }));
   const warningSet = new Set<string>();
   if (source === null) warningSet.add(selected.backing.status === 'unsupported' ? 'Backing uses an unsupported provider.' : 'Backing is unresolved.');
   data.flags.forEach((flag) => warningSet.add(redacted(flag)));
@@ -330,7 +341,9 @@ export async function buildChatInfo (inventory: SessionInventory, selected: Sess
   const mainSelector = sessionType(selected) === 'sub-agent' ? selected.sessionId : shortIds(groups).get(selectedGroup.key) ?? selected.sessionId;
   return {
     schemaVersion: 0, unstable: true, title, titleSources: titles.map((item) => ({ source: item.source, value: redacted(item.value) })),
-    type: typeFor(selected), status: statusFor(selected), exportSupport: source ? 'yes' : 'no', selector: mainSelector, fullKey: selected.sessionId,
+    type: typeFor(selected), status: statusFor(selected), exportSupport: source ? 'yes' : 'no',
+    source: sourceMetadata, sources: sourceOccurrences,
+    selector: mainSelector, fullKey: selected.sessionId,
     backingId: source?.sessionId ?? selected.sessionId,
     sourceKind: source ? source.kind === 'local-journal' ? 'Local journal' : 'SDK events' : 'Unresolved backing',
     sourcePath: source ? redacted(source.path) : null,
@@ -616,6 +629,21 @@ function dateAndTitleLines (info: ChatInfo): string[] {
   return lines;
 }
 
+function sourceMetadataLines (info: ChatInfo): string[] {
+  const lines = ['Source model'];
+  for (const [index, occurrence] of info.sources.entries()) {
+    if (info.sources.length > 1)
+      lines.push(`Occurrence ${index + 1}: ${occurrence.occurrenceId}`);
+    for (const [key, label] of sourceMetadataFields) {
+      const field = occurrence.metadata[key];
+      lines.push(noWrap(label, field.value ?? 'unknown', 17));
+      lines.push(noWrap('  Confidence', `${field.confidence} · ${field.sourceRoute ?? 'unknown'}`, 17));
+      lines.push(noWrap('  Evidence', field.evidence, 17));
+    }
+  }
+  return lines;
+}
+
 function pathLines (info: ChatInfo, options: ChatInfoFormatOptions, effects: Style): string[] {
   const lines = ['Paths'];
   const groups = (info.storageGroups ?? []).filter((item) => item.artifacts.length);
@@ -635,7 +663,7 @@ function pathLines (info: ChatInfo, options: ChatInfoFormatOptions, effects: Sty
   return lines;
 }
 function sourceLines (info: ChatInfo, options: ChatInfoFormatOptions, width: number, effects: Style): string[] {
-  const lines = [section('Sources', width, effects), ...dateAndTitleLines(info), ...pathLines(info, options, effects)];
+  const lines = [section('Sources', width, effects), ...dateAndTitleLines(info), ...sourceMetadataLines(info), ...pathLines(info, options, effects)];
   if (info.relationships.length) {
     lines.push('Relationships');
     const width = Math.max(...info.relationships.map((item) => item.direction.length));

@@ -2,6 +2,7 @@ import type { SessionOccurrence } from './sources.ts';
 import type { SessionListingOptions } from './listing-model.ts';
 import type { ConversationGroup } from './listing-model.ts';
 import { cleanCell, dateCell, diagnosticCounts, fit, groupOccurrences, ignoredCounts, localWorkspaceCounts, offsetLabel, parentKey, sessionType, shortIds } from './listing-model.ts';
+import { listingSourceLabel } from './listing-source-metadata.ts';
 
 const DIM = '\u001b[2m';
 const UNDIM = '\u001b[22m';
@@ -10,8 +11,7 @@ const ID_CAP = 36;
 const TITLE_CAP = 90;
 
 function consoleType (session: SessionOccurrence): string {
-  const type = sessionType(session);
-  return type === 'CLI agent' ? 'cli-agt' : type;
+  return listingSourceLabel(session);
 }
 
 export function formatSessionListing (
@@ -27,7 +27,7 @@ export function formatSessionListing (
     ? group.representative.sessionId : ids.get(group.key) ?? group.representative.sessionId;
   const needle = options.find?.toLowerCase();
   const matches = (group: ConversationGroup) => !needle
-    || [group.representative.title, group.representative.sessionId, selectorOf(group)]
+    || [group.representative.title, group.representative.sessionId, selectorOf(group), consoleType(group.representative)]
       .some((value) => value.toLowerCase().includes(needle));
   const pool = (options.showIgnored ? groups : eligible).filter(matches);
   const hiddenChildren = options.subagents ? [] : pool.filter(isChild);
@@ -142,7 +142,7 @@ export function formatSessionListing (
     diagnostics.scopeWarnings > 0 ? `${diagnostics.scopeWarnings} child-scope warning(s)` : '',
   ].filter(Boolean);
   warningParts.length > 0 && lines.push(`Warnings: ${warningParts.join(', ')}. Detailed storage paths are omitted.`);
-  lines.push('Types: local (VS Code), agent (Agent Host), cli-agt (Copilot CLI), sub-agent (child chat), external (unsupported provider).');
+  lines.push('Types: VS Code chat, VS Code Agent Host chat, Copilot CLI session, Copilot app + item kind, Sub-agent. Filters and selectors keep their existing internal tokens.');
   lines.push('Status: ✅ verified, ❓ unresolved, ❌ unsupported, ⚠ +N = N ambiguous child scopes (parent still works), 📁 exact Local path, ⏭ ignored.');
   lines.push('A ? in a date or prompt count means unknown, not zero.');
   options.referenceYear !== undefined && lines.push(`Year ${options.referenceYear} is omitted from matching dates; other years use YYMMDD.`);

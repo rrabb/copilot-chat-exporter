@@ -1,5 +1,47 @@
 export type SessionProvider = 'local' | 'agent-host' | 'copilot-cli' | 'external' | 'unknown';
 
+export type SessionStorage = 'vscode-journal' | 'sdk-events' | 'remote-only';
+export type SessionClient = 'vscode' | 'copilot-cli' | 'copilot-app' | 'external' | 'unknown';
+export type SessionRoute =
+  | 'vscode-index'
+  | 'agent-host-catalog'
+  | 'app-catalog'
+  | 'sdk-folder-scan'
+  | 'direct-path'
+  | 'journal-enumeration'
+  | 'derived-event-child';
+export type SessionItemKind = 'chat' | 'agent-session' | 'cli-session' | 'project' | 'sub-agent';
+export type SessionExecution = 'local' | 'remote-host' | 'cloud' | 'unknown';
+export type SessionMetadataConfidence = 'verified' | 'recorded' | 'inferred' | 'unknown';
+export type SessionMetadataRoute = SessionRoute
+  | 'agent-host-catalog-enrichment'
+  | 'sdk-index-resolution'
+  | 'sdk-event-validation'
+  | 'sdk-workspace-metadata'
+  | 'local-journal-validation';
+
+export interface SessionMetadataValue<T extends string> {
+  value: T | null;
+  confidence: SessionMetadataConfidence;
+  sourceRoute: SessionMetadataRoute | null;
+  evidence: string;
+}
+
+export interface SessionSourceMetadata {
+  storage: SessionMetadataValue<SessionStorage>;
+  client: SessionMetadataValue<SessionClient>;
+  route: SessionMetadataValue<SessionRoute>;
+  itemKind: SessionMetadataValue<SessionItemKind>;
+  execution: SessionMetadataValue<SessionExecution>;
+  itemId: SessionMetadataValue<string>;
+  chatId: SessionMetadataValue<string>;
+  sdkSessionId: SessionMetadataValue<string>;
+  parentId: SessionMetadataValue<string>;
+  selector: SessionMetadataValue<string>;
+  createdByClient: SessionMetadataValue<SessionClient>;
+  lastUsedByClient: SessionMetadataValue<SessionClient>;
+}
+
 export interface SourceProvenance {
   userDataRoot: string;
   workspaceStoragePath: string;
@@ -42,6 +84,8 @@ export interface SdkEventSource {
   scopeWarnings: string[];
   /** Integrity of the read that established scope; a later loader must revalidate. */
   sha256: string;
+  /** A full read checks the SDK header and scopes. Identity-only discovery does not. */
+  validation?: 'full' | 'identity-only';
 }
 
 export type VerifiedSessionSource = LocalJournalSource | SdkEventSource;
@@ -96,4 +140,22 @@ export interface SessionOccurrence {
     | { status: 'hidden'; reason: 'fix' | 'confirmed-empty' | 'superseded-placeholder' | 'ambiguous' | 'new-chat-unknown' };
   parentOccurrenceId?: string;
   diagnostics: InventoryDiagnostic[];
+  /**
+   * Normalized inventory fields. They are optional for callers that still build legacy rows.
+   * sourceMetadata keeps one evidence record when inventory normalization runs.
+   */
+  storage?: SessionStorage | null;
+  client?: SessionClient | null;
+  route?: SessionRoute | null;
+  itemKind?: SessionItemKind | null;
+  execution?: SessionExecution | null;
+  itemId?: string | null;
+  chatId?: string | null;
+  sdkSessionId?: string | null;
+  parentId?: string | null;
+  selector?: string | null;
+  createdByClient?: SessionClient | null;
+  lastUsedByClient?: SessionClient | null;
+  /** Authoritative normalized evidence. Derived flat fields below are never promoted back into this record. */
+  sourceMetadata?: SessionSourceMetadata;
 }

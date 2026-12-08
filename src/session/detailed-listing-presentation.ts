@@ -2,6 +2,7 @@ import type { SessionOccurrence } from './sources.ts';
 import type { ConversationGroup } from './listing-model.ts';
 import type { ListingEvidence, ListingTitleEvidence } from './listing-evidence-types.ts';
 import { sessionType, UUID } from './listing-model.ts';
+import { listingSourceLabel } from './listing-source-metadata.ts';
 
 export function detailedTypeOf (type: string) {
   switch (type) {
@@ -15,7 +16,8 @@ export function detailedTypeOf (type: string) {
 }
 
 export function detailedChatType (row: SessionOccurrence) {
-  return detailedTypeOf(sessionType(row));
+  const type = detailedTypeOf(sessionType(row));
+  return { ...type, label: listingSourceLabel(row) };
 }
 
 export function detailedTitles (group: ConversationGroup, evidence: ReadonlyMap<string, ListingEvidence>): ListingTitleEvidence[] {

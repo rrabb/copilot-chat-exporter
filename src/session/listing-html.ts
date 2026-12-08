@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ConversationGroup } from './listing-model.ts';
+import { listingSourceLabel, listingSourceMetadata } from './listing-source-metadata.ts';
 
 export function escapeHtml (value: string): string {
   return value.replace(/[&<>"']/gu, (character) => ({
@@ -27,6 +28,22 @@ export function sourceDetails (group: ConversationGroup): string {
       ? `<a href="${escapeHtml(identity.uri)}">${escapeHtml(identity.uri)}</a>`
       : escapeHtml(identity?.uri ?? 'unknown');
     const backing = item.backing;
+    const sourceMetadata = listingSourceMetadata(item);
+    const classificationFields = [
+      ['storage', 'Storage'], ['client', 'Client'], ['route', 'Route'],
+      ['itemKind', 'Item kind'], ['execution', 'Execution'],
+    ] as const;
+    const clientHistoryFields = [
+      ['createdByClient', 'Created by client'], ['lastUsedByClient', 'Last used by client'],
+    ] as const;
+    const compactFields = [
+      ...classificationFields,
+      ...clientHistoryFields.filter(([key]) => sourceMetadata[key].value !== null),
+    ];
+    const sourceFields = compactFields.map(([key, label]) => {
+      const field = sourceMetadata[key];
+      return `<dt>${escapeHtml(label)}</dt><dd><code>${escapeHtml(field.value ?? 'unknown')}</code><span class="caption"> ${escapeHtml(field.confidence)}</span></dd>`;
+    }).join('');
     return `<section class="source-occurrence"><h3>Source ${index + 1} <span class="muted">${escapeHtml(workspaceName)}</span></h3><div class="source-grid"><section class="source-card"><h4>Conversation identity</h4><dl class="source-fields">
 <dt>Full session ID</dt><dd><code>${escapeHtml(item.sessionId)}</code></dd>
 <dt>Occurrence ID</dt><dd><code>${escapeHtml(item.occurrenceId)}</code></dd>
@@ -45,7 +62,7 @@ ${backing.status === 'verified' ? `<dt>${backing.source.kind === 'local-journal'
 ${emptyWindow ? '' : `<dt>Workspace metadata</dt><dd>${pathLink(path.join(provenance.workspaceStoragePath, 'workspace.json'))}</dd>`}
 <dt>User-data root</dt><dd>${pathLink(provenance.userDataRoot)}</dd>
 ${provenance.indexKey ? `<dt>Index database</dt><dd>${pathLink(path.join(provenance.workspaceStoragePath, 'state.vscdb'))}</dd>` : ''}
-</dl></section></div>
+</dl></section><section class="source-card"><h4>Source model</h4><p class="caption"><strong>${escapeHtml(listingSourceLabel(item))}</strong></p><dl class="source-fields">${sourceFields}</dl></section></div>
 ${item.diagnostics.length ? `<div class="source-notes"><h4>Source issues</h4><dl class="source-fields">
 ${item.diagnostics.map((diagnostic) => `<dt>${escapeHtml(diagnostic.category)}</dt><dd>${escapeHtml(diagnostic.description)}<br>${pathLink(diagnostic.path)}</dd>`).join('')}
 </dl></div>` : ''}</section>`;
