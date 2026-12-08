@@ -7,11 +7,19 @@
 import type { ToolGroupOrder } from './types.ts';
 
 export interface CliOptions {
+  help: boolean;
   list: boolean;
   info: boolean;
   full: boolean;
   showIgnored: boolean;
   last25: boolean;
+  limit: number | null;
+  since: string | null;
+  until: string | null;
+  past: string | null;
+  dateField: 'updated' | 'created';
+  clients: string[];
+  kinds: string[];
   fullIds: boolean;
   subagents: boolean;
   find: string | null;
@@ -20,6 +28,7 @@ export interface CliOptions {
   compressed: boolean;
   compression: 'gzip' | 'brotli' | null;
   htmlOutput: string | null;
+  reportDir: string | null;
   current: boolean;
   overwrite: boolean;
   keepSource: boolean;
@@ -52,7 +61,7 @@ export type ParsedArgs =
   | { ok: false; error: string };
 
 const BOOLEAN_FLAGS = new Set([
-  '--list', '--info', '--full', '--current', '--overwrite', '--verify', '--audit', '--explain', '--strict', '--json',
+  '--help', '--list', '--info', '--full', '--current', '--overwrite', '--verify', '--audit', '--explain', '--strict', '--json',
   '--show-ignored', '--last25', '--full-ids', '--subagents', '--no-html', '--detailed', '--compressed',
   '--keep-source', '--keep-source-on-problem', '--cache', '--clean', '--dry-run', '--yes', '--include-corpus',
 ]);
@@ -63,6 +72,14 @@ const VALUE_FLAGS: Record<string, string> = {
   '--out-dir': '--out-dir <path>',
   '--user-data-root': '--user-data-root <path>',
   '--html-output': '--html-output <path>',
+  '--report-dir': '--report-dir <folder>',
+  '--limit': '--limit <positive count>',
+  '--since': '--since YYYY-MM-DD',
+  '--until': '--until YYYY-MM-DD',
+  '--past': '--past <n><h|d|w>',
+  '--date-field': '--date-field updated|created',
+  '--client': '--client <value[,value]>',
+  '--kind': '--kind <value[,value]>',
   '--find': '--find <text>',
   '--compression': '--compression gzip|brotli',
   '--golden': '--golden check|update',
@@ -100,7 +117,7 @@ export function parseArgs (argv: string[]): ParsedArgs {
     // positional is the output path. So `--verfiy <id>` quietly ran a full export, wrote it to a
     // file named `--verfiy`, and exited 0. A typo has to be an error, not a filename.
     if (arg.startsWith('--'))
-      return { ok: false, error: `Unknown option '${arg}'. Run --list to see usage.` };
+      return { ok: false, error: `Unknown option '${arg}'. Run --help to see usage.` };
     positionals.push(arg);
   }
 
@@ -110,11 +127,56 @@ export function parseArgs (argv: string[]): ParsedArgs {
       return { ok: false, error: `Usage: ${VALUE_FLAGS[flag]}` };
   }
 
+  const calendarDate = (value: string) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value);
+    if (!match)
+      return false;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const date = new Date(year, month - 1, day);
+    return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
+  };
+  const csvValues = (flag: string) => (values.get(flag) ?? '').split(',').map((value) => value.trim().toLowerCase());
+
   const modes = [
     booleans.has('--list'), booleans.has('--info'), values.has('--golden'), values.has('--snapshot'), values.has('--install-skill'),
     booleans.has('--verify') || booleans.has('--audit'),
     booleans.has('--cache') || booleans.has('--clean'),
   ].filter(Boolean).length;
+  const limitText = values.get('--limit');
+  const limit = limitText === undefined ? null : Number(limitText);
+  if (limitText !== undefined && (!/^[1-9]\d*$/u.test(limitText) || !Number.isSafeInteger(limit)))
+    return { ok: false, error: 'Usage: --limit <positive count>' };
+  const since = values.get('--since');
+  const until = values.get('--until');
+  if (since !== undefined && !calendarDate(since))
+    return { ok: false, error: `Invalid --since date '${since}'. Use YYYY-MM-DD.` };
+  if (until !== undefined && !calendarDate(until))
+    return { ok: false, error: `Invalid --until date '${until}'. Use YYYY-MM-DD.` };
+  if (since !== undefined && until !== undefined && since > until)
+    return { ok: false, error: '--since cannot be after --until.' };
+  const past = values.get('--past');
+  const pastMatch = past === undefined ? null : /^([1-9]\d*)([hdw])$/iu.exec(past);
+  const pastUnits = pastMatch?.[2]?.toLowerCase() === 'h' ? 3_600_000
+    : pastMatch?.[2]?.toLowerCase() === 'd' ? 86_400_000 : 604_800_000;
+  if (past !== undefined && (pastMatch === null || !Number.isSafeInteger(Number(pastMatch[1]) * pastUnits)))
+    return { ok: false, error: 'Usage: --past <n><h|d|w>' };
+  if (past !== undefined && since !== undefined)
+    return { ok: false, error: '--past cannot be combined with --since.' };
+  if (booleans.has('--last25') && limitText !== undefined)
+    return { ok: false, error: '--last25 cannot be combined with --limit.' };
+  const dateField = values.get('--date-field') ?? 'updated';
+  if (dateField !== 'updated' && dateField !== 'created')
+    return { ok: false, error: 'Usage: --date-field updated|created' };
+  const clients = csvValues('--client');
+  const kinds = csvValues('--kind');
+  const validClients = new Set(['vscode', 'vscode-local', 'vscode-agent-host', 'copilot-cli', 'copilot-app', 'external', 'unknown']);
+  const validKinds = new Set(['chat', 'agent-session', 'project', 'cli-session', 'sub-agent']);
+  if (values.has('--client') && clients.some((value) => !value || !validClients.has(value)))
+    return { ok: false, error: `Unknown --client value. Valid values: ${[...validClients].join(', ')}.` };
+  if (values.has('--kind') && kinds.some((value) => !value || !validKinds.has(value)))
+    return { ok: false, error: `Unknown --kind value. Valid values: ${[...validKinds].join(', ')}.` };
   const olderThan = values.get('--older-than');
   if (olderThan !== undefined && (!/^\d+(?:\.\d+)?$/u.test(olderThan) || !Number.isFinite(Number(olderThan))))
     return { ok: false, error: 'Usage: --older-than <nonnegative days>' };
@@ -142,7 +204,8 @@ export function parseArgs (argv: string[]): ParsedArgs {
   if (booleans.has('--info') && booleans.has('--current') && positionals.length > 0)
     return { ok: false, error: '--info --current accepts no session positional.' };
   if ((booleans.has('--show-ignored') || booleans.has('--last25') || booleans.has('--full-ids')
-    || booleans.has('--subagents') || values.has('--find')
+    || booleans.has('--subagents') || values.has('--find') || values.has('--limit') || values.has('--since') || values.has('--until')
+    || values.has('--past') || values.has('--date-field') || values.has('--client') || values.has('--kind') || values.has('--report-dir')
     || booleans.has('--no-html') || booleans.has('--detailed') || booleans.has('--compressed') || values.has('--compression') || values.has('--html-output')) && !listRequested)
     return { ok: false, error: 'Listing options are available only when listing sessions.' };
   const compression = values.get('--compression');
@@ -156,6 +219,9 @@ export function parseArgs (argv: string[]): ParsedArgs {
     return { ok: false, error: '--compressed / --compression cannot be combined with --no-html.' };
   if (booleans.has('--no-html') && values.has('--html-output'))
     return { ok: false, error: '--no-html cannot be combined with --html-output.' };
+  if (values.has('--report-dir') && (booleans.has('--no-html') || values.has('--html-output') || booleans.has('--detailed')
+    || booleans.has('--compressed') || values.has('--compression')))
+    return { ok: false, error: '--report-dir writes all listing outputs and cannot be combined with --html-output, --no-html, --detailed or compression.' };
   if (booleans.has('--explain') && (listRequested || booleans.has('--cache') || booleans.has('--clean')
     || values.has('--golden') || values.has('--snapshot') || values.has('--install-skill')))
     return { ok: false, error: '--explain is available only for chat export or verification.' };
@@ -180,11 +246,19 @@ export function parseArgs (argv: string[]): ParsedArgs {
   return {
     ok: true,
     options: {
+      help: booleans.has('--help'),
       list: listRequested,
       info: booleans.has('--info'),
       full: booleans.has('--full'),
       showIgnored: booleans.has('--show-ignored'),
       last25: booleans.has('--last25'),
+      limit,
+      since: since ?? null,
+      until: until ?? null,
+      past: past?.toLowerCase() ?? null,
+      dateField: dateField as CliOptions['dateField'],
+      clients: values.has('--client') ? clients : [],
+      kinds: values.has('--kind') ? kinds : [],
       fullIds: booleans.has('--full-ids'),
       subagents: booleans.has('--subagents'),
       find: values.get('--find') ?? null,
@@ -193,6 +267,7 @@ export function parseArgs (argv: string[]): ParsedArgs {
       compressed: booleans.has('--compressed'),
       compression: compression ?? (booleans.has('--compressed') ? 'gzip' : null),
       htmlOutput: values.get('--html-output') ?? null,
+      reportDir: values.get('--report-dir') ?? null,
       current: booleans.has('--current'),
       overwrite: booleans.has('--overwrite'),
       keepSource: booleans.has('--keep-source'),
@@ -218,3 +293,27 @@ export function parseArgs (argv: string[]): ParsedArgs {
     },
   };
 }
+
+
+export const CLI_LISTING_HELP = `Usage: copilot-chat-export <options>
+
+Listing:
+  --list                         List sessions (the default with no action)
+  --limit N                      Keep the newest N matching conversations
+  --last25                       Alias for --limit 25
+  --since YYYY-MM-DD             Include from this local calendar day
+  --until YYYY-MM-DD             Include through this local calendar day
+  --past <n><h|d|w>              Include a rolling period from now
+  --date-field updated|created   Choose the selection date (default: updated)
+  --client <value[,value]>       Filter by normalized client
+  --kind <value[,value]>         Filter by normalized item kind
+  --find <text>                  Search titles, prompts, IDs, selectors and workspaces
+  --subagents                    Include child conversations as separate rows
+  --show-ignored                 Include ignored conversations
+  --full-ids                     Show complete IDs
+  --no-html                      Print only the terminal listing
+  --detailed                     Write the detailed HTML report
+  --report-dir <folder>          Write terminal.txt, regular.html, detailed.html and manifest.json
+
+Other output options: --html-output <path>, --overwrite, --user-data-root <path>.
+Run --info <selector>, --verify <selector>, or a session selector for non-listing commands.`;

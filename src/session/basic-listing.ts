@@ -1,11 +1,13 @@
 import { escapeHtml, pathLink, sourceDetails, chartRows, storageGuideHtml } from './listing-html.ts';
 import type { SessionOccurrence } from './sources.ts';
 import type { ConversationGroup, SessionListingOptions } from './listing-model.ts';
-import { UUID, groupOccurrences, localWorkspaceCounts, sessionType, shortIds } from './listing-model.ts';
+import { UUID, localWorkspaceCounts, sessionType } from './listing-model.ts';
 import { formatLocalListingDate as localDateCell } from './listing-preview.ts';
 import { listingSourceLabel } from './listing-source-metadata.ts';
 import type { ListingEvidence } from './listing-evidence-types.ts';
 import { listingMetadataMap } from './listing-metadata.ts';
+import { listingScopeBanner, selectListingSessions } from './listing-selection.ts';
+import type { ListingSelection } from './listing-selection.ts';
 
 function listingStatus (group: ConversationGroup): string {
   if (group.visibility.status === 'hidden')
@@ -41,18 +43,19 @@ export function formatSessionListingHtml (
   options: SessionListingOptions = {},
   generatedAt = new Date().toISOString(),
   evidence: ReadonlyMap<string, ListingEvidence> = new Map(),
+  selectionOverride?: ListingSelection,
 ): string {
-  const groups = groupOccurrences(occurrences);
+  const selection = selectionOverride ?? selectListingSessions(occurrences, options, evidence);
+  const groups = selection.groups;
   const metadata = listingMetadataMap(groups, evidence);
   const eligible = groups.filter((group) => group.visibility.status === 'included');
-  const candidates = options.showIgnored ? groups : eligible;
-  const shown = options.last25 ? candidates.slice(0, 25) : candidates;
-  const ids = shortIds(groups);
+  const shown = selection.selectedGroups;
+  const ids = selection.ids;
   const localCounts = localWorkspaceCounts(groups);
   const statuses = new Map<string, number>();
   const types = new Map<string, number>();
   const typeLabels = new Map<string, Set<string>>();
-  for (const group of groups) {
+  for (const group of shown) {
     const status = listingStatus(group);
     const type = sessionType(group.representative);
     statuses.set(status, (statuses.get(status) ?? 0) + 1);
@@ -63,6 +66,7 @@ export function formatSessionListingHtml (
   }
   const typeLabel = (type: string) => [...(typeLabels.get(type) ?? [type])].sort().join(' / ');
   const hiddenCount = groups.length - eligible.length;
+  const excludedCount = selection.inventoryConversations - selection.selectedConversations;
   const root = occurrences[0]?.provenance.userDataRoot ?? 'selected VS Code user-data root';
   const renderRows = (rows: readonly ConversationGroup[], tableId: string) => rows.map((group, index) => {
     const session = group.representative;
@@ -104,15 +108,12 @@ export function formatSessionListingHtml (
     <tr class="source-detail-row" id="${detailsId}"><td colspan="7"><details class="row-details"><summary>Why / source: ${escapeHtml(title)}</summary><div class="source-panel"><div class="source-panel-heading"><h3>${escapeHtml(title)}</h3><button class="source-close" type="button" hidden>Close details</button></div>${details}</div></details></td></tr>`;
   }).join('\n');
   const tableRows = renderRows(shown, 'sessions');
-  const ignoredRows = renderRows(groups.filter((group) => group.visibility.status === 'hidden'), 'ignored');
   const generated = new Date(generatedAt);
   if (!Number.isFinite(generated.getTime()))
     throw new Error('Listing report generatedAt must be a valid timestamp.');
   const typeOptions = [...new Set(shown.map((group) => sessionType(group.representative)))].sort();
   const statusOptions = [...new Set(shown.map(listingStatus))].sort();
-  const summary = options.showIgnored
-    ? `Showing ${shown.length} of ${candidates.length} conversations, including ignored rows.`
-    : `Showing ${shown.length} of ${candidates.length} eligible conversations. ${hiddenCount} ignored by default.`;
+  const summary = listingScopeBanner(selection, options);
 
   return `<!doctype html>
 <html lang="en">
@@ -132,18 +133,18 @@ export function formatSessionListingHtml (
 </style>
 </head>
 <body><main>
-<header><div class="eyebrow">Local, read-only inventory</div><h1>VS Code Copilot chat sessions</h1><p>${escapeHtml(summary)} This report was generated <span class="datetime">${escapeHtml(localDateCell(generated.getTime()))}</span> for <code>${escapeHtml(root)}</code>. Dates use the report generator's local time (${escapeHtml(Intl.DateTimeFormat().resolvedOptions().timeZone)}).</p><a class="top-link" href="#storage-guide" data-open-guide>How storage, IDs, and statuses work ↓</a> · <a href="#ignored-sessions" data-open-ignored>Ignored sessions (${hiddenCount}) ↓</a></header>
+<header><div class="eyebrow">Local, read-only inventory</div><h1>VS Code Copilot chat sessions</h1><p>${escapeHtml(summary)}. This report was generated <span class="datetime">${escapeHtml(localDateCell(generated.getTime()))}</span> for <code>${escapeHtml(root)}</code>. Dates use the report generator's local time (${escapeHtml(Intl.DateTimeFormat().resolvedOptions().timeZone)}).</p><a class="top-link" href="#storage-guide" data-open-guide>How storage, IDs, and statuses work ↓</a> · <a href="#ignored-sessions" data-open-ignored>Excluded sessions (${excludedCount}) ↓</a></header>
 <section class="metrics" aria-label="Inventory totals">
-<div class="metric"><strong>${groups.length}</strong><span>conversations after merging duplicates</span></div><div class="metric"><strong>${occurrences.length}</strong><span>workspace/provider references</span></div><div class="metric"><strong>${eligible.length}</strong><span>eligible before default filters</span></div><div class="metric"><strong>${hiddenCount}</strong><span>hidden by default</span></div><div class="metric"><strong>${shown.length}</strong><span>main-table rows</span></div>
+<div class="metric"><strong>${groups.length}</strong><span>conversations after merging duplicates</span></div><div class="metric"><strong>${occurrences.length}</strong><span>workspace/provider references</span></div><div class="metric"><strong>${selection.matchingConversations}</strong><span>matching conversations before limit</span></div><div class="metric"><strong>${hiddenCount}</strong><span>hidden by default</span></div><div class="metric"><strong>${shown.length}</strong><span>selected rows</span></div>
 </section>
 <section class="grid" aria-label="Inventory charts">
-<div class="panel"><h2>Backing status</h2><p class="caption">Conversations after matching duplicate source entries, not physical files.</p>${chartRows(statuses, groups.length, (value) => value.replace('ignored: ', 'Hidden: ')) || '<p>No rows discovered.</p>'}</div>
-<div class="panel"><h2>Chat types</h2><p class="caption">Type names the client item. Source storage and discovery route remain in each row's source details.</p>${chartRows(types, groups.length, typeLabel) || '<p>No rows discovered.</p>'}</div>
+<div class="panel"><h2>Backing status</h2><p class="caption">Conversations after matching duplicate source entries, not physical files.</p>${chartRows(statuses, shown.length, (value) => value.replace('ignored: ', 'Hidden: ')) || '<p>No rows discovered.</p>'}</div>
+<div class="panel"><h2>Chat types</h2><p class="caption">Type names the client item. Source storage and discovery route remain in each row's source details.</p>${chartRows(types, shown.length, typeLabel) || '<p>No rows discovered.</p>'}</div>
 </section>
 <section class="panel"><h2>Find a session</h2><div class="controls"><label for="search">Search</label><input id="search" type="search" placeholder="Title, first prompt, workspace, ID, type, status"><label for="type-filter">Type</label><select id="type-filter"><option value="">All types</option>${typeOptions.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(typeLabel(type))}</option>`).join('')}</select><label for="status-filter">Status</label><select id="status-filter"><option value="">All statuses</option>${statusOptions.map((status) => `<option>${escapeHtml(status)}</option>`).join('')}</select><button id="reset" type="button">Reset filters</button><span id="row-count" aria-live="polite">${shown.length} rows</span></div><p class="caption">Select/copy a verified Local ID prefix for export. Rows marked “path required” show the exact journal path in their details. File links point to recorded or expected local locations; they do not confirm that a path still exists. Your browser may restrict opening local files.</p></section>
 <section class="panel"><h2>Sessions</h2><div class="table-wrap"><table id="sessions"><thead><tr>${[['created','Created'],['updated','Updated'],['prompts','Prompts'],['type','Type'],['selector','ID / selector'],['title','Title'],['status','Backing / visibility']].map(([key,label]) => `<th scope="col"><button type="button" data-sort="${key}">${label} ↕</button></th>`).join('')}</tr></thead><tbody>${tableRows || '<tr><td colspan="7" class="empty">No sessions match the selected listing options.</td></tr>'}</tbody></table></div></section>
 ${storageGuideHtml}
-<details class="guide" id="ignored-sessions"><summary>Ignored sessions (${hiddenCount})</summary><div class="guide-content"><p>All grouped sessions hidden by the default rules, including their reasons and source details. This section is independent of the main table's filters and newest-25 limit. With --show-ignored, these rows also appear in the main table.</p><div class="table-wrap"><table id="ignored-table"><thead><tr><th>Created</th><th>Updated</th><th>Prompts</th><th>Type</th><th>ID / selector</th><th>Title</th><th>Backing / visibility</th></tr></thead><tbody>${ignoredRows || '<tr><td colspan="7" class="empty">No ignored sessions.</td></tr>'}</tbody></table></div></div></details>
+<details class="guide" id="ignored-sessions"><summary>Excluded sessions (${excludedCount})</summary><div class="guide-content"><p>Excluded conversations aren't embedded in this report. Use --show-ignored or loosen the requested filters to include them.</p></div></details>
 <footer>Generated locally by copilot-chat-exporter. Self-contained HTML; no external libraries, fonts, images, or network requests. The counters describe this inventory snapshot, not a count of every physical chat file or every chat ever created.</footer>
 </main>
 <script>

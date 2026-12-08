@@ -1,0 +1,234 @@
+import type { ListingEvidence } from './listing-evidence-types.ts';
+import type { ConversationGroup, SessionListingOptions } from './listing-model.ts';
+import { groupOccurrences, sessionType, shortIds } from './listing-model.ts';
+import { listingMetadataMap } from './listing-metadata.ts';
+import { listingSourceLabel } from './listing-source-metadata.ts';
+import type { SessionOccurrence } from './sources.ts';
+
+export const LISTING_CLIENT_FILTERS = [
+  'vscode', 'vscode-local', 'vscode-agent-host', 'copilot-cli', 'copilot-app', 'external', 'unknown',
+] as const;
+export const LISTING_KIND_FILTERS = ['chat', 'agent-session', 'project', 'cli-session', 'sub-agent'] as const;
+
+export interface ListingSelectionDate {
+  timestamp: number | null;
+  basis: string | null;
+}
+export interface ListingSelection {
+  groups: ConversationGroup[];
+  selectedGroups: ConversationGroup[];
+  occurrences: SessionOccurrence[];
+  ids: Map<string, string>;
+  dates: Map<string, ListingSelectionDate>;
+  inventoryOccurrences: number;
+  inventoryConversations: number;
+  eligibleConversations: number;
+  childConversations: number;
+  matchingConversations: number;
+  selectedConversations: number;
+  limit: number | null;
+  dateField: 'updated' | 'created';
+}
+
+const emptyEvidence: ReadonlyMap<string, ListingEvidence> = new Map();
+const lowerValues = (values: readonly string[] | undefined) => new Set((values ?? []).map((value) => value.toLowerCase()));
+
+export function parseCalendarDay (value: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value);
+  if (!match)
+    return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const timestamp = new Date(year, month - 1, day).getTime();
+  const date = new Date(timestamp);
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day
+    ? timestamp : null;
+}
+
+export function parsePastDuration (value: string): number | null {
+  const match = /^([1-9]\d*)([hdw])$/iu.exec(value);
+  if (!match)
+    return null;
+  const amount = Number(match[1]);
+  if (!Number.isSafeInteger(amount))
+    return null;
+  const unit = match[2]!.toLowerCase();
+  const factor = unit === 'h' ? 3_600_000 : unit === 'd' ? 86_400_000 : 604_800_000;
+  const duration = amount * factor;
+  return Number.isSafeInteger(duration) ? duration : null;
+}
+
+function createdBasis (row: SessionOccurrence): string {
+  if (row.backing.status === 'verified' && row.backing.source.kind === 'sdk-events')
+    return 'events';
+  if (row.backing.status === 'verified' && row.backing.source.kind === 'local-journal')
+    return 'journal';
+  if (row.route === 'app-catalog')
+    return 'catalog';
+  return row.activitySource;
+}
+
+function basisPriority (basis: string): number {
+  if (basis === 'events' || basis === 'journal')
+    return 3;
+  if (basis === 'catalog')
+    return 2;
+  if (basis === 'index')
+    return 1;
+  return 0;
+}
+
+export function listingSelectionDate (
+  group: ConversationGroup,
+  field: 'updated' | 'created' = 'updated',
+): ListingSelectionDate {
+  const values = group.occurrences.flatMap((row) => {
+    const timestamp = field === 'updated' ? row.activityTimestamp : row.createdTimestamp ?? null;
+    const basis = field === 'updated' ? row.activitySource : createdBasis(row);
+    return timestamp === null || !Number.isFinite(new Date(timestamp).getTime()) ? [] : [{ timestamp, basis }];
+  });
+  if (!values.length)
+    return { timestamp: null, basis: null };
+  const priority = Math.max(...values.map((item) => basisPriority(item.basis)));
+  const preferred = values.filter((item) => basisPriority(item.basis) === priority);
+  const timestamp = field === 'created'
+    ? Math.min(...preferred.map((item) => item.timestamp))
+    : Math.max(...preferred.map((item) => item.timestamp));
+  const basis = preferred.find((item) => item.timestamp === timestamp)?.basis ?? preferred[0]!.basis;
+  return { timestamp, basis };
+}
+
+function clientTokens (row: SessionOccurrence): string[] {
+  const values = new Set<string>();
+  if (row.client)
+    values.add(row.client.toLowerCase());
+  if (row.provider === 'local')
+    values.add('vscode-local');
+  if (row.provider === 'agent-host')
+    values.add('vscode-agent-host');
+  if (row.provider === 'copilot-cli')
+    values.add('copilot-cli');
+  if (row.provider === 'copilot-app')
+    values.add('copilot-app');
+  if (row.provider === 'external')
+    values.add('external');
+  if (row.provider === 'unknown')
+    values.add('unknown');
+  if (row.client === 'vscode')
+    values.add('vscode');
+  return [...values];
+}
+
+function matchesClient (group: ConversationGroup, clients: ReadonlySet<string>): boolean {
+  return clients.size === 0 || group.occurrences.some((row) => clientTokens(row).some((value) => clients.has(value)));
+}
+
+function matchesKind (group: ConversationGroup, kinds: ReadonlySet<string>): boolean {
+  return kinds.size === 0 || group.occurrences.some((row) => {
+    const kind = row.itemKind ?? (sessionType(row) === 'sub-agent' ? 'sub-agent'
+      : row.provider === 'copilot-cli' ? 'cli-session' : 'chat');
+    return kinds.has(kind);
+  });
+}
+
+function groupSearchText (
+  group: ConversationGroup,
+  ids: ReadonlyMap<string, string>,
+  metadata: ReturnType<typeof listingMetadataMap>,
+): string {
+  const rich = metadata.get(group.key);
+  return [
+    ...group.occurrences.flatMap((row) => [row.sessionId, row.title, listingSourceLabel(row), ...clientTokens(row), row.itemKind ?? '']),
+    ids.get(group.key) ?? '', rich?.firstPrompt.value ?? '', rich?.lastPrompt.value ?? '', rich?.workspace.value ?? '',
+  ].join(' ').toLocaleLowerCase();
+}
+
+export function selectListingSessions (
+  occurrences: readonly SessionOccurrence[],
+  options: SessionListingOptions = {},
+  evidence: ReadonlyMap<string, ListingEvidence> = emptyEvidence,
+): ListingSelection {
+  const groups = groupOccurrences(occurrences);
+  const ids = shortIds(groups);
+  const metadata = listingMetadataMap(groups, evidence);
+  const dateField = options.dateField ?? 'updated';
+  const dates = new Map(groups.map((group) => [group.key, listingSelectionDate(group, dateField)]));
+  const visibilityPool = options.showIgnored ? groups : groups.filter((group) => group.visibility.status === 'included');
+  const childConversations = visibilityPool.filter((group) => sessionType(group.representative) === 'sub-agent').length;
+  const pool = options.subagents ? visibilityPool : visibilityPool.filter((group) => sessionType(group.representative) !== 'sub-agent');
+  const needle = options.find?.trim().toLocaleLowerCase() ?? '';
+  const clients = lowerValues(options.clients);
+  const kinds = lowerValues(options.kinds);
+  const since = options.since === undefined ? null : parseCalendarDay(options.since);
+  const until = options.until === undefined ? null : parseCalendarDay(options.until);
+  const past = options.past === undefined ? null : parsePastDuration(options.past);
+  const now = options.now ?? Date.now();
+  if (since === null && options.since !== undefined)
+    throw new Error(`Invalid --since date: ${options.since}. Use YYYY-MM-DD.`);
+  if (until === null && options.until !== undefined)
+    throw new Error(`Invalid --until date: ${options.until}. Use YYYY-MM-DD.`);
+  if (past === null && options.past !== undefined)
+    throw new Error(`Invalid --past duration: ${options.past}. Use a positive number followed by h, d or w.`);
+  const untilExclusive = until === null ? null : (() => {
+    const date = new Date(until);
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
+  })();
+  const bounded = since !== null || until !== null || past !== null;
+  const matching = pool.filter((group) => {
+    if (needle && !groupSearchText(group, ids, metadata).includes(needle))
+      return false;
+    if (!matchesClient(group, clients) || !matchesKind(group, kinds))
+      return false;
+    const timestamp = dates.get(group.key)!.timestamp;
+    if (!bounded)
+      return true;
+    if (timestamp === null)
+      return false;
+    return (since === null || timestamp >= since)
+      && (untilExclusive === null || timestamp < untilExclusive)
+      && (past === null || timestamp >= now - past);
+  }).sort((left, right) =>
+    (dates.get(right.key)!.timestamp ?? -Infinity) - (dates.get(left.key)!.timestamp ?? -Infinity)
+    || left.representative.sessionId.localeCompare(right.representative.sessionId));
+  const limit = options.limit ?? (options.last25 ? 25 : null);
+  const selectedGroups = limit === null ? matching : matching.slice(0, limit);
+  return {
+    groups, selectedGroups, occurrences: selectedGroups.flatMap((group) => group.occurrences), ids, dates,
+    inventoryOccurrences: occurrences.length,
+    inventoryConversations: groups.length,
+    eligibleConversations: pool.length,
+    childConversations,
+    matchingConversations: matching.length,
+    selectedConversations: selectedGroups.length,
+    limit,
+    dateField,
+  };
+}
+
+function scopeTimestamp (timestamp: number): string {
+  const date = new Date(timestamp);
+  const two = (value: number) => String(value).padStart(2, '0');
+  return `${two(date.getMonth() + 1)}${two(date.getDate())}-${two(date.getHours())}:${two(date.getMinutes())}`;
+}
+
+export function listingScopeBanner (selection: ListingSelection, options: SessionListingOptions = {}): string {
+  const known = selection.selectedGroups.flatMap((group) => {
+    const timestamp = selection.dates.get(group.key)?.timestamp;
+    return timestamp == null ? [] : [timestamp];
+  });
+  const count = selection.limit !== null && selection.selectedConversations < selection.matchingConversations
+    ? `${selection.selectedConversations} newest of ${selection.matchingConversations} conversations`
+    : `all ${selection.selectedConversations} conversations`;
+  const range = known.length ? `${scopeTimestamp(Math.min(...known))} to ${scopeTimestamp(Math.max(...known))}` : 'date range unknown';
+  const details = [
+    options.clients?.length ? `client: ${options.clients.join(',')}` : '',
+    options.kinds?.length ? `kind: ${options.kinds.join(',')}` : '',
+    options.find ? `find: ${options.find}` : '',
+    options.since ? `since ${options.since}` : '',
+    options.until ? `until ${options.until}` : '',
+    options.past ? `past ${options.past}` : '',
+    selection.limit !== null ? `limit ${selection.limit}` : '',
+  ].filter(Boolean);
+  return `${count} · ${selection.dateField} · ${range}${details.length ? ` · ${details.join(' · ')}` : ''}`;
+}

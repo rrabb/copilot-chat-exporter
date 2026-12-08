@@ -13,6 +13,33 @@ import { readLinkedArchiveCompanions } from '../src/verify/images.ts';
 const CLI = process.env.CCE_TEST_CLI ?? fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 const UUID = '11111111-1111-4111-8111-111111111111';
 
+
+test('report directory writes terminal, regular, detailed and manifest from one selection', async (context) => {
+  const { home, root, invoke } = await fixture(context);
+  const directory = path.join(home, 'latest-two');
+  const result = invoke('--list', '--limit', '2', '--report-dir', directory, '--user-data-root', root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual((await fs.readdir(directory)).sort(), ['detailed.html', 'manifest.json', 'regular.html', 'terminal.txt']);
+  const [terminal, regular, detailed, manifestText] = await Promise.all([
+    fs.readFile(path.join(directory, 'terminal.txt'), 'utf8'),
+    fs.readFile(path.join(directory, 'regular.html'), 'utf8'),
+    fs.readFile(path.join(directory, 'detailed.html'), 'utf8'),
+    fs.readFile(path.join(directory, 'manifest.json'), 'utf8'),
+  ]);
+  const manifest = JSON.parse(manifestText);
+  assert.equal(manifest.counts.selectedConversations, 2);
+  assert.equal(manifest.counts.matchingConversations, 3);
+  const blocked = invoke('--list', '--report-dir', path.join(root, 'private-report'), '--user-data-root', root);
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stderr, /outside native session stores/u);
+  assert.match(manifest.scope, /2 newest of 3 conversations/u);
+  for (const output of [terminal, regular, detailed]) {
+    assert.match(output, /2 newest of 3 conversations/u);
+    assert.match(output, /GUI title/u);
+    assert.doesNotMatch(output, /Provider row/u);
+  }
+});
+
 test('detailed listing writes only a detailed report while retaining compact console output', async (context) => {
   const { invoke } = await fixture(context);
   const result = invoke('--detailed');

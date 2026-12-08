@@ -17,6 +17,7 @@ import { listingRelationships } from './listing-relationships.ts';
 import type { ListingRelationship } from './listing-relationships.ts';
 import type { ListingSourceMetadata } from './listing-source-metadata.ts';
 import { listingSourceLabel, listingSourceMetadata, sourceMetadataFields } from './listing-source-metadata.ts';
+import { listingSelectionDate } from './listing-selection.ts';
 
 export interface ChatInfoTitle { source: string; value: string }
 export interface ChatInfoDate { source: string; timestamp: number; recordedValue: string }
@@ -76,7 +77,7 @@ export interface ChatInfo {
   selector: string; fullKey: string; backingId: string; sourceKind: string; sourcePath: string | null;
   identityEvidence: string[]; indexKeys: string[]; occurrenceIds: string[];
   projects: ChatInfoProject[]; cwd: string | null; branch: string | null;
-  created: number | null; updated: number | null; promptCount: number | null; replyCount: number | null;
+  created: number | null; updated: number | null; updatedBasis?: string | null; promptCount: number | null; replyCount: number | null;
   canceledTurns: number; errorTurns: number; subagentCount: number; models: string[]; modelChain: string;
   usage: ChatInfoUsage; editCount: number | null; addedLines: number | null; removedLines: number | null;
   files: ChatInfoFileChange[]; firstPrompt: string | null; lastPrompt: string | null;
@@ -327,6 +328,7 @@ export async function buildChatInfo (inventory: SessionInventory, selected: Sess
   const ownBytes = groupedStorage.filter((group) => group.kind !== 'shared' && group.bytes !== null).map((group) => group.bytes!);
   const source = selected.backing.status === 'verified' ? selected.backing.source : null;
   const sourceMetadata = listingSourceMetadata(selected);
+  const selectedUpdated = listingSelectionDate(selectedGroup, 'updated');
   const sourceOccurrences = selectedGroup.occurrences.map((row) => ({
     occurrenceId: redacted(row.occurrenceId),
     metadata: listingSourceMetadata(row),
@@ -338,7 +340,7 @@ export async function buildChatInfo (inventory: SessionInventory, selected: Sess
   if (source?.kind === 'sdk-events') [...source.identityWarnings, ...source.scopeWarnings].forEach((item) => warningSet.add(redacted(item)));
   const dates: ChatInfoDate[] = [...new Map([
     ...(selected.createdTimestamp != null ? [[`listing.created`, { source: 'listing.created', timestamp: selected.createdTimestamp, recordedValue: String(selected.createdTimestamp) }] as const] : []),
-    ...(selected.activityTimestamp != null ? [[`listing.updated`, { source: 'listing.updated', timestamp: selected.activityTimestamp, recordedValue: String(selected.activityTimestamp) }] as const] : []),
+    ...(selectedUpdated.timestamp != null ? [[`listing.updated.${selectedUpdated.basis ?? 'unknown'}`, { source: `listing.updated.${selectedUpdated.basis ?? 'unknown'}`, timestamp: selectedUpdated.timestamp, recordedValue: String(selectedUpdated.timestamp) }] as const] : []),
     ...data.dates.map((item) => [`${item.source}:${item.timestamp}`, item] as const),
   ].map((item) => [item[0], item[1]])).values()].map((item) => ({ source: item.source, timestamp: item.timestamp, recordedValue: item.recordedValue }));
   const root = rootArgument ?? inventory.userDataRoot;
@@ -357,7 +359,7 @@ export async function buildChatInfo (inventory: SessionInventory, selected: Sess
     projects: detailedProjects(selectedGroup).map((project) => ({ name: redacted(project.label), uri: redacted(project.key), kind: project.kind })),
     cwd: normalized.workspace.value ? redacted(normalized.workspace.value) : null,
     branch: normalized.branch.value ? redacted(normalized.branch.value) : null,
-    created: metrics.created, updated: metrics.updated, promptCount: counts.promptCount, replyCount: counts.replyCount,
+    created: metrics.created, updated: metrics.updated, updatedBasis: selectedUpdated.basis, promptCount: counts.promptCount, replyCount: counts.replyCount,
     canceledTurns: turns.filter((turn) => turn.canceled).length, errorTurns: turns.filter((turn) => turn.error).length,
     subagentCount: children.length, models: [...new Set(data.models.map(listingModelLabel))], modelChain: modelSequence(data.turns),
     usage, editCount: edits.editCount, addedLines: edits.added, removedLines: edits.removed, files: edits.files,
@@ -492,6 +494,7 @@ function sharedHeader (info: ChatInfo, options: ChatInfoFormatOptions, width: nu
     noWrap('Backing', `${info.backingId} (${info.sourceKind})`, 9), ...aligned('Project', context, 9, width),
     section(`Activity (local, ${offset})`, width, effects),
     ...aligned('Created', `${date(info.created)} · Updated ${date(info.updated)} · Span ${spanText(info.created, info.updated)}`, 9, width),
+    ...aligned('Date basis', `listing: ${info.updatedBasis ?? 'unknown'}`, 9, width),
     ...aligned('Turns', outcomes, 9, width), ...aligned('Models', info.modelChain, 9, width),
   ];
 }

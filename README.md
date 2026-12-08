@@ -122,7 +122,7 @@ The command creates or replaces `.github/skills/export-chat/SKILL.md` and
 
 The library now exposes `resolveUserDataRoot`, `discoverUserDataRoots` and `inventorySessions`. Root resolution accepts an explicit `userDataRoot`, auto-selects a single discovered root, and throws `UserDataRootError` with candidates when selection is ambiguous. An optional injected `choose` callback supports a host-owned chooser; the library itself never prompts.
 
-`inventorySessions(userDataRoot, { copilotHome? })` returns workspace journal/index occurrences, Copilot app catalog occurrences and diagnostics. It supplies both listing views. It retains index-only, provider, app and unknown entries even without an exportable backing. Unreadable is not empty. It verifies Agent Host, Copilot CLI and app-local SDK backings and expands exact child scopes from the existing provider routes. The console groups only verified identities (and Local journals with matching session IDs and byte digests), reports prompt counts and evidence-based creation/activity dates, and keeps each displayed record on one line. It hides `/fix`, confirmed-empty and ambiguous entries by default; `--show-ignored` restores them and `--last25` limits output to the newest 25 after grouping/filtering. Main prompt counts exclude delegated prompts; a subagent row counts one verified delegation plus any separately recorded child-scope human `user.message` records. Workspace discovery currently covers `User/workspaceStorage` under the selected root; it does not claim profile/remote/cloud discovery completeness. The legacy `listSessions` API returns journal-only entries from one resolved root; use `inventorySessions` for the expanded inventory.
+`inventorySessions(userDataRoot, { copilotHome? })` returns workspace journal/index occurrences, Copilot app catalog occurrences and diagnostics. It supplies both listing views. It retains index-only, provider, app and unknown entries even without an exportable backing. Unreadable is not empty. It verifies Agent Host, Copilot CLI and app-local SDK backings and expands exact child scopes from the existing provider routes. The console groups only verified identities (and Local journals with matching session IDs and byte digests), reports prompt counts and evidence-based creation/activity dates, and keeps each displayed record on one line. It hides `/fix`, confirmed-empty and ambiguous entries by default; `--show-ignored` restores them. `--limit`, absolute date filters, `--past`, `--client` and `--kind` run through one shared selection policy before any renderer adds rows. Main prompt counts exclude delegated prompts; a subagent row counts one verified delegation plus any separately recorded child-scope human `user.message` records. Workspace discovery currently covers `User/workspaceStorage` under the selected root; it does not claim profile/remote/cloud discovery completeness. The legacy `listSessions` API returns journal-only entries from one resolved root; use `inventorySessions` for the expanded inventory.
 
 SDK files and the Copilot app's `data.db` are read from explicit library `copilotHome`, otherwise `COPILOT_HOME`, otherwise `~/.copilot`. The app catalog reader is strict, read-only and schema-pinned. It lists supported app sessions without adding an app export selector. A row gets an existing exact SDK selector only when another indexed route resolves to the same checked backing. No provider is started and no storage is repaired. Agent Host central chat-catalog records take precedence over compatibility metadata; SDK IDs must match a single version 1 `session.start` header. Default-chat provider-ID fallback is allowed only when its local session database exists and the header matches, with a console warning and retained `identityWarnings` for the future Markdown renderer. This fallback is never used for peer chats or corrupt recorded mappings. `🟠 ❓` marks ambiguous scopes: an independently verified main chat stays available while affected children remain unresolved. Nested parent links require unique persisted tool-start evidence.
 
@@ -142,7 +142,23 @@ These additive contracts support the staged implementation. Both export commands
 
 The [HTML report design guide](docs/HTML-REPORT-DESIGN.md) documents the page/card outline, abbreviations, ID rules, typography, semantic colors, progressive disclosure and design rationale for both report levels.
 
-Use `--detailed` alone or with `--list` to generate the combined detailed HTML report instead of basic HTML. Console output stays compact and unchanged. The default filename is `copilot-chat-sessions-detailed-listing-<timestamp>.html` in the invoking directory; `--html-output`, `--overwrite`, ignored-session rules and root selection behave as before. `--detailed --no-html` produces only the console listing and prints an explicit conflicting-flags warning. Detailed mode is listing-only, not an export format.
+Use `--detailed` alone or with `--list` to generate the detailed HTML report instead of basic HTML. Console output stays compact and uses the same selected conversations. The default filename is `copilot-chat-sessions-detailed-listing-<timestamp>.html` in the invoking directory; `--html-output`, `--overwrite`, ignored-session rules and root selection behave as before. `--detailed --no-html` produces only the console listing and prints an explicit conflicting-flags warning. Detailed mode is listing-only, not an export format.
+
+Listing filters apply in this order: merge duplicates, apply visibility and child policy, search, filter by client/kind/date, sort by the chosen date, then apply the limit. Unknown dates sort last and never match a bounded range. Selector prefixes are still checked against the complete inventory.
+
+| Flag | Behavior |
+| --- | --- |
+| `--limit N` | Keep the newest `N` matching conversations after every filter. |
+| `--last25` | Compatibility alias for `--limit 25`. It conflicts with `--limit`. |
+| `--since YYYY-MM-DD` | Include the chosen date on or after this local calendar day. |
+| `--until YYYY-MM-DD` | Include the chosen date through this local calendar day. |
+| `--past <n><h|d|w>` | Include a rolling period from the current time. It conflicts with `--since`. |
+| `--date-field updated|created` | Choose `updated` (default) or `created` for filtering and sorting. |
+| `--client <value[,value]>` | Match normalized client values, including `copilot-app`, `copilot-cli`, `vscode-local` and `vscode-agent-host`. |
+| `--kind <value[,value]>` | Match `chat`, `agent-session`, `project`, `cli-session` or `sub-agent`. |
+| `--report-dir <folder>` | Write `terminal.txt`, `regular.html`, `detailed.html` and `manifest.json` from one inventory and one selection. |
+
+The console and both HTML reports start with the same scope banner. Excluded conversations aren't embedded in HTML. `--report-dir` refuses output inside native session stores and can't be combined with `--detailed`, `--html-output`, `--no-html` or compression.
 
 Choose an optional encoding for a smaller, directly openable detailed HTML file. Conventional HTML remains the default. Both compressed encodings require `--detailed`, reject `--no-html`, and preserve naming, root selection and overwrite protection.
 
@@ -195,11 +211,11 @@ List known sessions, then export one by id or exact journal path. No arguments m
 ```
 node src/cli.ts --list
 node src/cli.ts --list --user-data-root "C:\Users\you\AppData\Roaming\Code"
-node src/cli.ts --list --last25 --user-data-root "C:\Users\you\AppData\Roaming\Code"
-node src/cli.ts --list --show-ignored --user-data-root "C:\Users\you\AppData\Roaming\Code"
-node src/cli.ts --list --subagents --find "review" --user-data-root "C:\Users\you\AppData\Roaming\Code"
+node src/cli.ts --list --limit 25 --user-data-root "C:\Users\you\AppData\Roaming\Code"
+node src/cli.ts --list --since 2026-12-01 --limit 50 --user-data-root "C:\Users\you\AppData\Roaming\Code"
+node src/cli.ts --list --past 2d --client copilot-app --user-data-root "C:\Users\you\AppData\Roaming\Code"
 node src/cli.ts --list --full-ids --user-data-root "C:\Users\you\AppData\Roaming\Code"
-node src/cli.ts --list --no-html --user-data-root "C:\Users\you\AppData\Roaming\Code"
+node src/cli.ts --list --limit 50 --report-dir temp-tool-output/latest50 --user-data-root "C:\Users\you\AppData\Roaming\Code"
 node src/cli.ts --detailed --user-data-root "C:\Users\you\AppData\Roaming\Code"
 node src/cli.ts --list --detailed --html-output temp-tool-output/detailed-listing.html --user-data-root "C:\Users\you\AppData\Roaming\Code"
 node src/cli.ts --list --html-output docs/temp/chat-list.html --user-data-root "C:\Users\you\AppData\Roaming\Code"
@@ -230,7 +246,7 @@ Listing writes a self-contained offline HTML report in the invoking directory by
 
 For development and review in this repository, put generated reports, runtime captures, test output and validation logs in the Git-ignored `temp-tool-output/` directory. Pass `--html-output temp-tool-output/<report-name>.html` for listing reports and use timestamped log names to preserve earlier runs. This is a development convention, not a change to the CLI default. Automated test fixture sandboxes still use their existing temporary locations and cleanup.
 
-HTML dates use the generator's local time in `YYMMDD_HH:MM` format, with smaller Arial Narrow styling for dates and selectors and bold prompt counts. Each “Why / source” section includes full IDs, workspace storage hash, recorded folder/workspace URI, URI-basename labels, provenance, diagnostics and local path/JSONL links. Missing metadata stays unknown; multi-root project folders are not inferred. Links do not guarantee that a file still exists, and browsers may restrict opening them. All ignored sessions are retained in a separate collapsed section at the bottom, independently of `--last25` and the main-table filters. `--show-ignored` also includes them in the main table and console.
+HTML dates use the generator's local time in `YYMMDD_HH:MM` format, with smaller Arial Narrow styling for dates and selectors and bold prompt counts. Each “Why / source” section includes full IDs, workspace storage hash, recorded folder/workspace URI, URI-basename labels, provenance, diagnostics and local path/JSONL links. Missing metadata stays unknown; multi-root project folders are not inferred. Links do not guarantee that a file still exists, and browsers may restrict opening them. Reports embed only the selected conversations. Ignored or filtered-out sessions aren't retained in a separate body or table. Use `--show-ignored` or loosen the filters to select them.
 
 Console dates use local time with compact offsets. A line above the table names the current offset, for example `Times are local (UTC-5h)`. A cell shows a different offset as `0722-11:26-4h` or `1102-22:18+5:30`. The current year's `YY` is omitted and named in the legend. Successful terminal listing runs end with a dashed separator. Redirected output has no separator. JSON output is unchanged.
 

@@ -18,6 +18,13 @@ export interface SessionListingOptions {
   /** Local year of the listing run. Omit to keep the year in every console date. */
   referenceYear?: number;
   diagnostics?: readonly InventoryDiagnostic[];
+  limit?: number;
+  since?: string;
+  until?: string;
+  past?: string;
+  dateField?: 'updated' | 'created';
+  clients?: readonly string[];
+  kinds?: readonly string[];
 }
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -252,3 +259,4 @@ export function diagnosticCounts (
         ? occurrence.backing.source.scopeWarnings : [])).size,
   };
 }
+

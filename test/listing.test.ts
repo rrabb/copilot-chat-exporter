@@ -5,6 +5,7 @@ import { Script } from 'node:vm';
 import { spawnSync } from 'node:child_process';
 import { formatSessionListing, formatSessionListingHtml } from '../src/session/listing.ts';
 import { dateCell, groupOccurrences, offsetLabel, shortIds } from '../src/session/listing-model.ts';
+import { listingScopeBanner, selectListingSessions } from '../src/session/listing-selection.ts';
 import type { SessionOccurrence } from '../src/session/sources.ts';
 import { detailedEvidence } from './detailed-listing-fixture.ts';
 import { listingMetadata } from '../src/session/listing-metadata.ts';
@@ -365,16 +366,15 @@ test('HTML uses local compact datetimes, bold prompts and complete linked worksp
   assert.match(html, /Dates use the report generator's local time/);
 });
 
-test('HTML retains all ignored sessions in a collapsed bottom table independently of main filters', () => {
+test('HTML omits ignored sessions unless --show-ignored selects them', () => {
   const included = localOccurrence('visible');
   const ignored = localOccurrence('hidden', { title: 'Ignored unique title', visibility: { status: 'hidden', reason: 'fix' } });
   const html = formatSessionListingHtml([included, ignored], { last25: true });
   const main = html.split('<table id="sessions">')[1].split('</table>')[0];
   const bottom = html.split('<details class="guide" id="ignored-sessions">')[1];
   assert.doesNotMatch(main, /Ignored unique title/);
-  assert.match(bottom, /Ignored unique title/);
-  assert.match(bottom, /ignored: fix/);
-  assert.match(bottom, /Full session ID/);
+  assert.match(bottom, /Excluded conversations aren't embedded/u);
+  assert.doesNotMatch(bottom, /Ignored unique title|Full session ID/u);
   assert.match(html, /href="#ignored-sessions"/);
   const all = formatSessionListingHtml([included, ignored], { showIgnored: true });
   assert.match(all.split('<table id="sessions">')[1].split('</table>')[0], /Ignored unique title/);
@@ -425,8 +425,8 @@ test('source panels span all table columns, provide grouped cards and unique acc
     localOccurrence('ignored', { visibility: { status: 'hidden', reason: 'fix' } }),
   ], { showIgnored: true });
   const ids = [...html.matchAll(/<tr class="source-detail-row" id="([^"]+)"><td colspan="7">/gu)].map((match) => match[1]);
-  assert.equal(ids.length, 3);
-  assert.equal(new Set(ids).size, 3);
+  assert.equal(ids.length, 2);
+  assert.equal(new Set(ids).size, 2);
   for (const id of ids)
     assert.ok(html.includes(`aria-controls="${id}" hidden>Why / source</button>`));
   assert.match(html, /<h4>Conversation identity<\/h4>/);
@@ -505,4 +505,77 @@ test('console titles are capped at 90 characters on wide terminals', () => {
   const titleCell = row.split(' | ')[5]!;
   assert.equal(Array.from(titleCell).length, 90);
   assert.match(titleCell, /…\s*$/u);
+});
+
+
+test('date filters use inclusive local calendar days and exclude unknown dates', () => {
+  const start = localOccurrence('start', { activityTimestamp: new Date(2026, 11, 1, 0, 0, 0).getTime() });
+  const end = localOccurrence('end', { activityTimestamp: new Date(2026, 11, 8, 23, 59, 59, 999).getTime() });
+  const late = localOccurrence('late', { activityTimestamp: new Date(2026, 11, 9, 0, 0, 0).getTime() });
+  const unknown = localOccurrence('unknown', { activityTimestamp: null, activitySource: 'unknown' });
+  const selection = selectListingSessions([start, end, late, unknown], {
+    since: '2026-12-01', until: '2026-12-08', dateField: 'updated', now: Date.UTC(2026, 11, 8),
+  });
+  assert.deepEqual(selection.selectedGroups.map((group) => group.representative.sessionId), ['end', 'start']);
+  assert.equal(selection.matchingConversations, 2);
+});
+
+test('past is rolling from now and created uses its own date field', () => {
+  const now = new Date(2026, 11, 8, 12).getTime();
+  const recent = localOccurrence('recent', {
+    createdTimestamp: now - 11 * 3_600_000,
+    activityTimestamp: now - 2 * 3_600_000,
+  });
+  const oldCreated = localOccurrence('old-created', {
+    createdTimestamp: now - 30 * 3_600_000,
+    activityTimestamp: now - 30 * 60_000,
+  });
+  const updated = selectListingSessions([recent, oldCreated], { past: '12h', now });
+  assert.deepEqual(updated.selectedGroups.map((group) => group.representative.sessionId), ['old-created', 'recent']);
+  const created = selectListingSessions([recent, oldCreated], { past: '12h', dateField: 'created', now });
+  assert.deepEqual(created.selectedGroups.map((group) => group.representative.sessionId), ['recent']);
+});
+
+test('limit applies after client and kind filters and grouping duplicates', () => {
+  const first = localOccurrence('same', { occurrenceId: 'one', client: 'vscode', itemKind: 'chat', activityTimestamp: 30 });
+  const duplicate = { ...first, occurrenceId: 'two', provenance: { ...first.provenance, workspaceStoragePath: 'C:\\Other' } };
+  const second = localOccurrence('newer', { client: 'copilot-app', itemKind: 'project', activityTimestamp: 40 });
+  const third = localOccurrence('older', { client: 'vscode', itemKind: 'chat', activityTimestamp: 20 });
+  const selected = selectListingSessions([first, duplicate, second, third], {
+    clients: ['vscode'], kinds: ['chat'], limit: 1,
+  });
+  assert.deepEqual(selected.selectedGroups.map((group) => group.representative.sessionId), ['same']);
+  assert.equal(selected.inventoryOccurrences, 4);
+  assert.equal(selected.matchingConversations, 2);
+  assert.equal(selected.selectedConversations, 1);
+});
+
+test('selector uniqueness uses the complete inventory outside the selected subset', () => {
+  const newer = localOccurrence('abcdef12-0000-4000-8000-000000000001', { activityTimestamp: 20 });
+  const excluded = localOccurrence('abcdef12-1000-4000-8000-000000000002', { activityTimestamp: 10 });
+  const selection = selectListingSessions([newer, excluded], { limit: 1 });
+  assert.equal(selection.selectedGroups.length, 1);
+  assert.equal(selection.ids.get(selection.selectedGroups[0]!.key), 'abcdef120');
+});
+
+test('client and kind aliases are case-insensitive and scope banner names the selection', () => {
+  const local = localOccurrence('local', { client: 'vscode', itemKind: 'chat', activityTimestamp: new Date(2026, 11, 8, 16, 40).getTime() });
+  const host = localOccurrence('host:/id', {
+    provider: 'agent-host', client: 'vscode', itemKind: 'agent-session',
+    activityTimestamp: new Date(2026, 11, 1, 9, 15).getTime(),
+  });
+  const selected = selectListingSessions([host, local], { clients: ['VSCODE-AGENT-HOST'], kinds: ['AGENT-SESSION'], limit: 50 });
+  const banner = listingScopeBanner(selected, { clients: ['vscode-agent-host'], kinds: ['agent-session'], limit: 50 });
+  assert.equal(selected.selectedGroups.length, 1);
+  assert.match(banner, /all 1 conversations · updated · 1201-09:15 to 1201-09:15/u);
+  assert.match(banner, /client: vscode-agent-host/u);
+  assert.match(banner, /kind: agent-session/u);
+});
+
+test('HTML embeds only selected conversations', () => {
+  const selected = localOccurrence('selected', { title: 'Selected title', activityTimestamp: 20 });
+  const excluded = localOccurrence('excluded', { title: 'Excluded title', activityTimestamp: 10 });
+  const html = formatSessionListingHtml([selected, excluded], { limit: 1 });
+  assert.match(html, /Selected title/u);
+  assert.doesNotMatch(html, /Excluded title/u);
 });

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 function errorCode (error: unknown): string | undefined {
@@ -86,4 +87,79 @@ export async function writeListingHtml (
     }
     throw error;
   }
+}
+
+
+export interface ListingReportBundle {
+  terminal: string;
+  regularHtml: string;
+  detailedHtml: string;
+  manifest: string;
+}
+
+function insideOrEqual (root: string, candidate: string): boolean {
+  const relative = path.relative(path.resolve(root), path.resolve(candidate));
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+async function rejectReportLinks (directory: string): Promise<void> {
+  let current = path.resolve(directory);
+  for (;;) {
+    try {
+      const stat = await fs.lstat(current);
+      if (stat.isSymbolicLink())
+        throw new Error('Listing report directories refuse symbolic links and junctions.');
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT'))
+        throw error;
+    }
+    const parent = path.dirname(current);
+    if (parent === current)
+      return;
+    current = parent;
+  }
+}
+
+export async function assertSafeListingReportDirectory (
+  directory: string,
+  nativeRoots: readonly string[] = [],
+): Promise<string> {
+  const destination = path.resolve(directory);
+  const roots = [...nativeRoots, process.env.COPILOT_HOME || path.join(os.homedir(), '.copilot')];
+  if (/(?:^|[\\/])(?:workspaceStorage|globalStorage|agentSessionData|session-state|\.copilot)(?:[\\/]|$)/iu.test(destination)
+    || roots.some((root) => insideOrEqual(root, destination)))
+    throw new Error('Listing report destinations must be outside native session stores.');
+  await rejectReportLinks(destination);
+  return destination;
+}
+
+export async function writeListingReportDirectory (
+  directory: string,
+  bundle: ListingReportBundle,
+  overwrite = false,
+  nativeRoots: readonly string[] = [],
+): Promise<{ directory: string; files: string[] }> {
+  const destination = await assertSafeListingReportDirectory(directory, nativeRoots);
+  await fs.mkdir(destination, { recursive: true });
+  await rejectReportLinks(destination);
+  const files = [
+    ['terminal.txt', bundle.terminal],
+    ['regular.html', bundle.regularHtml],
+    ['detailed.html', bundle.detailedHtml],
+    ['manifest.json', bundle.manifest],
+  ] as const;
+  if (!overwrite) {
+    for (const [name] of files) {
+      try {
+        await fs.access(path.join(destination, name));
+        throw new Error(`Listing report file already exists: ${path.join(destination, name)}. Choose another --report-dir path or pass --overwrite.`);
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT'))
+          throw error;
+      }
+    }
+  }
+  for (const [name, content] of files)
+    await writeListingHtml(path.join(destination, name), content, overwrite);
+  return { directory: destination, files: files.map(([name]) => path.join(destination, name)) };
 }

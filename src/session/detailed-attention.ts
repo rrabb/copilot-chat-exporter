@@ -40,9 +40,9 @@ export function attentionFlags (
   ].filter(Boolean);
 }
 
-export function renderAttentionPanel (counts: ReadonlyMap<string, number>, listed: number, ignored: number): string {
+export function renderAttentionPanel (counts: ReadonlyMap<string, number>, listed: number, excluded: number): string {
   const active = attentionConditions.filter((item) => (counts.get(item.flag) ?? 0) > 0);
-  const ignoredLine = ignored ? `<p class="caption">🙈 ${ignored.toLocaleString('en-US')} more ${ignored === 1 ? 'chat is' : 'chats are'} hidden by default rules; see <a href="#ignored-sessions">Ignored sessions</a>.</p>` : '';
+  const ignoredLine = excluded ? `<p class="caption">🙈 ${excluded.toLocaleString('en-US')} ${excluded === 1 ? 'conversation is' : 'conversations are'} not embedded by this selection. Rerun with different filters to include them.</p>` : '';
   if (!active.length)
     return `<section class="panel attention" id="needs-attention"><div class="field-line"><strong>🛎️ Needs attention:</strong> none detected in the checks performed (${listed.toLocaleString('en-US')} listed chats).</div>${ignoredLine}</section>`;
   const rows = active.map((item) => {

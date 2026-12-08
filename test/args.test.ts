@@ -62,11 +62,19 @@ test('--audit is an alias for --verify', () => {
 test('no arguments is valid: it means listing, never implicit export', () => {
   const options = ok([]);
   assert.deepEqual(options, {
+    help: false,
     list: true,
     info: false,
     full: false,
     showIgnored: false,
     last25: false,
+    limit: null,
+    since: null,
+    until: null,
+    past: null,
+    dateField: 'updated',
+    clients: [],
+    kinds: [],
     subagents: false,
     find: null,
     fullIds: false,
@@ -75,6 +83,7 @@ test('no arguments is valid: it means listing, never implicit export', () => {
     compressed: false,
     compression: null,
     htmlOutput: null,
+    reportDir: null,
     current: false,
     overwrite: false,
     keepSource: false,
@@ -266,4 +275,46 @@ test('--explain is available for chat export and verification only', () => {
   assert.equal(ok(['synthetic', '--explain']).explain, true);
   assert.equal(ok(['--verify', 'synthetic', '--explain']).explain, true);
   assert.match(err(['--list', '--explain']), /chat export or verification/u);
+});
+
+test('listing count, date, period, client and kind options parse and normalize', () => {
+  const options = ok([
+    '--limit', '50', '--since', '2026-12-01', '--until', '2026-12-08', '--date-field', 'created',
+    '--client', 'Copilot-App,vscode-local', '--kind', 'chat,agent-session',
+  ]);
+  assert.equal(options.limit, 50);
+  assert.equal(options.since, '2026-12-01');
+  assert.equal(options.until, '2026-12-08');
+  assert.equal(options.past, null);
+  assert.equal(ok(['--past', '2W']).past, '2w');
+  assert.equal(options.dateField, 'created');
+  assert.deepEqual(options.clients, ['copilot-app', 'vscode-local']);
+  assert.deepEqual(options.kinds, ['chat', 'agent-session']);
+});
+
+test('listing count, date and period errors are explicit', () => {
+  assert.match(err(['--last25', '--limit', '25']), /cannot be combined/u);
+  for (const value of ['0', '-1', '1.5', 'x'])
+    assert.match(err(['--limit', value]), /positive count/u);
+  for (const value of ['2026-02-30', '2026-2-01', 'today'])
+    assert.match(err(['--since', value]), /YYYY-MM-DD/u);
+  assert.match(err(['--since', '2026-12-09', '--until', '2026-12-01']), /cannot be after/u);
+  for (const value of ['0h', '12', '1m', '-2d'])
+    assert.match(err(['--past', value]), /<n><h\|d\|w>/u);
+  assert.match(err(['--past', '2d', '--since', '2026-12-01']), /cannot be combined/u);
+  assert.match(err(['--date-field', 'activity']), /updated\|created/u);
+  assert.match(err(['--client', 'copilot-web']), /Valid values/u);
+  assert.match(err(['--kind', 'session']), /Valid values/u);
+});
+
+test('--report-dir is listing-only and rejects competing output modes', () => {
+  assert.equal(ok(['--report-dir', 'reports/latest']).reportDir, 'reports/latest');
+  assert.match(err(['session-id', '--report-dir', 'reports/latest']), /only when listing/u);
+  assert.match(err(['--report-dir', 'reports/latest', '--html-output', 'one.html']), /cannot be combined/u);
+  assert.match(err(['--report-dir', 'reports/latest', '--detailed']), /cannot be combined/u);
+});
+
+
+test('listing help describes filter and report flags', () => {
+  assert.equal(ok(['--help']).help, true);
 });
