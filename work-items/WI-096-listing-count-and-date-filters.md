@@ -5,7 +5,7 @@
 - Goal: request the newest N conversations or a date range without a temporary script.
 - Requested 261208 while reviewing the WI-090 listing labels.
 - Keep terminal, regular HTML and detailed HTML on the same selected conversation set.
-- This item plans product changes. No filter implementation is approved yet.
+- Status: ✅ Done. Accepted 261208 and merged into `main`. See [Implementation 261208](#implementation-261208).
 - Existing detailed HTML date controls filter an already generated report.
 
 ## Original goal
