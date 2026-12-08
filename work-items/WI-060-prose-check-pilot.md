@@ -6,7 +6,7 @@
 - **Current problem solved 261125:** the old script reported AI wording advice as `FAIL`. One agent ran it 11 times to chase a clean result.
 - **Approved direction:** keep the writing guide strict for authors. Make the checker output advisory by default.
 - **Scope default:** dirty tracked files use changed lines. Clean tracked files and untracked files use the whole file. `--all` checks whole files.
-- **AI mode:** send all changed passages to one Copilot CLI model review when they fit the input budget. Use bounded batches only when needed.
+- **AI mode:** pack no more than 3 small files and 50 passages into one Copilot CLI review. Keep that call under a 25,000-token estimate. Keep larger files alone and split them by the model budget.
 - **Failure mode:** `--fail --ai` fails on deterministic recommendations and AI blockers. Other AI findings stay advisory.
 - **Usage:** print a compact metadata footer for every `--ai` run.
 - **Repeat control:** use a soft one-pass notice in the script and agent instructions. Skip persistent state and guards owned by hooks for now.
@@ -17,8 +17,10 @@
 - **Model catalog 261126:** a typed catalog covers 34 documented models. It records token prices, context tiers, promotions and legacy premium multipliers.
 - **Model selection 261126:** `--model` accepts catalog IDs, documented names, words within names, short names and unknown custom IDs. It ignores case and normalizes spaces, `_` characters and hyphens. If several models match, it picks the cheapest documented default-rate sum and reports the choice.
 - **Style files 261126:** the AI review now gets the core rules and the reference file. Every run starts with a header that names both files and says the core wins on conflict.
-- **AI cost 261127:** batches are sized per model in tokens and calibrate at runtime. CLI tools are off. A compact prompt cut a 3-doc review from 3.54 to 1.21 credits. `--max-ai-credits` (default 10) caps a run. See [Facts to check before changing the AI call](#facts-to-check-before-changing-the-ai-call).
-- **Status 261125:** phases 1-4 and the goal-audit fixes are implemented. Focused tests, a real AI run and full verification pass. The work pauses for developer trials in real chat sessions.
+- **AI cost 261127:** batches are sized per model in tokens and calibrate at runtime. The CLI runs with no tools enabled. A compact prompt cut a 3-doc review from 3.54 to 1.21 credits. `--max-ai-credits` (default 10) caps a run. A large batch skipped later files. The hybrid benchmark supports packed replies of 100 to 1,000 words and larger files reviewed alone. See [Small reply hybrid benchmark](#small-reply-hybrid-benchmark-261127).
+- **Default model 261207:** `gpt-6-luna` is the default. The catalog and `--model` path still support other models. A 1-credit smoke run exited 0 with valid coverage, usage and no dropped findings.
+- **Replay kit 261127:** a saved [benchmark guide](notes/WI-060/scripts/README.md) and runner can rebuild the synthetic corpus. Each run writes generated files and results under ignored `temp-tool-output`.
+- **Status 261207:** the hybrid planner and coverage error rule are implemented. Focused tests, typecheck, the synthetic benchmark and a real document trial pass. The default changed to GPT-6 Luna and passed a live smoke test. The developer chose to keep WI-060 Waiting for more use.
 - **What to try:** use the checker once on changed files and chat replies. Check tone, file scope, severity, `--fail`, model selection and the usage footer.
 
 ## Original goal
@@ -45,7 +47,7 @@ The code has three causes:
 - Deterministic findings and AI findings use distinct severity labels.
 - `--fail` has a documented, tested process-exit contract.
 - Changed text is the default for dirty tracked files, with `--all` for whole files.
-- One AI request handles all sources that fit the input budget.
+- One AI request handles up to 3 small sources. Larger sources run alone.
 - Every AI run prints available usage metadata.
 - The script and agent instructions say not to rerun in one edit pass.
 - Tests cover scope selection, result parsing, exit behavior, batching and usage output.
@@ -57,13 +59,13 @@ The code has three causes:
 
 | Check | Command or action | Accept when |
 | --- | --- | --- |
-| Default model | `node scripts/check-prose.mjs --stdin --ai` | The footer reports `claude-haiku-5.5` |
+| Default model | `node scripts/check-prose.mjs --stdin --ai` | The footer reports `gpt-6-luna` |
 | Name lookup | Add `--model "Claude Haiku 5.5"` | It resolves to `claude-haiku-5.5` |
 | Custom ID | Use the exported lookup function in Node | Unknown IDs pass through unchanged |
 | Dirty-file scope | Run on changed Markdown | Only changed lines appear |
 | Whole-file scope | Add `--all` | The whole file appears |
 | Exit policy | Try a known finding with `--fail --ai` | Findings affect exit 1. Operational failures use exit 2 |
-| Multi-file AI | Review a few Markdown files together | One request runs, or large input gets bounded batches |
+| Multi-file AI | Review a few Markdown files together | Small files share one call within the 3-file and 50-passage limits. Large files run alone. |
 | Repeated runs | Stop after the first useful AI run | The advisory notice prevents a review loop |
 | Style header | Run any check | The output starts with the project name and both style-file paths |
 
@@ -77,7 +79,7 @@ Pipe a short agent-authored draft into:
 
 `node scripts/check-prose.mjs --stdin --ai`
 
-Check the advisory notice, the single batch and the usage footer. Confirm the footer names `claude-haiku-5.5` and reports usage fields.
+Check the advisory notice, the single batch and the usage footer. Confirm the footer names `gpt-6-luna` and lists the reported usage fields.
 
 #### 2. Model-name lookup
 
@@ -109,7 +111,7 @@ Confirm AI blockers, plus deterministic findings, return exit code 1. Recommenda
 
 #### 6. Usage and one-pass behavior
 
-Run one multi-file AI review. Confirm one request handles small files or bounded batches handle large input. Stop after the first useful review instead of editing and rerunning.
+Run one multi-file AI review. Confirm small files pack and larger files run alone. Stop after the first useful review instead of editing and rerunning.
 
 ### Accept WI-060 when
 
@@ -120,7 +122,7 @@ Run one multi-file AI review. Confirm one request handles small files or bounded
 - `--fail --ai` separates findings from operational failures.
 - The usage footer names reported fields and handles unavailable usage.
 - The header names both style files, and the larger AI prompt is an acceptable cost.
-- One large AI batch keeps the findings you find useful. On 261127 it found 16 items where 3 smaller batches found ~43.
+- A mixed AI review stays within 3 files, 50 passages and a 25,000-token estimate. Larger files run alone. Missing coverage returns exit 2.
 - `--max-ai-credits` stops a run before the next batch, and a malformed finding shows in `dropped=` instead of failing the review.
 
 
@@ -141,7 +143,7 @@ Run one multi-file AI review. Confirm one request handles small files or bounded
 | Operational failures | `error`, exit 2 | CLI, timeout, parse and argument failures aren't prose findings |
 | File scope | Contextual | Dirty tracked files use changed lines. Other files use all text |
 | Whole-file override | `--all` | Keeps one command for a complete review |
-| AI calls | One request across normal multi-file input | Reduces startup, prompt and model cost |
+| AI calls | Pack small files under the 3-file, 50-passage and 25,000-token limits. Keep larger files alone. | A repeated benchmark kept all planted findings while cutting repeated rule input. |
 | Usage output | Always print a compact footer with `--ai` | Makes cost and model facts visible |
 | Repeat control | Soft guard only | Print a one-pass notice and enforce it in agent instructions |
 | Persistent state | Defer | A local hash store or receipt adds cleanup and false-block risks |
@@ -202,13 +204,13 @@ It can include unrelated dirty edits from another chat because Git sees the whol
 
 ## AI request plan
 
-### One model request
+### Hybrid model requests
 
-The current loop calls Copilot CLI once per source. Replace it with one request for all selected passages when they fit the input budget.
+Small sources can share one model call. The mixed batch must have at most 3 files and 50 passages. Its estimated prompt must stay at or below 25,000 tokens. A larger source runs alone and can split under the model's full budget.
 
 Since 261127, the budget is set per model in tokens. It comes from `aiPromptTokenBudget` and the `AI_*` constants near the top of the script. Lower the constants for small or local models.
 
-- **Models with a long-context price line:** 80% of that line, minus 8,000 tokens of CLI overhead, capped at 100,000. Claude Haiku 5.5 gets 72,000 tokens, which is 198,000 characters at the starting 2.75 characters per token.
+- **Models with a long-context pricing threshold:** 80% of that threshold, minus 8,000 tokens of CLI overhead. The result is capped at 100,000. Claude Haiku 5.5 gets 72,000 tokens for a solo source.
 - **Other and unknown models:** 60,000 tokens.
 - The CLI call uses `--context default`, `--available-tools ""` (no tools) and a 180 s timeout. The footer prints `budget=N tokens/batch`, `charsPerToken=start->final` and `requests=N`.
 - **Calibration:** after each batch, the checker divides the prompt characters by the reported input tokens per request. If that ratio is lower, the next batch uses it. The ratio never goes up and never drops below 1.5. Reported input tokens include the CLI overhead, so the estimate errs on the small side. A long passage is split once, at the first batch cap. A piece can still exceed a later, smaller cap.
@@ -229,7 +231,7 @@ Example:
 </source>
 ```
 
-If the combined input exceeds the budget, split into bounded source batches. Report each batch and sum usage across the run.
+If a mixed batch exceeds a hybrid limit, finish the current batch and put later files in new calls. If one source exceeds the full model budget, split that source into bounded passages. Report each batch and sum usage across the run.
 
 Since 261126, each request also carries both style files, labeled with their paths. Their text uses about 27,100 characters of each batch.
 
@@ -340,11 +342,127 @@ Paid tests on the same 3 docs with `--all --ai`, Haiku 5.5:
 
 - The lean format cut cost by 66%.
 - Low effort saved another 12% but found 6 fewer items. Keep the default effort.
-- ⚠️ AI findings fell from ~43 to 16. The ~43 is inferred from the total minus the 149 deterministic findings. One large batch may give each passage less attention than 3 smaller batches. Not yet measured: whether the 27 lost findings were useful.
+- ⚠️ AI findings fell from ~43 to 16. The ~43 is inferred from the total minus the 149 deterministic findings. One large batch may give each passage less attention than 3 smaller batches. Not yet measured: whether the 27 lost findings were useful. Answered later on 261127: the large batch skipped most files. See [One batch vs one batch per doc](#one-batch-vs-one-batch-per-doc-261127).
 
 Cache probe: 2 back-to-back stdin runs each read 1,571 cached tokens and wrote ~13,180. The rules prefix isn't reused across runs. Inferred: the CLI's own per-session text comes before the rules, so an `AGENTS.md` route wouldn't help either. The `AGENTS.md` variant wasn't run.
 
 Output: `temp-tool-output\261127-0131-prose-effort-ab\`.
+
+#### One batch vs one batch per doc (261127)
+
+The dev approved this paid test on 261127. Both runs used the lean format, Haiku 5.5, `--all --ai`, the same 3 docs and Copilot CLI 1.0.117. "Per doc" means 3 separate runs, one per file, so each file got its own batch.
+
+| Run | Credits | Wall | HTML-REPORT-DESIGN | WI-052 | WI-053 | AI findings |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 batch, all 3 docs | 1.13 | 33 s | 10 | 0 | 0 | 10 |
+| ✅ 1 batch per doc | 2.00 | 90 s | 11 | 8 | 7 | 26 |
+
+The earlier 1-batch runs show the same pattern:
+
+| 1-batch run | HTML-REPORT-DESIGN | WI-052 | WI-053 |
+| --- | --- | --- | --- |
+| 261127-0131, default effort | 15 | 0 | 1 |
+| 261127-0131, low effort | 10 | 0 | 0 |
+| 261127-1035, default effort | 10 | 0 | 0 |
+
+- ❌ **A large batch reviews mostly the first file.** In 3 of 3 runs, WI-052 got no AI findings. WI-052 isn't clean: its solo run found 8. The footer still reported `dropped=0` and exit 0, so nothing told the user that 2 files were skipped.
+- Per-doc findings in WI-052 and WI-053 were mostly useful. They named listed words, noun stacks and an invented hyphenated adjective. They also caught terms used before they're defined and one stale statement in WI-053. About half were `consider`.
+- The per-doc runs cost 77% more. Each call pays the ~0.2-credit rules floor.
+- ⚠️ Model output varies between runs. On HTML-REPORT-DESIGN, the two runs shared only 5 of 16 distinct findings. Each count is from one run.
+- Not measured: a middle budget, such as 30,000 tokens per batch. It might keep later files in view at a lower cost.
+
+Output: `temp-tool-output\261127-1035-prose-batch-ab\`.
+
+**Why files get skipped (research 261127):**
+
+| Finding | Evidence | Status |
+| --- | --- | --- |
+| The model does about the same work per call, whatever the input size | Reasoning was 4,135 to 5,462 tokens and the response 1.8 to 2.7 KiB in all 4 runs, for 1 file or 3 | Observed here |
+| The response wasn't cut off | 2.5 KiB is far below any output limit, and the JSON parsed with `review: complete` | Observed here |
+| The prompt never asks for every file | `buildAiPrompt` in `scripts/check-prose.mjs` says "Passages are grouped by file" but sets no coverage rule | Observed here |
+| Models use the start and end of a long prompt best | [Lost in the Middle](https://direct.mit.edu/tacl/article/doi/10.1162/tacl_a_00638/119630/Lost-in-the-Middle-How-Language-Models-Use-Long), TACL 2024 | Documented for older models. Not tested on Haiku 5.5. |
+| Separate calls don't share the rules cache | Each run read only 1,571 cached tokens, the CLI's own prefix | Observed here |
+| One session can take several prompts | `--session-id <uuid>` names a new session and resumes it with `-p` (`copilot --help`, CLI 1.0.117). [Programmatic reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-programmatic-reference) | Documented. Not tested here. |
+
+**Fix options found:**
+
+| Option | How it works | Pros | Cons |
+| --- | --- | --- | --- |
+| ✅ One call per file | Batch by file. Split large files by the budget. | Worked in this test. One batch rule. | ~0.2 credits of rules per call. Slower unless calls run in parallel. |
+| One session, one file per turn | Turn 1 sends the rules and file 1. Later turns resume with `--session-id` and send one file each. | Each file gets its own turn. Earlier turns may be read from cache at a lower price. | Untested. History grows toward the ~100,000-token compaction limit. One more CLI start per file. |
+| Coverage check with retry | Ask for a `files` list with one entry per path. Rerun any missing file on its own. | Catches skips on any batch size. Works with the other options. | The model can list a file it barely read. Retries add calls. |
+| Smaller budget, such as 30,000 tokens | Lower `AI_MAX_PROMPT_TOKENS` or the per-model budget. | One-line change. | Files still mix in a batch. Untested. |
+
+The Copilot SDK could also run several turns in one process. It would add a dependency, so it's out of scope for now.
+
+**Prompt-level fixes (research 261127):** these keep one batch for many files. None is tested yet.
+
+| Lever | Source | What to change |
+| --- | --- | --- |
+| Put the long text first and the task last | Anthropic [long-context tips](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices): "Queries at the end can improve response quality by up to 30%", mostly with multi-document inputs | Today the task comes first, then ~13,000 tokens of rules, then the passages. Move the task and output format to the end. |
+| Tag each file separately | Same guide: wrap each document in its own tags with its source | Today all passages are one JSON line. Use one `<file path="...">` block per file. |
+| Ask for checkable proof per file | Our own design | Return one `files` entry per path, in order, with the passage ids reviewed and a quote of 12 or fewer words from the file's last passage. The script checks the ids and the exact quote. Any file that fails gets rerun on its own. |
+| Raise effort to `high` | [Prompting Claude Haiku 5.5](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-haiku-5-5): effort is "the main control", and `high` suits "strict instruction following" | Pass `--reasoning-effort high`. We only tested `low` and the default. It costs more output tokens. |
+
+❌ Word counts or top word frequencies as proof: models count poorly. The script can compute these numbers itself, and a model can make them up without reading. Passage ids and an exact quote can be checked.
+
+#### Coverage fix and probe (261127)
+
+**What changed in `check-prose.mjs`:** the first 3 levers above, at the default effort.
+
+1. The prompt order is now core rules, reference rules, `FILES TO REVIEW`, then `TASK`, output format, severities and rules list. The task comes after the long inputs.
+2. Each file is its own `<file path="...">` block that holds that file's passages as JSON.
+3. The model must return a `files` list with one entry per file. Each entry has the `path`, the id of the file's `last` passage, and a short `quote` from that passage.
+4. `findUncoveredFiles` checks each entry. The id must match the file's last passage. The quote must appear in that passage. Before matching, the script lowercases both, strips `` ` * _ `` and collapses spaces.
+5. In a batch with more than 1 file, each failed file is rerun alone once. Its rerun findings replace the first call's findings for that file.
+6. A file that still fails makes the AI review return an operational error. The footer lists `uncovered=`.
+7. The CLI exits 2. Completed findings still print.
+
+**Probe:** the same 3 docs as the A/B test, `--ai --all`, Claude Haiku 5.5, default effort, CLI 1.0.117. Output is in `temp-tool-output\261127-1052-prose-coverage-probe\`.
+
+| Run | AI findings per file | Total | Calls | Credits | Output tokens (reasoning) |
+| --- | --- | --- | --- | --- | --- |
+| ❌ 1 batch, old prompt | 10 / 0 / 0 | 10 | 1 | 1.125 | 6,196 (5,219) |
+| 1 batch per doc, old prompt | 11 / 8 / 7 | 26 | 3 | 2.002 | 17,100 (14,703) |
+| ✅ 1 batch, new prompt | 17 / 4 / 6 | 27 | 1 | 2.150 | 26,653 (23,920) |
+
+**What it shows:**
+
+- ✅ The model returned a valid entry for all 3 files in one call. There were no reruns and `uncovered=0`.
+- ⚠️ The total is close to the per-doc total, 27 against 26. The split differs: 17 / 4 / 6 against 11 / 8 / 7. This is one run, so the per-file split may be noise. Treat it as a single sample.
+- ⚠️ **One batch no longer saves credits.** Input tokens stayed nearly the same: 66,867 against 66,659. Reasoning tokens grew about 4.6 times. The old 1-batch run was cheap because it skipped 2 files.
+- ℹ️ In this probe, output tokens cost more than the repeated rules. The per-doc runs sent the rules 3 times and still cost less (2.00 against 2.15).
+- ℹ️ The estimate before the run was 1.1 to 1.5 credits. It cost 2.15, because the estimate assumed the old output size.
+- ℹ️ The quote check proves the model reached each file's last passage. It doesn't prove the model reviewed the middle passages.
+
+**Approved 261127:** use a hybrid. Pack only small sources under the 3-file, 50-passage and 25,000-token limits. Keep large sources in solo calls. Treat final coverage gaps as operational errors.
+
+#### Small reply hybrid benchmark 261127
+
+A controlled, synthetic benchmark checked the main agent use case: AI replies of 102, 509 and 1,034 words. Each file held planted style-rule words at the start, middle and end. The dev approved two runs per reply mode. The strict mode also checked 36 KB and 91 KB Markdown files once.
+
+| Mode | Runs | Average calls | Average credits | Average wall | Planted findings |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Strict per file, replies | 2 | 3 | 0.920 | 46.0 s | 18 of 18 |
+| Packed replies | 2 | 1 | 0.553 | 27.8 s | 18 of 18 |
+| Solo 36 KB document | 1 | 1 | 0.425 | 13.7 s | 3 of 3 |
+| Solo 91 KB document | 1 | 1 | 0.817 | 25.0 s | 3 of 3 |
+
+The packed call had 45 passages in 3 files. It used 18,679 or 18,681 input tokens. It had no reruns, dropped findings or uncovered files. It saved about 40% of reply credits and wall time against 3 solo calls.
+
+The first strict run plus one packed reply call cost 2.66 credits. The repeat added 1.53 credits. Total benchmark cost was 4.1888 credits. Each output stays under `temp-tool-output\261127-prose-hybrid-benchmark\`.
+
+This supports the selected 3-file and 50-passage limits for replies between 100 and 1,000 words. It doesn't prove larger mixed batches or all types of semantic review. We didn't rerun the large all-files mode because the earlier real-doc A/B showed that failure in one run.
+
+After implementation, one `--ai --all` run used the real hybrid planner on all 5 corpus files. It made 3 calls: the 3 replies together, then each larger document alone. It found all 15 planted issues in 59.6 seconds, with 0 reruns and 0 uncovered files, for 1.6828 credits.
+
+#### Real-document trial 261127
+
+The dev supplied 5 files: 3 research documents, `README.md` and `work-log.md`. The checker sent WI-052's README, the WI-017 topic, the approach comparison and the main README. It held `work-log.md` back at the 3-credit cap. The 4 completed calls cost 3.3857 credits and printed 120 AI findings. This confirms the documented soft-cap behavior: the completed call that crossed the cap still finishes.
+
+The run exposed a footer bug. It counted the unsent fifth batch as a batch and printed `uncovered=0`. The fix counts only batches that started. It adds files from a batch the cap skipped to `uncovered=` and keeps exit 2.
+
+The dev then approved `work-log.md` alone with a 5-credit cap. That call cost 0.9040 credits, took 38.8 seconds and returned 4 AI findings with no uncovered files. The full trial used 5 requests, 4.2897 credits and about 208 seconds. It produced 124 AI findings across all 5 files. No prose file was edited by the checker.
 
 #### Facts to check before changing the AI call
 
@@ -361,13 +479,14 @@ Read this before you change how `check-prose.mjs` calls Copilot CLI. All rows we
 | Cache writes are most of the cost | 61% of the 3.54-credit run, see [Payload analysis](#payload-analysis-261127) | Fewer input characters is the main cost lever. |
 | Each AI call costs at least ~0.2 credits | Two short stdin runs: 0.2050 and 0.2064 | The ~13,000 tokens of rules set the floor. A short chat reply costs the same as a small doc. |
 | Reasoning is about a third of the cost | 34% of the 3.54-credit run | `--reasoning-effort low` cuts reasoning tokens by ~37% but found 6 fewer items. |
-| One large batch found fewer AI items than 3 small batches | 16 vs ~43 on the same docs | Inferred: attention per passage drops in a large batch. Not measured: whether the lost items were useful. Test this before raising batch sizes again. |
+| A batch with many files reviews mostly the first file | [One batch vs one batch per doc](#one-batch-vs-one-batch-per-doc-261127): WI-052 got 0 AI findings in 3 of 3 large-batch runs and 8 alone | The old prompt skipped later files without a warning. Don't raise batch sizes. Test per-file or smaller batches first. |
+| Packed 100 to 1,000-word replies found every planted issue | [Small reply hybrid benchmark](#small-reply-hybrid-benchmark-261127): 18 of 18 for both 3 solo calls and 1 packed call, twice | Pack at most 3 small files and 50 passages under the 25,000-token estimate. Keep larger files solo. |
 | A compacted prompt made the model cite `file:line` instead of passage IDs | [Rerun at 4 characters per token](#rerun-at-4-characters-per-token-261127) | Invalid IDs are now dropped and counted in `dropped=`. A high `dropped=` count can mean compaction. |
 | Credits in the footer come from `--usage-output-file` | Every footer with `usage=reported` | Fields the CLI doesn't report print as `not reported`, never as 0. |
 
 Ideas this research points to, none approved:
 
-- Test 2 or 3 medium batches against 1 large batch for finding quality and cost.
+- Keep the hybrid limits for mixed files. Recheck them after a model or CLI change.
 - Shorten the AI output fields, since output and reasoning are ~39% of the cost.
 - Send only the core rules for stdin replies, to lower the ~0.2-credit floor. This would drop the reference examples from short reviews.
 
@@ -492,8 +611,9 @@ Effort: M.
 
 ### Phase 3: Batch AI review
 
-- Build one combined request across sources.
-- Split only when the input budget requires it.
+- Pack at most 3 small sources and 50 passages under the mixed input budget.
+- Keep larger sources alone.
+- Split a solo source only when the full input budget requires it.
 - Parse and merge results by source.
 - Sum usage across batches.
 
@@ -516,7 +636,6 @@ Effort: S-M.
 - Local chat hooks.
 - CI-wide AI enforcement.
 - Shorter AI output fields. The 261127 token cuts didn't include this.
-- Check whether one large AI batch misses findings that smaller batches catch. See [Token cuts and tests](#token-cuts-and-tests-261127).
 - AI batch fixes: detect CLI compaction directly, and re-split long passages after calibration lowers the cap.
 
 These belong with WI-061 or a later proposal after the standalone checker works.
@@ -537,6 +656,8 @@ Add focused cases for:
 - stdin
 - multiple files producing one AI process
 - batching beyond the input budget
+- mixed batches stopping at 3 files, 50 passages and 25,000 estimated tokens
+- uncovered files returning exit 2 while completed findings stay visible
 - structured AI result validation
 - valid, missing and malformed usage files
 - usage footer aggregation across batches
@@ -558,8 +679,10 @@ The checker now:
 - checks whole clean, untracked and stdin input
 - supports `--all` for whole-file review
 - marks the changed lines inside each AI paragraph context
-- sends one normal multi-source AI request
-- splits only when combined input exceeds the byte budget
+- packs small sources under the 3-file, 50-passage and 25,000-token limits
+- keeps larger sources in solo calls
+- splits one solo source when it exceeds the full model budget
+- retries an uncovered file once, then exits 2 with completed findings
 - writes, reads and deletes one usage file per AI batch
 - prints a compact model, token, credit, request and timing footer
 - keeps persistent state and hook repeat guards out of scope
@@ -615,6 +738,20 @@ The 261125 run sent a 33.3 KiB prompt with 43,658 input tokens for 0.8614 credit
 
 Full `pnpm run verify` didn't run. The change touches only the checker script, its declarations, its tests and docs.
 
+### Validation 261127: hybrid batches
+
+| Check | Result | Limit |
+| --- | --- | --- |
+| Focused checker tests | ✅ 38 of 38 pass | The new cases cover the default Luna model, planner limits and coverage failures |
+| Test typecheck | ✅ Pass | Declaration and test types agree |
+| Synthetic benchmark | ✅ All 18 planted reply findings and all 6 planted document findings were found | One CLI version, one model and two packed runs |
+| Benchmark cost | 4.1888 credits | The benchmark's full cap was 7 credits |
+| Reusable replay kit | ✅ A no-credit dry run from the saved location planned 3 hybrid calls | The runner rebuilt its corpus and wrote ignored output |
+| GPT-6 Luna default smoke | ✅ 1 call, 0.1346 credits, 10,184 input tokens, 147 output tokens, exit 0 | Valid coverage receipt, `usage=reported`, `dropped=0` and `uncovered=0`. This checks the default model's call behavior, not its attention quality. |
+| Hybrid integration | ✅ All 15 planted findings across 5 files, 3 calls and 59.6 seconds | 1.6828 credits. No reruns or uncovered files. |
+| Real-document cap trial | ✅ All 5 files completed across 2 runs. The first run stopped at its 3-credit cap. | 4.2897 credits total. The cap stop found a footer metadata bug, which is now fixed. |
+| Full `pnpm run verify` | ✅ 926 tests, both typechecks and both goldens pass | The Luna smoke tests the call contract. The paid Haiku benchmark remains the attention-quality baseline. |
+
 ## Goal audit 261125
 
 You asked for a check against your goals: a compact core guide for AI, a reference with examples, and an advisory checker that doesn't cause rerun loops.
@@ -664,23 +801,24 @@ You asked for a check against your goals: a compact core guide for AI, a referen
 
 ## Resume point
 
-The implementation is complete enough for trial. The developer will use it in real chat sessions before accepting or requesting changes.
+The developer chose to keep the item Waiting for more use after the implementation and real document trial. The default changed to GPT-6 Luna on 261207. One live smoke call passed, while the saved quality benchmark remains Haiku-specific.
 
 Next agent:
 
 1. Read the real-session feedback first.
 2. Separate checker defects from writing-guide preferences.
 3. Test the reported case in a focused test or synthetic file.
-4. Update this topic with the evidence.
-5. Don't change the writing guide unless the developer asks for that.
-6. Keep checker runs limited to agent-authored prose. Review user-only changes without invoking the checker.
+4. Run the [replay guide](notes/WI-060/scripts/README.md) in dry-run mode before a paid batching comparison.
+5. Update this topic with the evidence.
+6. Don't change the writing guide unless the developer asks for that.
+7. Keep checker runs limited to agent-authored prose. Review user-only changes without invoking the checker.
 
 Acceptance checks:
 
 - The advisory line prevents another review loop.
 - Dirty tracked files review changed lines, not unrelated old prose.
 - `--all` reviews whole files.
-- One multi-file AI run produces one Copilot request or a bounded number of size batches.
+- One mixed AI run packs no more than 3 files and 50 passages under the 25,000-token estimate. Larger files run alone.
 - AI blockers affect `--fail --ai`; recommendations and suggestions don't.
 - The usage footer names the fields it knows and says `usage unavailable` when needed.
 - `--model` accepts a documented display name and resolves it to the catalog ID.
@@ -691,9 +829,12 @@ Acceptance checks:
 - `--model` keeps an unknown enterprise or bring-your-own-key ID unchanged.
 - The header names the project and both style files. The AI prompt grows by about 19 KiB.
 - The user decides whether the model's blocker and recommend severities are useful.
-- Under `--ai`, the model catches listed words often enough. If it misses too many, restore the local avoid-word rule under `--ai`.
-- Agents use `--ai` only in the Q1 cases.
-- Compare the 1-batch AI review with the 3-batch result in [Token cuts and tests](#token-cuts-and-tests-261127). The useful findings shouldn't drop.
+- Under `--ai`, count missed listed words in each test run. Restore the local word-list check if misses recur.
+- Agents use `--ai` only for the cases approved in the goal audit. See [Goal audit 261125](#goal-audit-261125).
+- Done 261127: [One batch vs one batch per doc](#one-batch-vs-one-batch-per-doc-261127). One large batch skipped 2 of 3 files.
+- Done 261127: [Coverage fix and probe](#coverage-fix-and-probe-261127). The new prompt returned valid entries for all 3 files in one call (27 findings, 2.15 credits).
+- Done 261127: [Small reply hybrid benchmark](#small-reply-hybrid-benchmark-261127). The hybrid rule found all 18 planted issues in two packed runs. It cost 40% less than solo reply calls.
+- A missing coverage result exits 2. The footer still lists `reruns=` and `uncovered=`, and completed findings print before the error.
 
 ## Decisions and limits
 
@@ -707,6 +848,12 @@ Acceptance checks:
 - skip persistent repeat state, which remains deferred under WI-061
 - keep WI-061 for hooks and turn-level guards
 
+**Approved 261127:**
+
+- use the hybrid limits of 3 files, 50 passages and 25,000 tokens for mixed calls
+- keep larger files alone
+- treat a file that still lacks coverage as an operational error
+
 **Known limits:**
 
 - Git `HEAD` is a repository baseline, not a perfect record of one agent turn.
@@ -719,12 +866,17 @@ Acceptance checks:
 - AI review sends selected prose to the model service. Don't use it for text that must stay private.
 - Each AI batch now sends the reference file too, which adds about 5,000 input tokens. Large inputs split into more batches.
 - The credit cap is checked between batches. The batch that crosses the cap still finishes, so a run can spend a little more than the cap.
+- A batch the cap stopped is not counted as sent. Its files appear in `uncovered=`.
 - Every AI call costs at least ~0.2 credits, because the rules are written to the prompt cache each time.
 - The CLI facts in [Facts to check before changing the AI call](#facts-to-check-before-changing-the-ai-call) were observed on CLI 1.0.116. A CLI upgrade can change them.
+- The hybrid limits are based on one model, one CLI version, 2 packed runs and 45 passages. Recheck them after a model or CLI change.
+- A coverage record shows that the model named each expected file. It doesn't prove that the review was thorough.
+- The replay runner is a research recipe tied to the current checker and CLI footer. It isn't an automated quality guarantee.
 
 ## References
 
 - [Current checker](../scripts/check-prose.mjs)
+- [Replay benchmark guide](notes/WI-060/scripts/README.md)
 - [Agent command guidance](../AGENTS.md#project-rules)
 - [Writing style core](../.github/instructions/writing-style.instructions.md)
 - [Writing style reference](../.github/instructions/writing-style-reference.md)
