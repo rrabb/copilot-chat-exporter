@@ -138,6 +138,8 @@ These additive contracts support the staged implementation. Both export commands
 
 ### Running it
 
+New to the tool? Start with the [listing guide](docs/LISTING-GUIDE.md). It has a quick start, common tasks, and the known limitations.
+
 #### Detailed identification report
 
 The [HTML report design guide](docs/HTML-REPORT-DESIGN.md) documents the page/card outline, abbreviations, ID rules, typography, semantic colors, progressive disclosure and design rationale for both report levels.
@@ -279,7 +281,7 @@ The console table is built for copying a selector:
 | `ID/PREFIX` | A copy-ready selector. Local chats show a unique ID prefix. Verified agent chats show a unique prefix of their native UUID. Rows that can't be exported show `-`. |
 | `see [n]` | A selector longer than 36 characters, such as a qualified SDK key, prints in a numbered note under the table. |
 | Sub-agents | Hidden by default. A line above the table counts them, and the parent title gets `(+N sub)`. The count line says that parent exports include sub-agent conversations. Pass `--subagents` to list child rows. |
-| `--find <text>` | Shows only rows whose title, ID or selector contains the text (case-insensitive). |
+| `--find <text>` | Shows only rows whose title, ID, selector, client, workspace, or first or last prompt contains the text (case-insensitive). |
 | Dimming | In a color terminal, unresolved rows and `unknown` cells are dimmed. `NO_COLOR` or redirected output turns this off. |
 | Types | `VS Code chat`, `VS Code Agent Host chat`, `Copilot CLI session`, `Sub-agent`, `External` or `Unknown`. |
 | Status | `✅` verified, `❓` unresolved, `❌` unsupported, `⚠ +N` ambiguous child scopes (the parent still works), `📁` exact Local path required, and `⏭` ignored. |
