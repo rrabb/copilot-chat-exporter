@@ -1,4 +1,5 @@
 import { escapeHtml, pathLink, sourceDetails, chartRows, storageGuideHtml } from './listing-html.ts';
+import { redactText } from '../redaction.ts';
 import type { SessionOccurrence } from './sources.ts';
 import type { ConversationGroup, SessionListingOptions } from './listing-model.ts';
 import { UUID, localWorkspaceCounts, sessionType } from './listing-model.ts';
@@ -97,7 +98,7 @@ export function formatSessionListingHtml (
     const firstPrompt = rich.firstPrompt.value;
     const rowText = [sessionType(session), typeLabel, selector, session.sessionId, title, status, promptCount,
       localDateCell(group.createdTimestamp), localDateCell(group.activityTimestamp), firstPrompt ?? '', rich.workspace.value ?? ''].join(' ');
-    return `<tr data-type="${escapeHtml(sessionType(session))}" data-details="${detailsId}" data-status="${escapeHtml(status)}" data-search="${escapeHtml(rowText.toLocaleLowerCase())}">
+    return `<tr data-type="${escapeHtml(sessionType(session))}" data-details="${detailsId}" data-status="${escapeHtml(status)}" data-workspace="${escapeHtml(JSON.stringify(rich.workspace.value === null ? null : redactText(rich.workspace.value).text))}" data-search="${escapeHtml(rowText.toLocaleLowerCase())}">
       <td class="datetime" data-timestamp="${group.createdTimestamp ?? ''}">${escapeHtml(localDateCell(group.createdTimestamp))}</td>
       <td class="datetime" data-timestamp="${group.activityTimestamp ?? ''}">${escapeHtml(localDateCell(group.activityTimestamp))}</td>
       <td class="numeric"><strong>${escapeHtml(promptCount)}</strong></td>
@@ -114,6 +115,13 @@ export function formatSessionListingHtml (
     throw new Error('Listing report generatedAt must be a valid timestamp.');
   const typeOptions = [...new Set(shown.map((group) => sessionType(group.representative)))].sort();
   const statusOptions = [...new Set(shown.map(listingStatus))].sort();
+  const workspaceCounts = new Map<string, number>();
+  for (const group of shown) {
+    const workspace = metadata.get(group.key)!.workspace.value ?? '';
+    workspaceCounts.set(workspace, (workspaceCounts.get(workspace) ?? 0) + 1);
+  }
+  const workspaceOptions = [...workspaceCounts].sort((left, right) =>
+    right[1] - left[1] || (left[0] || '(no workspace)').localeCompare(right[0] || '(no workspace)', undefined, { sensitivity: 'base' }));
   const summary = listingScopeBanner(selection, options);
 
   return `<!doctype html>
@@ -142,7 +150,7 @@ export function formatSessionListingHtml (
 <div class="panel"><h2>Backing status</h2><p class="caption">Conversations after matching duplicate source entries, not physical files.</p>${chartRows(statuses, shown.length, (value) => value.replace('ignored: ', 'Hidden: ')) || '<p>No rows discovered.</p>'}</div>
 <div class="panel"><h2>Chat types</h2><p class="caption">Type names the client item. Source storage and discovery route remain in each row's source details.</p>${chartRows(types, shown.length, typeLabel) || '<p>No rows discovered.</p>'}</div>
 </section>
-<section class="panel"><h2>Find a session</h2><div class="controls"><label for="search">Search</label><input id="search" type="search" placeholder="Title, first prompt, workspace, ID, type, status"><label for="type-filter">Type</label><select id="type-filter"><option value="">All types</option>${typeOptions.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(typeLabel(type))}</option>`).join('')}</select><label for="status-filter">Status</label><select id="status-filter"><option value="">All statuses</option>${statusOptions.map((status) => `<option>${escapeHtml(status)}</option>`).join('')}</select><button id="reset" type="button">Reset filters</button><span id="row-count" aria-live="polite">${shown.length} rows</span></div><p class="caption">Select/copy a verified Local ID prefix for export. Rows marked “path required” show the exact journal path in their details. File links point to recorded or expected local locations; they do not confirm that a path still exists. Your browser may restrict opening local files.</p></section>
+<section class="panel"><h2>Find a session</h2><div class="controls"><label for="search">Search</label><input id="search" type="search" placeholder="Title, first prompt, workspace, ID, type, status"><label for="type-filter">Type</label><select id="type-filter"><option value="">All types</option>${typeOptions.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(typeLabel(type))}</option>`).join('')}</select><label for="status-filter">Status</label><select id="status-filter"><option value="">All statuses</option>${statusOptions.map((status) => `<option>${escapeHtml(status)}</option>`).join('')}</select><label for="workspace-filter">Workspace</label><select id="workspace-filter"><option value="">All workspaces</option>${workspaceOptions.map(([workspace, count]) => `<option value="${escapeHtml(JSON.stringify(workspace ? redactText(workspace).text : null))}">${escapeHtml(workspace ? redactText(workspace).text : '(no workspace)')} (${count})</option>`).join('')}</select><button id="reset" type="button">Reset filters</button><span id="row-count" aria-live="polite">${shown.length} rows</span></div><p class="caption">Select/copy a verified Local ID prefix for export. Rows marked “path required” show the exact journal path in their details. File links point to recorded or expected local locations; they do not confirm that a path still exists. Your browser may restrict opening local files.</p></section>
 <section class="panel"><h2>Sessions</h2><div class="table-wrap"><table id="sessions"><thead><tr>${[['created','Created'],['updated','Updated'],['prompts','Prompts'],['type','Type'],['selector','ID / selector'],['title','Title'],['status','Backing / visibility']].map(([key,label]) => `<th scope="col"><button type="button" data-sort="${key}">${label} ↕</button></th>`).join('')}</tr></thead><tbody>${tableRows || '<tr><td colspan="7" class="empty">No sessions match the selected listing options.</td></tr>'}</tbody></table></div></section>
 ${storageGuideHtml}
 <details class="guide" id="ignored-sessions"><summary>Excluded sessions (${excludedCount})</summary><div class="guide-content"><p>Excluded conversations aren't embedded in this report. Use --show-ignored or loosen the requested filters to include them.</p></div></details>
@@ -150,7 +158,7 @@ ${storageGuideHtml}
 </main>
 <script>
 (() => {
-  const table=document.querySelector('#sessions'), body=table.tBodies[0], rows=[...body.rows].filter(row=>row.dataset.search!==undefined), search=document.querySelector('#search'), type=document.querySelector('#type-filter'), status=document.querySelector('#status-filter'), counter=document.querySelector('#row-count');
+  const table=document.querySelector('#sessions'), body=table.tBodies[0], rows=[...body.rows].filter(row=>row.dataset.search!==undefined), search=document.querySelector('#search'), type=document.querySelector('#type-filter'), status=document.querySelector('#status-filter'), workspace=document.querySelector('#workspace-filter'), counter=document.querySelector('#row-count');
   const panels=new Map();
   for(const button of document.querySelectorAll('button.source-toggle')){
     const panel=document.getElementById(button.getAttribute('aria-controls')),details=panel.querySelector('details'),close=panel.querySelector('.source-close');
@@ -160,8 +168,8 @@ ${storageGuideHtml}
     button.addEventListener('click',()=>toggle(!details.open));
     close.addEventListener('click',()=>{toggle(false);button.focus();});
   }
-  const apply=()=>{let count=0;for(const row of rows){const match=(!search.value||row.dataset.search.includes(search.value.toLocaleLowerCase()))&&(!type.value||row.dataset.type===type.value)&&(!status.value||row.dataset.status===status.value);row.hidden=!match;const entry=panels.get(row.dataset.details);entry.panel.hidden=!match||!entry.details.open;if(match)count+=1;}counter.textContent=count+' of '+rows.length+' rows';};
-  search.addEventListener('input',apply);type.addEventListener('change',apply);status.addEventListener('change',apply);document.querySelector('#reset').addEventListener('click',()=>{search.value='';type.value='';status.value='';apply();});
+  const apply=()=>{let count=0;for(const row of rows){const match=(!search.value||row.dataset.search.includes(search.value.toLocaleLowerCase()))&&(!type.value||row.dataset.type===type.value)&&(!status.value||row.dataset.status===status.value)&&(!workspace||!workspace.value||row.dataset.workspace===workspace.value);row.hidden=!match;const entry=panels.get(row.dataset.details);entry.panel.hidden=!match||!entry.details.open;if(match)count+=1;}counter.textContent=count+' of '+rows.length+' rows';};
+  search.addEventListener('input',apply);type.addEventListener('change',apply);status.addEventListener('change',apply);workspace?.addEventListener('change',apply);document.querySelector('#reset').addEventListener('click',()=>{search.value='';type.value='';status.value='';if(workspace)workspace.value='';apply();});
   for(const button of table.querySelectorAll('th button[data-sort]'))button.addEventListener('click',()=>{const key=button.dataset.sort,index=[...button.closest('tr').cells].indexOf(button.closest('th'));const direction=button.dataset.direction==='asc'?'desc':'asc';button.dataset.direction=direction;const sorted=[...rows].sort((a,b)=>{const dates=key==='created'||key==='updated',x=dates?a.cells[index].dataset.timestamp:a.cells[index].innerText.trim(),y=dates?b.cells[index].dataset.timestamp:b.cells[index].innerText.trim(),xu=!x||x==='unknown',yu=!y||y==='unknown';if(xu||yu)return xu?(yu?0:1):-1;const cmp=dates||key==='prompts'?Number(x)-Number(y):x.localeCompare(y,undefined,{numeric:true,sensitivity:'base'});return direction==='asc'?cmp:-cmp;});for(const row of sorted)body.append(row,panels.get(row.dataset.details).panel);rows.splice(0,rows.length,...sorted);apply();});
   for(const button of document.querySelectorAll('button.copy'))button.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(button.dataset.copy);button.textContent='Copied';setTimeout(()=>button.textContent='Copy',1200);}catch{button.textContent='Select text';}});
   const guide=document.querySelector('#storage-guide'),openGuide=()=>{if(location.hash==='#storage-guide')guide.open=true;};document.querySelector('[data-open-guide]').addEventListener('click',()=>{guide.open=true;});window.addEventListener('hashchange',openGuide);openGuide();

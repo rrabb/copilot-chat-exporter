@@ -95,6 +95,7 @@ export function listingScopeObject (selection: ListingSelection, options: Sessio
     banner: listingScopeBanner(selection, options),
     filters: {
       sort: selection.sort,
+      groupBy: options.groupBy ?? null,
       dateField: selection.dateField,
       limit: selection.limit,
       since: options.since ?? null,

@@ -246,3 +246,19 @@ test('detailed output applies shared filters and shows selection date basis with
   assert.match(html, /Included title/u);
   assert.doesNotMatch(html, /Excluded secret title/u);
 });
+
+
+test('detailed HTML workspace filter escapes labels and exposes exact match hooks', () => {
+  const malicious = 'file:///C:/A&B/<unsafe> workspace';
+  const row = detailedOccurrence('workspace-filter', { provenance: {
+    userDataRoot: 'C:\\Code', workspaceStoragePath: 'C:\\Code\\workspace-filter',
+    workspaceIdentity: { kind: 'folder', uri: malicious },
+  } });
+  const html = formatDetailedSessionListingHtml([row], new Map([[row.occurrenceId, detailedEvidence()]]), {}, '2026-12-08T19:00:00Z');
+
+  assert.match(html, /id="workspace" data-filter/u);
+  assert.match(html, /A&amp;B\/&lt;unsafe&gt; workspace \(1\)/u);
+  assert.doesNotMatch(html, /<unsafe> workspace \(1\)/u);
+  assert.match(html, /data-workspace="&quot;file:\/\/\/C:\/A&amp;B\/&lt;unsafe&gt; workspace&quot;"/u);
+  assert.match(html, /if\(workspace && workspace\.value && row\.dataset\.workspace!==workspace\.value\) return false/u);
+});

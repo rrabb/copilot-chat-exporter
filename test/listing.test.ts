@@ -10,6 +10,7 @@ import { LISTING_CSV_COLUMNS, formatListingCsv, formatListingJson, listingConver
 import type { SessionOccurrence } from '../src/session/sources.ts';
 import type { ListingConversationOutput } from '../src/session/listing-output.ts';
 import { detailedEvidence } from './detailed-listing-fixture.ts';
+import { LISTING_GROUP_CSV_COLUMNS, formatListingGroups, formatListingGroupsJson, listingWorkspaceGroups } from '../src/session/listing-groups.ts';
 import { listingMetadata } from '../src/session/listing-metadata.ts';
 
 function localOccurrence (
@@ -765,3 +766,69 @@ function parseCsv (text: string): string[][] {
   }
   return rows;
 }
+
+
+test('workspace groups count unknown sizes, sort by activity and put no-workspace last', () => {
+  const alpha = localOccurrence('alpha', { activityTimestamp: 40 });
+  const alphaSecond = localOccurrence('alpha-second', { activityTimestamp: 30, provider: 'agent-host' });
+  const beta = localOccurrence('beta', { activityTimestamp: 50, provider: 'copilot-cli' });
+  const unknown = localOccurrence('unknown-workspace', { activityTimestamp: 60, provider: 'copilot-app' });
+  const workspaceEvidence = (workspace: string) => detailedEvidence({ bytes: 500, context: [
+    { field: 'cwd', value: workspace, source: 'workspace.yaml' },
+  ] });
+  const evidence = new Map([
+    [alpha.occurrenceId, workspaceEvidence('C:\\Projects\\alpha')],
+    [alphaSecond.occurrenceId, workspaceEvidence('C:\\Projects\\alpha')],
+    [beta.occurrenceId, workspaceEvidence('C:\\Projects\\beta')],
+    [unknown.occurrenceId, detailedEvidence({ bytes: null })],
+  ]);
+  evidence.set(alphaSecond.occurrenceId, detailedEvidence({ bytes: 0, context: [
+    { field: 'cwd', value: 'C:\\Projects\\alpha', source: 'workspace.yaml' },
+  ] }));
+  const selection = selectListingSessions([alpha, alphaSecond, beta, unknown], {}, evidence);
+  const groups = listingWorkspaceGroups(selection);
+
+  assert.deepEqual(groups.map((group) => group.workspace), ['C:\\Projects\\beta', 'C:\\Projects\\alpha', '(no workspace)']);
+  assert.equal(groups[1]!.chatCount, 2);
+  assert.equal(groups[1]!.totalSizeBytes, 500);
+  assert.equal(groups[1]!.clientCounts['vscode-local'], 1);
+  assert.equal(groups[1]!.clientCounts['vscode-agent-host'], 1);
+  assert.equal(groups[2]!.unknownSizeCount, 1);
+  assert.equal(groups[2]!.lastActivity, new Date(60).toISOString());
+  assert.match(formatListingGroups(selection), /group summary replaces the chat rows/u);
+});
+
+test('workspace group JSON has stable group fields and grouped scope', () => {
+  const row = localOccurrence('json-group');
+  const selection = selectListingSessions([row], { groupBy: 'workspace', limit: 1 });
+  const parsed = JSON.parse(formatListingGroupsJson(selection, { groupBy: 'workspace', limit: 1 }));
+
+  assert.deepEqual(Object.keys(parsed), ['scope', 'groups']);
+  assert.equal(parsed.scope.filters.groupBy, 'workspace');
+  assert.deepEqual(Object.keys(parsed.groups[0]), [
+    'workspace', 'chatCount', 'totalSizeBytes', 'unknownSizeCount', 'incompleteSizeCount',
+    'lastActivity', 'clientCounts',
+  ]);
+  assert.deepEqual(Object.keys(parsed.groups[0].clientCounts), LISTING_GROUP_CSV_COLUMNS.slice(6));
+  assert.equal(parsed.groups[0].workspace, '(no workspace)');
+  assert.equal(parsed.groups[0].chatCount, 1);
+  assert.equal(parsed.groups[0].clientCounts['vscode-local'], 1);
+});
+
+
+test('basic HTML workspace filter escapes labels and combines with existing filters', () => {
+  const malicious = 'file:///C:/A&B/<unsafe> workspace';
+  const known = localOccurrence('known-workspace', { provenance: {
+    userDataRoot: 'C:\\Code', workspaceStoragePath: 'C:\\Code\\known',
+    workspaceIdentity: { kind: 'folder', uri: malicious },
+  } });
+  const unknown = localOccurrence('missing-workspace');
+  const html = formatSessionListingHtml([known, unknown]);
+
+  assert.match(html, /id="workspace-filter"/u);
+  assert.match(html, /A&amp;B\/&lt;unsafe&gt; workspace \(1\)/u);
+  assert.doesNotMatch(html, /<unsafe> workspace/u);
+  assert.match(html, /\(no workspace\) \(1\)/u);
+  assert.match(html, /row\.dataset\.workspace===workspace\.value/u);
+  assert.match(html, /&&\(!status\.value\|\|row\.dataset\.status===status\.value\)&&\(!workspace/u);
+});

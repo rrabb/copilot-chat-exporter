@@ -78,6 +78,7 @@ test('no arguments is valid: it means listing, never implicit export', () => {
     archived: false,
     active: false,
     format: 'text',
+    groupBy: null,
     clients: [],
     kinds: [],
     workspaces: [],
@@ -357,6 +358,13 @@ test('workspace, size, exportability and open options parse and validate', () =>
   assert.match(err(['session-id', '--exportable']), /only when listing/u);
 });
 
+
+test('listing grouping accepts only workspace', () => {
+  assert.equal(ok(['--group-by', 'workspace']).groupBy, 'workspace');
+  assert.equal(ok(['--group-by', 'WORKSPACE']).groupBy, 'workspace');
+  assert.match(err(['--group-by', 'client']), /Valid values: workspace/u);
+  assert.match(err(['--group-by']), /--group-by workspace/u);
+});
 
 test('listing sort, archive state and terminal format parse and validate', () => {
   const parsed = ok(['--sort', 'size', '--archived', '--format', 'csv']);

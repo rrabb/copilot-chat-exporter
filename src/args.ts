@@ -23,6 +23,7 @@ export interface CliOptions {
   archived: boolean;
   active: boolean;
   format: 'text' | 'json' | 'csv';
+  groupBy: 'workspace' | null;
   clients: string[];
   kinds: string[];
   workspaces: string[];
@@ -92,6 +93,7 @@ const VALUE_FLAGS: Record<string, string> = {
   '--date-field': '--date-field updated|created',
   '--sort': '--sort updated|created|size|turns',
   '--format': '--format text|json|csv',
+  '--group-by': '--group-by workspace',
   '--client': '--client <value[,value]>',
   '--kind': '--kind <value[,value]>',
   '--workspace': '--workspace <text[,text]>',
@@ -192,6 +194,9 @@ export function parseArgs (argv: string[]): ParsedArgs {
   const format = (values.get('--format') ?? 'text').toLowerCase();
   if (format !== 'text' && format !== 'json' && format !== 'csv')
     return { ok: false, error: 'Usage: --format text|json|csv' };
+  const groupBy = values.get('--group-by')?.toLowerCase();
+  if (groupBy !== undefined && groupBy !== 'workspace')
+    return { ok: false, error: 'Unknown --group-by value. Valid values: workspace.' };
   if (booleans.has('--archived') && booleans.has('--active'))
     return { ok: false, error: '--archived cannot be combined with --active.' };
   const clients = csvValues('--client');
@@ -245,7 +250,7 @@ export function parseArgs (argv: string[]): ParsedArgs {
     return { ok: false, error: '--info --current accepts no session positional.' };
   if ((booleans.has('--show-ignored') || booleans.has('--last25') || booleans.has('--full-ids')
     || booleans.has('--subagents') || values.has('--find') || values.has('--limit') || values.has('--since') || values.has('--until')
-    || values.has('--past') || values.has('--date-field') || values.has('--sort') || values.has('--format')
+    || values.has('--past') || values.has('--date-field') || values.has('--sort') || values.has('--format') || values.has('--group-by')
     || booleans.has('--archived') || booleans.has('--active') || values.has('--client') || values.has('--kind') || values.has('--workspace')
     || values.has('--min-size') || values.has('--max-size') || booleans.has('--exportable') || booleans.has('--not-exportable')
     || booleans.has('--open') || values.has('--report-dir') || booleans.has('--no-html') || booleans.has('--detailed') || booleans.has('--compressed') || values.has('--compression') || values.has('--html-output')) && !listRequested)
@@ -305,6 +310,7 @@ export function parseArgs (argv: string[]): ParsedArgs {
       archived: booleans.has('--archived'),
       active: booleans.has('--active'),
       format: format as CliOptions['format'],
+      groupBy: (groupBy ?? null) as CliOptions['groupBy'],
       clients: values.has('--client') ? clients : [],
       kinds: values.has('--kind') ? kinds : [],
       workspaces: values.has('--workspace') ? workspaces : [],
@@ -362,6 +368,7 @@ Listing:
   --sort updated|created|size|turns Sort before --limit (default: updated, descending)
   --archived / --active          Filter by known archive state; unknown rows match neither
   --format text|json|csv         Choose terminal output (default: text)
+  --group-by workspace           Summarize selected conversations by workspace
   --client <value[,value]>       Filter by normalized client
   --kind <value[,value]>         Filter by normalized item kind
   --workspace <text[,text]>      Match workspace, project or branch (repeatable)

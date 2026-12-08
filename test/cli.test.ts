@@ -65,6 +65,24 @@ test('machine listing formats keep stdout clean and diagnostics on stderr', asyn
   assert.doesNotMatch(csv.stdout, /VS Code user-data root:|\u001b\[/u);
 });
 
+test('grouped listing writes group records and report files', async (context) => {
+  const { home, invoke } = await fixture(context);
+  const directory = path.join(home, 'grouped');
+  const result = invoke('--list', '--group-by', 'workspace', '--limit', '2', '--report-dir', directory);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok((await fs.readdir(directory)).includes('groups.json'));
+  assert.ok((await fs.readdir(directory)).includes('groups.csv'));
+  const grouped = JSON.parse(await fs.readFile(path.join(directory, 'groups.json'), 'utf8'));
+  assert.deepEqual(Object.keys(grouped), ['scope', 'groups']);
+  assert.equal(grouped.groups.reduce((sum: number, group: { chatCount: number }) => sum + group.chatCount, 0), 2);
+  assert.match(await fs.readFile(path.join(directory, 'terminal.txt'), 'utf8'), /group summary replaces the chat rows/u);
+  assert.match(await fs.readFile(path.join(directory, 'groups.csv'), 'utf8'), /^workspace,chatCount,totalSizeBytes/u);
+
+  const machine = invoke('--list', '--group-by', 'workspace', '--format', 'json', '--limit', '1', '--no-html');
+  assert.equal(machine.status, 0, machine.stderr);
+  assert.ok('groups' in JSON.parse(machine.stdout));
+});
+
 test('detailed listing writes only a detailed report while retaining compact console output', async (context) => {
   const { invoke } = await fixture(context);
   const result = invoke('--detailed');

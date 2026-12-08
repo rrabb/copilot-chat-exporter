@@ -28,6 +28,7 @@ import { compressDetailedListingHtml } from './session/compressed-listing.ts';
 import { defaultListingHtmlPath, writeListingHtml, writeListingReportDirectory } from './session/listing-report.ts';
 import { selectListingSessions } from './session/listing-selection.ts';
 import { formatListingCsv, formatListingJson, listingScopeObject } from './session/listing-output.ts';
+import { formatListingGroups, formatListingGroupsCsv, formatListingGroupsJson } from './session/listing-groups.ts';
 import { writeArchive } from './archive-writer.ts';
 import type { CompanionArtifact } from './export-policy.ts';
 import {
@@ -272,7 +273,7 @@ const {
   fullIds: fullIdsMode, subagents: subagentsMode, find: findText, noHtml: noHtmlMode, detailed: detailedMode,
   compression: compressionMode, workspaces, minSize, maxSize,
   exportable: exportableMode, notExportable: notExportableMode, open: openMode,
-  sort, archived: archivedMode, active: activeMode, format: listingFormat,
+  sort, archived: archivedMode, active: activeMode, format: listingFormat, groupBy,
   golden: goldenAction, snapshot: snapshotAction,
   installSkill: installSkillTarget,
   workspaceRoot: workspaceRootArg, outDir: outDirArg, positionals: positionalArgs, htmlOutput: htmlOutputArg, reportDir: reportDirArg,
@@ -414,6 +415,7 @@ try {
       ...(exportableMode ? { exportable: true } : notExportableMode ? { exportable: false } : {}),
       dateField,
       sort,
+      ...(groupBy === null ? {} : { groupBy }),
       ...(archivedMode ? { archived: true } : activeMode ? { archived: false } : {}),
       clients,
       kinds,
@@ -442,7 +444,9 @@ try {
     const evidenceMs = selectionEvidenceMs + performance.now() - evidenceStarted;
     const renderEvidence = evidence ?? selectionEvidence;
     const renderStarted = performance.now();
-    const terminal = formatSessionListing(inventory.occurrences, listingOptions, renderEvidence, selection);
+    const terminal = groupBy === 'workspace'
+      ? formatListingGroups(selection, listingOptions)
+      : formatSessionListing(inventory.occurrences, listingOptions, renderEvidence, selection);
     const regularHtml = reportDirArg === null ? null
       : formatSessionListingHtml(inventory.occurrences, listingOptions, generatedAt.toISOString(), renderEvidence, selection);
     const detailedHtml = reportDirArg === null ? null
@@ -468,6 +472,8 @@ try {
     const renderMs = performance.now() - renderStarted;
     const conversationsJson = formatListingJson(selection, listingOptions);
     const conversationsCsv = formatListingCsv(selection, listingOptions);
+    const groupsJson = groupBy === null ? undefined : formatListingGroupsJson(selection, listingOptions);
+    const groupsCsv = groupBy === null ? undefined : formatListingGroupsCsv(selection);
     if (reportDirArg !== null) {
       const writeStarted = performance.now();
       const basis = Object.fromEntries(selection.selectedGroups.map((group) => [group.key,
@@ -479,7 +485,7 @@ try {
         generatedAt: generatedAt.toISOString(),
         userDataRoot: inventory.userDataRoot,
         flags: {
-          limit, since, until, past, dateField, sort, format: listingFormat,
+          limit, since, until, past, dateField, sort, format: listingFormat, groupBy,
           archived: archivedMode, active: activeMode, clients, kinds, workspaces, minSize, maxSize,
           exportable: exportableMode, notExportable: notExportableMode, open: openMode, find: findText,
           last25: last25Mode, showIgnored: showIgnoredMode, subagents: subagentsMode, fullIds: fullIdsMode,
@@ -495,6 +501,7 @@ try {
       const result = await writeListingReportDirectory(reportDirArg, {
         terminal: `VS Code user-data root: ${inventory.userDataRoot}\n\n${terminal}\n`,
         regularHtml: regularHtml!, detailedHtml: detailedHtml!, manifest, conversationsJson, conversationsCsv,
+        groupsJson, groupsCsv,
       }, overwriteMode, [inventory.userDataRoot]);
       const totalWriteMs = performance.now() - writeStarted;
       openPath = path.join(result.directory, 'regular.html');
@@ -508,9 +515,9 @@ try {
     const log = machine ? console.error : console.log;
     log(`VS Code user-data root: ${inventory.userDataRoot}\n`);
     if (listingFormat === 'json')
-      console.log(conversationsJson.trimEnd());
+      console.log((groupsJson ?? conversationsJson).trimEnd());
     else if (listingFormat === 'csv')
-      console.log(conversationsCsv.trimEnd());
+      console.log((groupsCsv ?? conversationsCsv).trimEnd());
     else
       console.log(terminal);
     detailedMode && noHtmlMode && console.warn('Invalid flag combination: --detailed requests an HTML report but --no-html suppresses it. Only the compact console listing was produced.');

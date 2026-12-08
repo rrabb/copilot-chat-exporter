@@ -97,6 +97,8 @@ export interface ListingReportBundle {
   manifest: string;
   conversationsJson: string;
   conversationsCsv: string;
+  groupsJson?: string;
+  groupsCsv?: string;
 }
 
 function insideOrEqual (root: string, candidate: string): boolean {
@@ -144,14 +146,16 @@ export async function writeListingReportDirectory (
   const destination = await assertSafeListingReportDirectory(directory, nativeRoots);
   await fs.mkdir(destination, { recursive: true });
   await rejectReportLinks(destination);
-  const files = [
+  const files: [string, string][] = [
     ['terminal.txt', bundle.terminal],
     ['regular.html', bundle.regularHtml],
     ['detailed.html', bundle.detailedHtml],
     ['manifest.json', bundle.manifest],
     ['conversations.json', bundle.conversationsJson],
     ['conversations.csv', bundle.conversationsCsv],
-  ] as const;
+  ];
+  if (bundle.groupsJson !== undefined && bundle.groupsCsv !== undefined)
+    files.push(['groups.json', bundle.groupsJson], ['groups.csv', bundle.groupsCsv]);
   if (!overwrite) {
     for (const [name] of files) {
       try {
