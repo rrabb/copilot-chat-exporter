@@ -88,7 +88,7 @@ function backingId (value: string) {
 
 interface Backing { id: string; evidence: string[]; warnings: string[] }
 
-interface WorkspaceClientMetadata {
+export interface WorkspaceClientMetadata {
   idMatched: boolean;
   createdByClient: SessionClient | null;
   lastUsedByClient: SessionClient | null;
@@ -105,7 +105,7 @@ function normalizedClient (value: string | undefined): SessionClient | null {
   return null;
 }
 
-async function workspaceClientMetadata (
+export async function workspaceClientMetadata (
   home: string, id: string, strict: boolean,
 ): Promise<WorkspaceClientMetadata> {
   const scopeRoot = path.join(home, 'session-state');

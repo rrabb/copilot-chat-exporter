@@ -10,6 +10,7 @@ import type { ProviderResolverOptions } from './provider-sources.ts';
 import { occurrenceId } from './occurrence.ts';
 import { listJournalFiles } from './journal-files.ts';
 import { setSessionSourceFields } from './session-source-metadata.ts';
+import { discoverCopilotAppCatalog } from './app-catalog.ts';
 import type {
   InventoryDiagnostic, SessionOccurrence, SessionProvider,
 } from './sources.ts';
@@ -276,6 +277,9 @@ export async function inventorySessions (userDataRoot: string, options: Provider
     }
   }
   await resolveProviderOccurrences(occurrences, options);
+  const appCatalog = await discoverCopilotAppCatalog(root, occurrences, options);
+  occurrences.push(...appCatalog.occurrences);
+  diagnostics.push(...appCatalog.diagnostics.filter((item) => !diagnostics.includes(item)));
   for (const row of occurrences) {
     if (row.visibility.status === 'included'
       && row.title.trim().toLowerCase() === 'new chat'

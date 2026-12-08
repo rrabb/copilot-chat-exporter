@@ -250,6 +250,7 @@ export async function snapshotUserData (root: string, home = process.env.COPILOT
   await tree(path.join(root, 'agentSessionData'), path.join(userDataRoot, 'agentSessionData'), (file) => path.basename(file) === 'session.db');
   await tree(path.join(home, 'session-state'), path.join(copilotHome, 'session-state'),
     (file) => ['events.jsonl', 'workspace.yaml'].includes(path.basename(file)) && file.split(path.sep).length === 2);
+  await copy(path.join(home, 'data.db'), path.join(copilotHome, 'data.db'));
   await copy(path.join(home, 'session-store.db'), path.join(copilotHome, 'session-store.db'));
   await fs.mkdir(path.join(userDataRoot, 'User'), { recursive: true });
   await fs.mkdir(copilotHome, { recursive: true });

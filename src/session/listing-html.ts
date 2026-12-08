@@ -58,8 +58,8 @@ ${provenance.indexKey ? `<dt>Index key</dt><dd><code>${escapeHtml(provenance.ind
 <dt>Workspace identity</dt><dd>${escapeHtml(identity?.kind ?? 'unknown')} - ${workspaceLink}</dd>
 </dl></section><section class="source-card"><h4>Files / locations</h4><dl class="source-fields">
 ${backing.status === 'verified' ? `<dt>${backing.source.kind === 'local-journal' ? 'Journal JSONL' : 'SDK events JSONL'}</dt><dd>${pathLink(backing.source.path)}</dd>` : `<dt>Backing issue</dt><dd>${escapeHtml(backing.reason)}</dd>`}
-<dt>${emptyWindow ? 'Global storage' : 'Workspace storage'}</dt><dd>${pathLink(provenance.workspaceStoragePath)}</dd>
-${emptyWindow ? '' : `<dt>Workspace metadata</dt><dd>${pathLink(path.join(provenance.workspaceStoragePath, 'workspace.json'))}</dd>`}
+${item.appCatalog ? `<dt>Copilot app catalog entry</dt><dd>${pathLink(item.appCatalog.databasePath)}</dd>` : `<dt>${emptyWindow ? 'Global storage' : 'Workspace storage'}</dt><dd>${pathLink(provenance.workspaceStoragePath)}</dd>`}
+${item.appCatalog || emptyWindow ? '' : `<dt>Workspace metadata</dt><dd>${pathLink(path.join(provenance.workspaceStoragePath, 'workspace.json'))}</dd>`}
 <dt>User-data root</dt><dd>${pathLink(provenance.userDataRoot)}</dd>
 ${provenance.indexKey ? `<dt>Index database</dt><dd>${pathLink(path.join(provenance.workspaceStoragePath, 'state.vscdb'))}</dd>` : ''}
 </dl></section><section class="source-card"><h4>Source model</h4><p class="caption"><strong>${escapeHtml(listingSourceLabel(item))}</strong></p><dl class="source-fields">${sourceFields}</dl></section></div>

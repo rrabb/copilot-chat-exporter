@@ -213,8 +213,9 @@ export async function collectListingStorage (occurrences: readonly SessionOccurr
     if (!data)
       continue;
     const workspace = row.provenance.workspaceStoragePath;
-    const paths = new Set([path.join(workspace, 'state.vscdb')]);
-    row.provenance.store !== 'empty-window' && paths.add(path.join(workspace, 'workspace.json'));
+    const paths = new Set<string>(row.route === 'app-catalog' && row.appCatalog
+      ? [row.appCatalog.databasePath] : [path.join(workspace, 'state.vscdb')]);
+    row.route !== 'app-catalog' && row.provenance.store !== 'empty-window' && paths.add(path.join(workspace, 'workspace.json'));
     data.artifactLocations.forEach((item) => paths.add(item.path));
     data.artifacts.forEach((item) => paths.add(item.path));
     data.history.path && paths.add(data.history.path);

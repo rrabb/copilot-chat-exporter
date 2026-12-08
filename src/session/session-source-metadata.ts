@@ -171,11 +171,17 @@ function deriveSessionSourceMetadata (row: SessionOccurrence): SessionSourceMeta
   const qualifiedSdkKey = fullSdk
     && (backing.provider === 'agent-host' ? row.sessionId.startsWith('agent-host-copilotcli:/')
       : row.sessionId.startsWith('copilotcli:/'));
+  const catalogSdkSelector = row.route === 'app-catalog' && fullSdk && row.selector;
   const selector = localVerified
     ? {
       value: backing.path, confidence: 'verified' as const, sourceRoute: 'local-journal-validation' as const,
       evidence: 'The exact validated journal path is copyable and collision-safe.',
     }
+    : catalogSdkSelector
+      ? {
+        value: catalogSdkSelector, confidence: 'verified' as const, sourceRoute: 'sdk-event-validation' as const,
+        evidence: 'This catalog row matches a conversation that an existing exact SDK selector resolves to the same backing.',
+      }
     : qualifiedSdkKey && !child && row.selector !== null
       ? {
         value: row.sessionId,

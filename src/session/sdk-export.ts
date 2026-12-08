@@ -168,6 +168,8 @@ export function selectSdkSession (occurrences: readonly SessionOccurrence[], sel
   const matches = new Map<string, SdkSelection>();
   for (const occurrence of occurrences) {
     const backing = occurrence.backing;
+    if (occurrence.route === 'app-catalog' && occurrence.selector === null)
+      continue;
     if (backing.status !== 'verified' || backing.source.kind !== 'sdk-events' || backing.source.scope.kind !== 'main')
       continue;
     const native = occurrence.sessionId.replace(/^.*?:\//u, '').split('#')[0]!.toLowerCase().replaceAll('-', '');

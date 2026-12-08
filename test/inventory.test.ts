@@ -73,7 +73,7 @@ test('corrupt optional databases do not hide journals or their diagnostics', asy
   const { root, workspace } = await fixture(context);
   await journal(workspace);
   await fs.writeFile(path.join(workspace, 'state.vscdb'), 'invalid database');
-  const result = await inventorySessions(root);
+  const result = await inventorySessions(root, { copilotHome: path.join(root, 'copilot') });
   assert.equal(result.occurrences.length, 1);
   assert.equal(result.occurrences[0].backing.status, 'verified');
   assert.ok(result.diagnostics.some((item) => item.path.endsWith('state.vscdb')));
@@ -86,15 +86,15 @@ test('workspace metadata retains folder and multi-root identities without guessi
   index(workspace, {});
   const metadataPath = path.join(workspace, 'workspace.json');
   await fs.writeFile(metadataPath, JSON.stringify({ folder: 'file:///C:/Projects/My%20Project' }));
-  const folder = await inventorySessions(root);
+  const folder = await inventorySessions(root, { copilotHome: path.join(root, 'copilot') });
   assert.deepEqual(folder.occurrences[0].provenance.workspaceIdentity,
     { kind: 'folder', uri: 'file:///C:/Projects/My%20Project' });
   await fs.writeFile(metadataPath, JSON.stringify({ workspace: 'file:///C:/Projects/team.code-workspace' }));
-  const multi = await inventorySessions(root);
+  const multi = await inventorySessions(root, { copilotHome: path.join(root, 'copilot') });
   assert.deepEqual(multi.occurrences[0].provenance.workspaceIdentity,
     { kind: 'workspace', uri: 'file:///C:/Projects/team.code-workspace' });
   await fs.writeFile(metadataPath, JSON.stringify({ folder: 'file:///bad%XX' }));
-  const invalid = await inventorySessions(root);
+  const invalid = await inventorySessions(root, { copilotHome: path.join(root, 'copilot') });
   assert.equal(invalid.occurrences[0].provenance.workspaceIdentity, undefined);
   assert.equal(invalid.occurrences[0].backing.status, 'verified');
   assert.ok(invalid.diagnostics.some((item) => item.path === metadataPath && item.category === 'invalid-data'));
@@ -106,7 +106,7 @@ test('unreadable/unsupported journals remain included unresolved rows', async (c
   await fs.writeFile(path.join(workspace, 'chatSessions', `${TWO}.jsonl`), JSON.stringify({
     kind: 0, v: { version: 999, requests: [] },
   }));
-  const result = await inventorySessions(root);
+  const result = await inventorySessions(root, { copilotHome: path.join(root, 'copilot') });
   assert.equal(result.occurrences.length, 2);
   for (const row of result.occurrences) {
     assert.equal(row.backing.status, 'unresolved');
@@ -121,7 +121,7 @@ test('duplicate IDs retain separate workspace occurrences and exact provenance',
   await fs.mkdir(path.join(second, 'chatSessions'), { recursive: true });
   await journal(workspace);
   await journal(second);
-  const result = await inventorySessions(root);
+  const result = await inventorySessions(root, { copilotHome: path.join(root, 'copilot') });
   assert.equal(result.occurrences.length, 2);
   assert.equal(new Set(result.occurrences.map((row) => row.occurrenceId)).size, 2);
   assert.equal(new Set(result.occurrences.map((row) => row.provenance.workspaceStoragePath)).size, 2);
@@ -133,7 +133,7 @@ test('recorded activity replaces filesystem time when no indexed date exists', a
     requestId: 'request-one', message: { text: 'Question' }, timestamp: 1700000000000,
     responseTimestamp: 1700000001000, response: [{ value: 'Answer' }],
   }]);
-  const row = (await inventorySessions(root)).occurrences[0];
+  const row = (await inventorySessions(root, { copilotHome: path.join(root, 'copilot') })).occurrences[0];
   assert.equal(row.activityTimestamp, 1700000001000);
   assert.equal(row.activitySource, 'journal');
   assert.equal(row.visibility.status, 'included');
@@ -174,13 +174,13 @@ test('a global store with only journals, or only an index, is still inventoried'
   await fs.writeFile(path.join(globalStorage, 'emptyWindowChatSessions', `${ONE}.jsonl`), JSON.stringify({
     kind: 0, v: { version: 3, sessionId: ONE, requests: [] },
   }));
-  const journalOnly = await inventorySessions(root);
+  const journalOnly = await inventorySessions(root, { copilotHome: path.join(root, 'copilot') });
   assert.deepEqual(journalOnly.occurrences.map((row) => row.sessionId), [ONE]);
   assert.equal(journalOnly.occurrences[0].backing.status, 'verified');
   assert.ok(!journalOnly.diagnostics.some((item) => item.path.includes('globalStorage')), 'a missing global database is not noise');
   await fs.rm(path.join(globalStorage, 'emptyWindowChatSessions'), { recursive: true });
   index(globalStorage, { [TWO]: { title: 'Index only' } });
-  const indexOnly = await inventorySessions(root);
+  const indexOnly = await inventorySessions(root, { copilotHome: path.join(root, 'copilot') });
   assert.deepEqual(indexOnly.occurrences.map((row) => row.sessionId), [TWO]);
   assert.equal(indexOnly.occurrences[0].backing.status, 'unresolved');
 });
@@ -193,7 +193,7 @@ test('the legacy no-workspace folder is an ordinary workspace store; transferred
   const transferred = path.join(root, 'User', 'globalStorage', 'transferredChatSessions');
   await fs.mkdir(transferred, { recursive: true });
   await fs.writeFile(path.join(transferred, `${TWO}.jsonl`), JSON.stringify({ kind: 0, v: { version: 3, sessionId: TWO, requests: [] } }));
-  const result = await inventorySessions(root);
+  const result = await inventorySessions(root, { copilotHome: path.join(root, 'copilot') });
   assert.deepEqual(result.occurrences.map((row) => row.sessionId), [ONE]);
   assert.equal(result.occurrences[0].provenance.store, undefined);
   assert.equal(path.basename(result.occurrences[0].provenance.workspaceStoragePath), 'no-workspace');
@@ -201,11 +201,11 @@ test('the legacy no-workspace folder is an ordinary workspace store; transferred
 
 test('inventory does not create absent native directories or databases', async (context) => {
   const { root, workspace } = await fixture(context);
-  await inventorySessions(root);
+  await inventorySessions(root, { copilotHome: path.join(root, 'copilot') });
   await assert.rejects(fs.stat(path.join(workspace, 'state.vscdb')), /ENOENT/);
   const emptyRoot = path.join(root, 'empty-root');
   await fs.mkdir(emptyRoot);
-  const result = await inventorySessions(emptyRoot);
+  const result = await inventorySessions(emptyRoot, { copilotHome: path.join(root, 'copilot') });
   assert.deepEqual(result.occurrences, []);
   assert.equal(result.diagnostics[0].category, 'source-unavailable');
   await assert.rejects(fs.stat(path.join(emptyRoot, 'User')), /ENOENT/);
@@ -215,7 +215,7 @@ test('pending edits in the index prevent an empty-journal classification', async
   const { root, workspace } = await fixture(context);
   await journal(workspace);
   index(workspace, { [ONE]: { hasPendingEdits: true } });
-  const result = await inventorySessions(root);
+  const result = await inventorySessions(root, { copilotHome: path.join(root, 'copilot') });
   assert.equal(result.occurrences[0].visibility.status, 'included');
 });
 
@@ -225,7 +225,7 @@ test('New Chat with unknown creation and prompt count is hidden unless ignored r
     '44444444-4444-4444-8444-444444444444': { title: 'New Chat' },
   });
 
-  const result = await inventorySessions(root);
+  const result = await inventorySessions(root, { copilotHome: path.join(root, 'copilot') });
   assert.equal(result.occurrences.length, 1);
   assert.equal(result.occurrences[0].createdTimestamp, null);
   assert.equal(result.occurrences[0].promptCount, null);
@@ -239,7 +239,7 @@ test('unrecognized operations and incomplete snapshots are not confirmed empty',
   await fs.writeFile(path.join(workspace, 'chatSessions', `${TWO}.jsonl`), JSON.stringify({
     kind: 0, v: { version: 3, sessionId: TWO },
   }));
-  const result = await inventorySessions(root);
+  const result = await inventorySessions(root, { copilotHome: path.join(root, 'copilot') });
   for (const row of result.occurrences) {
     assert.equal(row.backing.status, 'unresolved');
     assert.equal(row.visibility.status, 'included');

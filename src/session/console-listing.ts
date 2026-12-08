@@ -23,8 +23,13 @@ export function formatSessionListing (
   const eligible = groups.filter((group) => group.visibility.status === 'included');
   const ids = shortIds(groups);
   const isChild = (group: ConversationGroup) => sessionType(group.representative) === 'sub-agent';
-  const selectorOf = (group: ConversationGroup) => options.fullIds
-    ? group.representative.sessionId : ids.get(group.key) ?? group.representative.sessionId;
+  const selectorOf = (group: ConversationGroup) => {
+    const appOnly = group.representative.route === 'app-catalog'
+      && !group.occurrences.some((row) => row.selector);
+    if (appOnly)
+      return '-';
+    return options.fullIds ? group.representative.sessionId : ids.get(group.key) ?? group.representative.sessionId;
+  };
   const needle = options.find?.toLowerCase();
   const matches = (group: ConversationGroup) => !needle
     || [group.representative.title, group.representative.sessionId, selectorOf(group), consoleType(group.representative)]
@@ -104,7 +109,7 @@ export function formatSessionListing (
             ? '✅'
             : session.backing.status === 'unsupported' ? '❌' : '❓';
     const children = childCounts.get(session.sessionId) ?? 0;
-    const title = `${session.title || '(untitled)'}${children ? ` (+${children} sub)` : ''}`;
+    const title = `${session.title || '(untitled)'}${session.archived ? ' [archived]' : ''}${children ? ` (+${children} sub)` : ''}`;
     lines.push(renderLine([
       created,
       updated,
@@ -147,7 +152,7 @@ export function formatSessionListing (
   lines.push('A ? in a date or prompt count means unknown, not zero.');
   options.referenceYear !== undefined && lines.push(`Year ${options.referenceYear} is omitted from matching dates; other years use YYMMDD.`);
   lines.push('New Chat rows with unknown creation and prompt count are hidden by default; use --show-ignored to include them.');
-  lines.push('ID/PREFIX is a copy-ready selector. ❓ means no verified source. 📁 means an exact .jsonl path is required.');
+  lines.push('ID/PREFIX is copy-ready except for -. ❓ means no verified source. App-only catalog rows are listing-only until WI-092. 📁 means an exact .jsonl path is required.');
   const root = occurrences[0]?.provenance.userDataRoot;
   const rootArgument = root ? ` --user-data-root "${root}"` : ' --user-data-root <path>';
   lines.push('', `Export: copilot-chat-export <ID/PREFIX> [outputPath]${rootArgument}`);

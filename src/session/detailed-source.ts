@@ -26,6 +26,8 @@ export function storageBytes (bytes: number | null | undefined): string {
 }
 
 export function referenceBasis (row: SessionOccurrence): string {
+  if (row.route === 'app-catalog')
+    return 'Copilot app catalog entry';
   if (row.provenance.indexKey)
     return 'Persisted index entry';
   if (row.parentOccurrenceId)
@@ -47,6 +49,8 @@ function purpose (artifact: StorageArtifact): { purpose: string; impact: string 
     return { purpose: 'Recorded folder or workspace identity for this storage directory.', impact: 'Workspace association becomes unavailable to this tool. Recreation behavior is not verified.' };
   if (name === 'events.jsonl' || /chatSessions[\\/]/u.test(artifact.path))
     return { purpose: 'Backing conversation records. A single SDK file can contain parent, child and peer scopes.', impact: 'Removes this backing content for every scope using this file. Other copies or recovery mechanisms are not established.' };
+  if (name === 'data.db')
+    return { purpose: 'Copilot app catalog: product item type, archive, project and execution metadata.', impact: 'May affect multiple app sessions. Catalog metadata is separate from SDK conversation records.' };
   if (name === 'agent-host.db')
     return { purpose: 'Global Agent Host metadata; identity evidence only where explicitly recorded below.', impact: 'May affect multiple agent sessions. Do not remove a shared database to clean up one chat.' };
   if (name === 'session.db')
@@ -117,6 +121,7 @@ export function renderDetailedSource (
   };
   refs.forEach((row, index) => {
     const data = evidence.get(row.occurrenceId);
+    row.appCatalog && note(`Copilot app catalog: ${row.appCatalog.sessionType}; ${row.appCatalog.archived ? `archived ${row.appCatalog.archivedAt}` : 'not archived'}.`, index, 'info');
     row.backing.status !== 'verified' && note(`${name(row)}: ${row.backing.reason}`, index, 'danger');
     data?.state !== 'read' && note(`Conversation enrichment: ${data?.state ?? 'not collected'}.`, index, 'danger');
     row.diagnostics.forEach((item) => note(`${item.category}: ${item.path}: ${item.description}`, index));
@@ -177,6 +182,14 @@ export function renderDetailedSource (
     add('Activity timestamp', row.activityTimestamp == null ? 'Not recorded' : String(row.activityTimestamp), index);
     add('Visibility', row.visibility.status === 'hidden' ? `hidden: ${row.visibility.reason}` : 'included', index);
     add('Provider', row.provider, index);
+    if (row.appCatalog) {
+      add('Copilot app catalog', row.appCatalog.databasePath, index);
+      add('Copilot app session type', row.appCatalog.sessionType, index);
+      add('Copilot app archived', row.appCatalog.archivedAt ?? 'false', index);
+      row.appCatalog.workspaces.forEach((workspace) => {
+        add('Copilot app workspace', [workspace.workspaceName, workspace.path, workspace.branch, workspace.projectName].filter(Boolean).join(' · '), index);
+      });
+    }
     add('Backing status', row.backing.status, index);
     add('User-data root', row.provenance.userDataRoot, index);
     add('Workspace name', name(row), index);

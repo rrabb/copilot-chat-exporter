@@ -65,7 +65,9 @@ export function formatSessionListingHtml (
     const suggestedSelector = ids.get(group.key) ?? session.sessionId;
     const isPathRequired = session.provider === 'local'
       && ((localCounts.get(session.sessionId) ?? 0) > 1 || suggestedSelector.endsWith('.jsonl'));
-    const selector = options.fullIds || !UUID.test(session.sessionId)
+    const appOnly = session.route === 'app-catalog'
+      && !group.occurrences.some((row) => row.selector);
+    const selector = appOnly ? '-' : options.fullIds || !UUID.test(session.sessionId)
       ? session.sessionId : suggestedSelector;
     const sourcePaths = isPathRequired
       ? group.occurrences.flatMap((item) => item.backing.status === 'verified' && item.backing.source.kind === 'local-journal'
@@ -78,7 +80,7 @@ export function formatSessionListingHtml (
       group.childWarnings > 0 ? `<p>${group.childWarnings} child scope(s) have unresolved identity evidence; the verified parent remains available.</p>` : '',
     ].filter(Boolean).join('');
     const promptCount = group.promptCount === null ? 'unknown' : String(group.promptCount);
-    const title = session.title || '(untitled)';
+    const title = `${session.title || '(untitled)'}${session.archived ? ' [archived]' : ''}`;
     const status = listingStatus(group);
     const typeLabel = listingSourceLabel(session);
     const detailsId = `${tableId}-source-${index}`;

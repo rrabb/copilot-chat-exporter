@@ -31,6 +31,7 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- Listings now read supported GitHub Copilot app `data.db` rows from the resolved Copilot home in read-only mode. They show app chats, agent sessions, projects and app-visible CLI sessions with archive, workspace, branch and availability metadata. Matching SDK backings merge into existing Agent Host or CLI conversations. App-only rows stay visible but remain listing-only (WI-091).
 - `--info <selector>` prints a compact terminal detail view for one Local or agent chat. It now includes:
   - Identity, local activity span, model chain and cancellation or error counts
   - Recorded AI credits, cache use, cost by model and expensive turns

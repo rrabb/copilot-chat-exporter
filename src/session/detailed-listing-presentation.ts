@@ -10,6 +10,7 @@ export function detailedTypeOf (type: string) {
     case 'sub-agent': return { key: 'child', label: 'Sub-agent', icon: '↳' };
     case 'agent': return { key: 'agent', label: 'Agent Host', icon: '🤖' };
     case 'CLI agent': return { key: 'cli', label: 'Copilot CLI', icon: '💻' };
+    case 'app': return { key: 'app', label: 'Copilot app', icon: '📦' };
     case 'external': return { key: 'external', label: 'External', icon: '🌐' };
     default: return { key: 'other', label: 'Other', icon: '📦' };
   }
