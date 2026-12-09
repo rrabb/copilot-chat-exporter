@@ -96,6 +96,8 @@ test('no arguments is valid: it means listing, never implicit export', () => {
     compression: null,
     htmlOutput: null,
     reportDir: null,
+    noCache: false,
+    clearCache: false,
     current: false,
     overwrite: false,
     keepSource: false,
@@ -117,6 +119,7 @@ test('no arguments is valid: it means listing, never implicit export', () => {
     workspaceRoot: null,
     outDir: null,
     userDataRoot: null,
+    sdkEvents: null,
     positionals: [],
   });
 
@@ -147,6 +150,13 @@ test('no arguments is valid: it means listing, never implicit export', () => {
       ['--cache', '--keep-source-on-problem'], ['--list', '--keep-source-on-problem']])
       assert.equal(parseArgs(argv).ok, false, argv.join(' '));
   });
+});
+
+test('listing cache controls are listing-only and mutually exclusive', () => {
+  assert.equal(ok(['--list', '--no-cache']).noCache, true);
+  assert.equal(ok(['--clear-cache']).clearCache, true);
+  assert.match(err(['--list', '--no-cache', '--clear-cache']), /cannot be combined/u);
+  assert.match(err(['session', '--no-cache']), /only when listing/u);
 });
 
 test('compressed HTML is opt-in and requires detailed HTML listing', () => {
@@ -376,4 +386,17 @@ test('listing sort, archive state and terminal format parse and validate', () =>
   assert.match(err(['--archived', '--active']), /cannot be combined/u);
   assert.equal(err(['--sort', 'title']), 'Usage: --sort updated|created|size|turns');
   assert.equal(err(['--format', 'yaml']), 'Usage: --format text|json|csv');
+});
+
+
+test('--sdk-events is a direct-file export source', () => {
+  const direct = ok(['--sdk-events', 'raw-events.jsonl', 'out.md', '--keep-source']);
+  assert.equal(direct.sdkEvents, 'raw-events.jsonl');
+  assert.deepEqual(direct.positionals, ['out.md']);
+  assert.equal(direct.keepSource, true);
+  const verify = ok(['--verify', '--sdk-events', 'raw-events.jsonl', 'out.md']);
+  assert.equal(verify.verify, true);
+  assert.equal(verify.sdkEvents, 'raw-events.jsonl');
+  assert.match(err(['--list', '--sdk-events', 'raw-events.jsonl']), /Choose one action/u);
+  assert.match(err(['--sdk-events', 'raw-events.jsonl', 'one.md', 'two.md']), /one optional output/u);
 });

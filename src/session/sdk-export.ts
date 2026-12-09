@@ -101,7 +101,7 @@ export async function exportSdkScope (source: SdkEventSource, options: SdkExport
 
 export interface SdkSelection { occurrence: SessionOccurrence; source: SdkEventSource }
 
-const SDK_SESSION_KEY_PATTERN = /^(?:agent-host-copilotcli|copilotcli):\/[a-z0-9._~-]+(?:[/#][a-z0-9._~-]+)*$/i;
+const SDK_SESSION_KEY_PATTERN = /^(?:agent-host-copilotcli|copilotcli|copilot-app):\/[a-z0-9._~-]+(?:[/#][a-z0-9._~-]+)*$/i;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface SdkSelectionCheck {
@@ -134,14 +134,19 @@ export function inspectSdkSelection (
     && occurrence.localJournalPath !== undefined
     && bareIdMatch(occurrence.sessionId, selector, qualified));
   const unresolvedSdk = occurrences.filter((occurrence) => {
-    if (occurrence.provider !== 'agent-host' && occurrence.provider !== 'copilot-cli')
+    if (occurrence.provider !== 'agent-host' && occurrence.provider !== 'copilot-cli'
+      && occurrence.provider !== 'copilot-app')
       return false;
     if (occurrence.backing.status === 'verified' && occurrence.backing.source.kind === 'sdk-events')
       return false;
     if (isChildScopeKey(occurrence.sessionId))
       return false;
-    if (qualified)
-      return occurrence.sessionId.toLowerCase() === selector.toLowerCase();
+    if (qualified) {
+      const appKey = occurrence.provider === 'copilot-app' ? `copilot-app:/${occurrence.sessionId}` : null;
+      return occurrence.sessionId.toLowerCase() === selector.toLowerCase()
+        || occurrence.selector?.toLowerCase() === selector.toLowerCase()
+        || appKey?.toLowerCase() === selector.toLowerCase();
+    }
     const native = occurrence.sessionId.replace(/^.*?:\//u, '').split('#')[0]!;
     return bareIdMatch(native, selector, false);
   });
@@ -168,13 +173,12 @@ export function selectSdkSession (occurrences: readonly SessionOccurrence[], sel
   const matches = new Map<string, SdkSelection>();
   for (const occurrence of occurrences) {
     const backing = occurrence.backing;
-    if (occurrence.route === 'app-catalog' && occurrence.selector === null)
-      continue;
     if (backing.status !== 'verified' || backing.source.kind !== 'sdk-events' || backing.source.scope.kind !== 'main')
       continue;
     const native = occurrence.sessionId.replace(/^.*?:\//u, '').split('#')[0]!.toLowerCase().replaceAll('-', '');
     const sdk = backing.source.sessionId.toLowerCase().replaceAll('-', '');
-    const exact = occurrence.sessionId.toLowerCase() === selector.toLowerCase();
+    const exact = occurrence.sessionId.toLowerCase() === selector.toLowerCase()
+      || occurrence.selector?.toLowerCase() === selector.toLowerCase();
     if (exact || (prefix && (native.startsWith(wanted) || sdk.startsWith(wanted))))
       matches.set(`${backing.source.path}|${backing.source.chatIdentity}`, { occurrence, source: backing.source });
   }

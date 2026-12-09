@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { chatDataKey, defaultChat, parseAgentHostIdentity, validStorageId } from './provider-identity.ts';
 import type { AgentHostIdentity } from './provider-identity.ts';
 import { childScopes, eventsInScope, isRecord, readSdkEvents } from './sdk-events.ts';
-import type { SdkEventLog, ChildScopeProblem } from './sdk-events.ts';
+import type { SdkEventLog, ChildScopeProblem, SdkEvent } from './sdk-events.ts';
 import type {
   InventoryDiagnostic, SdkEventSource, SessionClient, SessionOccurrence, SourceProvenance, VerifiedChildScope,
 } from './sources.ts';
@@ -13,6 +13,9 @@ import { occurrenceId } from './occurrence.ts';
 import { inspectSdkSelection } from './sdk-export.ts';
 import { setSessionSourceFields } from './session-source-metadata.ts';
 import type { ListingFileCache } from './listing-file-cache.ts';
+import type { ListingMetadataCache } from './listing-metadata-cache.ts';
+import { createListingFileCache, readListingFile } from './listing-file-cache.ts';
+import { eventLineRanges, isCachedSdkSummary, readCachedPrompt, sdkPromptRange, type CachedSdkScope, type CachedSdkSummary } from './listing-cache-records.ts';
 
 class ProviderScopeError extends Error {
   readonly category: InventoryDiagnostic['category'];
@@ -213,6 +216,8 @@ export interface ProviderResolverOptions {
   fileCache?: ListingFileCache;
   /** Basic listings keep only compact inventory summaries after parsing. */
   retainListingParses?: boolean;
+  /** Persistent numbers-only listing summaries. */
+  listingCache?: ListingMetadataCache;
 }
 export interface ResolvedProviderSource {
   source: SdkEventSource;
@@ -238,6 +243,7 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
   if (!homeArgument.trim())
     throw new Error('copilotHome requires a nonempty directory path.');
   const home = path.resolve(homeArgument);
+  const listingCacheVersion = 102;
   const logs = new Map<string, Promise<{
     sha256: string; producer: string | null; scopes: VerifiedChildScope[];
     activity: Map<string, number | null>;
@@ -264,16 +270,54 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
       result = (async () => {
         const file = path.join(home, 'session-state', id, 'events.jsonl');
         const fingerprint = await fs.stat(file);
-        const read: SdkEventLog = await readSdkEvents(file, id, options.fileCache, options.retainListingParses !== false);
+        const lookup = options.listingCache?.isEnabled() ? await options.listingCache.lookup(file, listingCacheVersion) : null;
+        if (lookup?.mode === 'hit' && isCachedSdkSummary(lookup.data)) {
+          try {
+            const cached = lookup.data;
+            const scopes = cached.scopes.flatMap((scope): VerifiedChildScope[] => scope.agentId === null
+              ? [] : [{ kind: 'subagent', agentId: scope.agentId, parentToolCallId: scope.parentToolCallId!,
+                evidenceRecordIds: scope.evidenceRecordIds }]);
+            const listingPrompts = new Map<string, { first: string | null; last: string | null }>();
+            for (const scope of cached.scopes) {
+              listingPrompts.set(scope.id, {
+                first: await readCachedPrompt(options.listingCache!, file, scope.firstPrompt),
+                last: await readCachedPrompt(options.listingCache!, file, scope.lastPrompt),
+              });
+            }
+            return {
+              sha256: cached.sha256, producer: cached.producer, scopes,
+              activity: new Map(cached.scopes.map((scope) => [scope.id, scope.activityTimestamp])),
+              created: new Map(cached.scopes.map((scope) => [scope.id, scope.createdTimestamp])),
+              promptCounts: new Map(cached.scopes.map((scope) => [scope.id, scope.promptCount])),
+              listingPrompts,
+              confirmedEmpty: new Map(cached.scopes.map((scope) => [scope.id, scope.confirmedEmpty])),
+              childParents: new Map(cached.childParents), childProblems: cached.childProblems.map((problem) => ({
+                ...(problem.toolCallId ? { toolCallId: problem.toolCallId } : {}),
+                reason: problem.code === 'missing-tool-id'
+                  ? 'Subagent start lacks a persisted tool-call identity.'
+                  : 'Subagent tool-call/agent mapping is ambiguous or incomplete.',
+              })),
+              size: fingerprint.size, mtimeMs: fingerprint.mtimeMs,
+            };
+          } catch {
+            options.listingCache!.delete(file, listingCacheVersion);
+          }
+        }
+        lookup?.mode === 'incremental' && options.listingCache?.markIncrementalFallback(listingCacheVersion);
+        const sharedFileCache = options.fileCache ?? createListingFileCache();
+        const read: SdkEventLog = await readSdkEvents(file, id, sharedFileCache, options.retainListingParses !== false);
         const after = await fs.stat(file);
         if (fingerprint.size !== after.size || fingerprint.mtimeMs !== after.mtimeMs)
           throw new Error('SDK backing changed during scope verification; retry.');
+        const bytes = (await readListingFile(sharedFileCache, file)).bytes;
+        const ranges = options.listingCache?.isEnabled() ? eventLineRanges(bytes) : null;
         const { scopes, problems } = childScopes(read.events);
         const activity = new Map<string, number | null>();
         const created = new Map<string, number | null>();
         const promptCounts = new Map<string, number | null>();
         const listingPrompts = new Map<string, { first: string | null; last: string | null }>();
         const confirmedEmpty = new Map<string, boolean>();
+        const cachedScopes: CachedSdkScope[] = [];
         const mainStart = read.events[0];
         const mainCreated = mainStart?.timestamp === undefined ? null : Date.parse(mainStart.timestamp);
         created.set('', Number.isFinite(mainCreated) ? mainCreated : null);
@@ -295,16 +339,23 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
           const hasUnknownContent = userPromptEvents.some((event) => typeof event.data.content !== 'string');
           const recordedPrompts = userPromptEvents.filter((event) => typeof event.data.content === 'string'
             && event.data.content.trim().length > 0).length;
-          promptCounts.set(scopeId, hasUnknownSource || hasUnknownContent ? null
-            : recordedPrompts + (scope.kind === 'subagent' ? 1 : 0));
-          const promptValues = (scope.kind === 'subagent' ? userMessages : userPromptEvents).flatMap((event) =>
-            typeof event.data.content === 'string' && event.data.content.trim() ? [event.data.content.trim()] : []);
+          const count = hasUnknownSource || hasUnknownContent ? null
+            : recordedPrompts + (scope.kind === 'subagent' ? 1 : 0);
+          promptCounts.set(scopeId, count);
+          const promptEvents = (scope.kind === 'subagent' ? userMessages : userPromptEvents)
+            .filter((event) => typeof event.data.content === 'string' && event.data.content.trim());
+          const promptValues = promptEvents.map((event) => String(event.data.content).trim());
+          let taskEvent: SdkEvent | undefined;
+          let task: string | null = null;
           if (scope.kind === 'subagent') {
             const calls = read.events.filter((event) => event.type === 'tool.execution_start'
               && event.data.toolCallId === scope.parentToolCallId);
-            const args = calls.length === 1 && isRecord(calls[0].data.arguments) ? calls[0].data.arguments : {};
-            const task = typeof args.prompt === 'string' && args.prompt.trim() ? args.prompt.trim()
-              : typeof args.task === 'string' && args.task.trim() ? args.task.trim() : null;
+            if (calls.length === 1 && isRecord(calls[0].data.arguments)) {
+              taskEvent = calls[0];
+              const args = calls[0].data.arguments;
+              task = typeof args.prompt === 'string' && args.prompt.trim() ? args.prompt.trim()
+                : typeof args.task === 'string' && args.task.trim() ? args.task.trim() : null;
+            }
             if (task && promptValues[0]?.trim() !== task)
               promptValues.unshift(task);
           }
@@ -319,8 +370,33 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
             'session.start', 'session.model_change', 'session.permissions_changed',
             'session.auto_mode_resolved',
           ]);
-          confirmedEmpty.set(scopeId, scope.kind === 'main' && promptCounts.get(scopeId) === 0
-            && scoped.every((event) => setupEvents.has(event.type)));
+          const empty = scope.kind === 'main' && promptCounts.get(scopeId) === 0
+            && scoped.every((event) => setupEvents.has(event.type));
+          confirmedEmpty.set(scopeId, empty);
+          if (options.listingCache?.isEnabled()) {
+            const firstEvent = task && promptValues[0] === task ? taskEvent : promptEvents[0];
+            const firstKind = firstEvent === taskEvent ? 'sdk-task' : 'sdk-user';
+            const lastEvent = promptEvents.at(-1);
+            const assistant = scoped.filter((event) => event.type === 'assistant.message');
+            cachedScopes.push({
+              id: scopeId, agentId: scope.kind === 'main' ? null : scope.agentId,
+              parentToolCallId: scope.kind === 'main' ? null : scope.parentToolCallId,
+              evidenceRecordIds: scope.kind === 'main' ? [] : scope.evidenceRecordIds,
+              activityTimestamp: latest, createdTimestamp: created.get(scopeId) ?? null,
+              promptCount: count, confirmedEmpty: empty,
+              firstPrompt: ranges && firstEvent && promptValues[0] ? sdkPromptRange(firstEvent, promptValues[0], ranges, firstKind) : null,
+              lastPrompt: ranges && lastEvent && promptValues.at(-1) ? sdkPromptRange(lastEvent, promptValues.at(-1)!, ranges, 'sdk-user') : null,
+              models: [...new Set(assistant.flatMap((event) => typeof event.data.model === 'string'
+                && !/(?:^|\/)auto$/iu.test(event.data.model) ? [event.data.model] : []))],
+              bytes: scoped.reduce((sum, event) => sum + Buffer.byteLength(event.recordedLine, 'utf8'), 0),
+              errors: scoped.filter((event) => event.type === 'session.error').length,
+              canceled: scoped.filter((event) => event.type === 'abort' || event.type === 'session.abort').length,
+              injectedPrompts: scoped.filter((event) => event.type === 'user.message' && typeof event.data.source === 'string'
+                && event.data.source !== '' && event.data.source.toLowerCase() !== 'user').length,
+              responsePresent: assistant.some((event) => typeof event.data.content === 'string' && event.data.content.trim()) ? true
+                : assistant.some((event) => typeof event.data.content !== 'string') ? null : false,
+            });
+          }
         }
         const childParents = new Map<string, string | null>();
         for (const scope of scopes) {
@@ -334,10 +410,20 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
               childParents.set(scope.agentId, call.agentId);
           }
         }
+        if (options.listingCache?.isEnabled()) {
+          const cached: CachedSdkSummary = {
+            version: 1, sha256: read.sha256, producer: read.producer, scopes: cachedScopes,
+            childParents: [...childParents], childProblems: problems.map((problem) => ({
+              ...(problem.toolCallId ? { toolCallId: problem.toolCallId } : {}),
+              code: problem.reason === 'Subagent start lacks a persisted tool-call identity.'
+                ? 'missing-tool-id' as const : 'ambiguous-scope' as const,
+            })),
+          };
+          await options.listingCache.put(file, listingCacheVersion, cached, after);
+        }
         return {
           sha256: read.sha256, producer: read.producer, scopes, activity, created, promptCounts, listingPrompts,
-          confirmedEmpty, childParents, childProblems: problems,
-          size: after.size, mtimeMs: after.mtimeMs,
+          confirmedEmpty, childParents, childProblems: problems, size: after.size, mtimeMs: after.mtimeMs,
         };
       })();
       logs.set(id, result);
@@ -348,7 +434,6 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
       throw new Error('SDK backing changed since cached scope verification; retry with a fresh resolver.');
     return summary;
   }
-
   async function resolve (key: string, provenance: SourceProvenance): Promise<ResolvedProviderSource> {
     if (options.identityOnly && key.includes('#subagent/'))
       throw new Error('Child selectors require event-scope verification, not metadata-only discovery.');

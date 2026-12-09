@@ -171,7 +171,8 @@ function deriveSessionSourceMetadata (row: SessionOccurrence): SessionSourceMeta
   const qualifiedSdkKey = fullSdk
     && (backing.provider === 'agent-host' ? row.sessionId.startsWith('agent-host-copilotcli:/')
       : row.sessionId.startsWith('copilotcli:/'));
-  const catalogSdkSelector = row.route === 'app-catalog' && fullSdk && row.selector;
+  const catalogSdkSelector = row.route === 'app-catalog'
+    && backing?.kind === 'sdk-events' && row.selector;
   const selector = localVerified
     ? {
       value: backing.path, confidence: 'verified' as const, sourceRoute: 'local-journal-validation' as const,
@@ -179,8 +180,9 @@ function deriveSessionSourceMetadata (row: SessionOccurrence): SessionSourceMeta
     }
     : catalogSdkSelector
       ? {
-        value: catalogSdkSelector, confidence: 'verified' as const, sourceRoute: 'sdk-event-validation' as const,
-        evidence: 'This catalog row matches a conversation that an existing exact SDK selector resolves to the same backing.',
+        value: catalogSdkSelector, confidence: fullSdk ? 'verified' as const : 'recorded' as const,
+        sourceRoute: fullSdk ? 'sdk-event-validation' as const : 'sdk-index-resolution' as const,
+        evidence: 'This catalog row has a checked exact selector for its app identity and SDK backing.',
       }
     : qualifiedSdkKey && !child && row.selector !== null
       ? {

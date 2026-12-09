@@ -124,6 +124,14 @@ export function formatSessionListing (
     ], session.backing.status !== 'verified' || group.visibility.status === 'hidden'));
   }
   notes.forEach((note, index) => lines.push(`[${index + 1}] ${note}`));
+  const appSelectors = new Map<string, string>();
+  for (const group of shown) {
+    const app = group.occurrences.find((row) => row.route === 'app-catalog' && row.selector?.startsWith('copilot-app:/'));
+    if (app?.selector)
+      appSelectors.set(ids.get(group.key) ?? app.sessionId, app.selector);
+  }
+  for (const [prefix, selector] of appSelectors)
+    lines.push(`App exact selector (${prefix}): ${selector}`);
   if (options.exportable === false) {
     for (const group of shown)
       lines.push(`Not exportable: ${cleanCell(group.representative.title || group.representative.sessionId)} - ${listingConversationExportability(group).reason}`);
@@ -159,7 +167,7 @@ export function formatSessionListing (
   lines.push('A ? in a date or prompt count means unknown, not zero.');
   options.referenceYear !== undefined && lines.push(`Year ${options.referenceYear} is omitted from matching dates; other years use YYMMDD.`);
   lines.push('New Chat rows with unknown creation and prompt count are hidden by default; use --show-ignored to include them.');
-  lines.push('ID/PREFIX is copy-ready except for -. ❓ means no verified source. App-only catalog rows are listing-only until WI-092. 📁 means an exact .jsonl path is required.');
+  lines.push('ID/PREFIX is copy-ready except for -. ❓ means no verified source. Copilot app exact selectors appear below the table and in HTML. 📁 means an exact .jsonl path is required.');
   const root = occurrences[0]?.provenance.userDataRoot;
   const rootArgument = root ? ` --user-data-root "${root}"` : ' --user-data-root <path>';
   lines.push('', `Export: copilot-chat-export <ID/PREFIX> [outputPath]${rootArgument}`);

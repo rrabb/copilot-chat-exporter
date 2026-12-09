@@ -40,11 +40,11 @@ export function sourceCacheRoot (): string {
   if (process.env.NODE_TEST_CONTEXT && (!configured || path.resolve(configured) === path.resolve(defaultRoot)))
     throw new Error('Tests must set an isolated CCE_CACHE_DIR before allocating captures or receipts.');
   const directory = path.resolve(configured ?? defaultRoot);
-  safeDestination(directory);
+  assertSafeSourceCacheDestination(directory);
   return directory;
 }
 
-function safeDestination (directory: string): void {
+export function assertSafeSourceCacheDestination (directory: string): void {
   const home = path.resolve(process.env.COPILOT_HOME || path.join(os.homedir(), '.copilot'));
   if (/(?:^|[\\/])(?:workspaceStorage|globalStorage|agentSessionData|session-state|\.copilot)(?:[\\/]|$)/iu.test(directory)
     || directory === home || inside(home, directory))
@@ -88,7 +88,7 @@ async function noLinks (directory: string): Promise<void> {
 
 export async function registerCapture (directory: string, kind: CaptureOwner['kind']): Promise<void> {
   directory = path.resolve(directory);
-  safeDestination(directory);
+  assertSafeSourceCacheDestination(directory);
   await noLinks(directory);
   const owner: CaptureOwner = { version: 1, id: randomUUID(), directory, kind,
     createdAt: new Date().toISOString(), activePid: process.pid, kept: false, receipts: [] };

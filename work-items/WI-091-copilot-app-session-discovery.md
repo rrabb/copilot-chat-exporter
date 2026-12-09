@@ -10,7 +10,7 @@ Part of WI-089, found while defining how to list Copilot app sessions.
 - Keep cloud rows and rows with metadata only visible when the app catalog records them. Mark them as not exportable.
 - Depends on [WI-090](WI-090-source-model-and-listing-terms.md) and [WI-095](WI-095-rich-session-metadata-for-listing.md).
 - Parent: [WI-089](WI-089-copilot-app-session-discovery.md).
-- Next step: approve supported app schema fields and scan roots, then implement.
+- Status: ✅ Done. Built and accepted 261208.
 
 ## Original goal
 

@@ -41,6 +41,8 @@ export interface CliOptions {
   compression: 'gzip' | 'brotli' | null;
   htmlOutput: string | null;
   reportDir: string | null;
+  noCache: boolean;
+  clearCache: boolean;
   current: boolean;
   overwrite: boolean;
   keepSource: boolean;
@@ -64,6 +66,7 @@ export interface CliOptions {
   workspaceRoot: string | null;
   outDir: string | null;
   userDataRoot: string | null;
+  sdkEvents: string | null;
   /** Everything that was not a flag: a session id or path, then an output path. */
   positionals: string[];
 }
@@ -75,7 +78,7 @@ export type ParsedArgs =
 const BOOLEAN_FLAGS = new Set([
   '--help', '--list', '--info', '--full', '--current', '--overwrite', '--verify', '--audit', '--explain', '--strict', '--json',
   '--show-ignored', '--last25', '--full-ids', '--subagents', '--no-html', '--detailed', '--compressed',
-  '--exportable', '--not-exportable', '--archived', '--active', '--open',
+  '--exportable', '--not-exportable', '--archived', '--active', '--open', '--no-cache', '--clear-cache',
   '--keep-source', '--keep-source-on-problem', '--cache', '--clean', '--dry-run', '--yes', '--include-corpus',
 ]);
 
@@ -84,6 +87,7 @@ const VALUE_FLAGS: Record<string, string> = {
   '--workspace-root': '--workspace-root <path>',
   '--out-dir': '--out-dir <path>',
   '--user-data-root': '--user-data-root <path>',
+  '--sdk-events': '--sdk-events <events.jsonl>',
   '--html-output': '--html-output <path>',
   '--report-dir': '--report-dir <folder>',
   '--limit': '--limit <positive count>',
@@ -160,7 +164,7 @@ export function parseArgs (argv: string[]): ParsedArgs {
 
   const modes = [
     booleans.has('--list'), booleans.has('--info'), values.has('--golden'), values.has('--snapshot'), values.has('--install-skill'),
-    booleans.has('--verify') || booleans.has('--audit'),
+    booleans.has('--verify') || booleans.has('--audit') || values.has('--sdk-events'),
     booleans.has('--cache') || booleans.has('--clean'),
   ].filter(Boolean).length;
   const limitText = values.get('--limit');
@@ -231,15 +235,19 @@ export function parseArgs (argv: string[]): ParsedArgs {
     return { ok: false, error: 'Cache commands do not accept a session, output or --keep-source.' };
   const listRequested = booleans.has('--list')
     || (modes === 0 && positionals.length === 0 && !booleans.has('--current'));
-  if (booleans.has('--keep-source') && (listRequested || modes > 0))
+  if (booleans.has('--keep-source')
+    && (listRequested || (values.has('--sdk-events') ? booleans.has('--verify') || booleans.has('--audit') : modes > 0)))
     return { ok: false, error: '--keep-source is available only when exporting a chat.' };
   const verifyMode = booleans.has('--verify') || booleans.has('--audit');
-  if (booleans.has('--keep-source-on-problem') && (listRequested || modes - Number(verifyMode) > 0))
+  if (booleans.has('--keep-source-on-problem')
+    && (listRequested || modes - Number(verifyMode) - Number(values.has('--sdk-events') && !verifyMode) > 0))
     return { ok: false, error: '--keep-source-on-problem is available only when exporting or verifying a chat.' };
   if ((booleans.has('--cache') || booleans.has('--clean'))
     && ([...booleans].some((flag) => !['--cache', '--clean', '--dry-run', '--yes', '--include-corpus'].includes(flag))
       || [...values.keys()].some((flag) => flag !== '--older-than')))
     return { ok: false, error: 'Cache commands accept only --cache, --clean, --older-than, --dry-run, --yes and --include-corpus.' };
+  if (booleans.has('--no-cache') && booleans.has('--clear-cache'))
+    return { ok: false, error: '--no-cache cannot be combined with --clear-cache.' };
   if (booleans.has('--full') && !booleans.has('--info'))
     return { ok: false, error: '--full requires --info.' };
   if (argv.filter((arg) => arg === '--full').length > 1)
@@ -253,7 +261,7 @@ export function parseArgs (argv: string[]): ParsedArgs {
     || values.has('--past') || values.has('--date-field') || values.has('--sort') || values.has('--format') || values.has('--group-by')
     || booleans.has('--archived') || booleans.has('--active') || values.has('--client') || values.has('--kind') || values.has('--workspace')
     || values.has('--min-size') || values.has('--max-size') || booleans.has('--exportable') || booleans.has('--not-exportable')
-    || booleans.has('--open') || values.has('--report-dir') || booleans.has('--no-html') || booleans.has('--detailed') || booleans.has('--compressed') || values.has('--compression') || values.has('--html-output')) && !listRequested)
+    || booleans.has('--open') || booleans.has('--no-cache') || booleans.has('--clear-cache') || values.has('--report-dir') || booleans.has('--no-html') || booleans.has('--detailed') || booleans.has('--compressed') || values.has('--compression') || values.has('--html-output')) && !listRequested)
     return { ok: false, error: 'Listing options are available only when listing sessions.' };
   const compression = values.get('--compression');
   if (compression !== undefined && compression !== 'gzip' && compression !== 'brotli')
@@ -287,6 +295,8 @@ export function parseArgs (argv: string[]): ParsedArgs {
     return { ok: false, error: '--current cannot be combined with --list, --golden or --install-skill.' };
   if (booleans.has('--list') && positionals.length)
     return { ok: false, error: '--list does not accept a session or output positional argument.' };
+  if (values.has('--sdk-events') && (booleans.has('--current') || values.has('--golden') || values.has('--snapshot') || booleans.has('--info') || booleans.has('--list') || positionals.length > 1))
+    return { ok: false, error: '--sdk-events cannot be combined with --list, --info, --current, --golden or --snapshot and accepts only one optional output path.' };
   if (booleans.has('--info') && positionals.length > 1)
     return { ok: false, error: 'Too many positional arguments.' };
   if (positionals.length > (booleans.has('--current') ? 1 : 2) && !booleans.has('--info'))
@@ -328,6 +338,8 @@ export function parseArgs (argv: string[]): ParsedArgs {
       compression: compression ?? (booleans.has('--compressed') ? 'gzip' : null),
       htmlOutput: values.get('--html-output') ?? null,
       reportDir: values.get('--report-dir') ?? null,
+      noCache: booleans.has('--no-cache'),
+      clearCache: booleans.has('--clear-cache'),
       current: booleans.has('--current'),
       overwrite: booleans.has('--overwrite'),
       keepSource: booleans.has('--keep-source'),
@@ -349,6 +361,7 @@ export function parseArgs (argv: string[]): ParsedArgs {
       workspaceRoot: values.get('--workspace-root') ?? null,
       outDir: values.get('--out-dir') ?? null,
       userDataRoot: values.get('--user-data-root') ?? null,
+      sdkEvents: values.get('--sdk-events') ?? null,
       positionals,
     },
   };
@@ -383,7 +396,9 @@ Listing:
   --open                         Open the written HTML in the default browser
   --detailed                     Write the detailed HTML report
   --report-dir <folder>          Write text, HTML, JSON, CSV and manifest files
+  --no-cache                     Don't read or write the listing metadata cache
+  --clear-cache                  Clear the listing metadata cache, then list
 
-Other output options: --html-output <path>, --overwrite, --user-data-root <path>.
+Other output options: --html-output <path>, --overwrite, --user-data-root <path>, --sdk-events <events.jsonl>.
 CCE_USER_DATA_ROOT supplies --user-data-root when the flag is absent.
 Run --info <selector>, --verify <selector>, or a session selector for non-listing commands.`;

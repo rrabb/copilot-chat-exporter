@@ -11,6 +11,7 @@ import { formatDetailedSessionListingHtml } from '../src/session/detailed-listin
 import { groupOccurrences } from '../src/session/listing-model.ts';
 import { sessionSourceMetadata } from '../src/session/session-source-metadata.ts';
 import { selectSdkSession } from '../src/session/sdk-export.ts';
+import { ListingMetadataCache } from '../src/session/listing-metadata-cache.ts';
 import type { SessionOccurrence } from '../src/session/sources.ts';
 
 const IDS = {
@@ -98,7 +99,8 @@ test('Copilot app catalog discovers reviewed item kinds, archive and local avail
   assert.equal(cloud.backing.status, 'unresolved');
   assert.match(cloud.backing.status === 'unresolved' ? cloud.backing.reason : '', /cloud execution/iu);
   assert.equal(sessionSourceMetadata(cloud).storage.value, 'remote-only');
-  assert.equal(selectSdkSession(result.occurrences, IDS.chat), null);
+  assert.ok(selectSdkSession(result.occurrences, `copilot-app:/${IDS.chat}`));
+  assert.ok(selectSdkSession(result.occurrences, IDS.chat.slice(0, 8)));
 });
 
 test('an app catalog occurrence merges with an existing SDK route using checked backing identity', async (context) => {
@@ -130,22 +132,56 @@ test('unknown app schema reports a diagnostic without guessed rows', async (cont
   assert.match(result.diagnostics[0]?.description ?? '', /Unsupported Copilot app schema version 999/u);
 });
 
-test('app rows appear in terminal, basic HTML and detailed HTML without an app export selector', async (context) => {
+test('app rows expose exact export selectors in terminal and HTML listings', async (context) => {
   const { userDataRoot, home } = await fixture(context);
   const result = await discoverCopilotAppCatalog(userDataRoot, [], { copilotHome: home });
   const chat = result.occurrences.find((row) => row.sessionId === IDS.chat)!;
   const source = sessionSourceMetadata(chat);
-  assert.equal(source.selector.value, null);
+  assert.equal(source.selector.value, `copilot-app:/${IDS.chat}`);
   const terminal = formatSessionListing(result.occurrences, { now: Date.parse('2026-12-08T18:00:00Z') });
   assert.match(terminal, /Copilot app chat/u);
   assert.match(terminal, /Archived chat \[arch/u);
-  assert.match(terminal, /\| -\s+\| App chat/u);
+  assert.match(terminal, /100000000000400080001\s+\| App chat/u);
+  assert.match(terminal, new RegExp(`copilot-app:/${IDS.chat}`, 'u'));
   const basic = formatSessionListingHtml(result.occurrences, {}, '2026-12-08T18:00:00.000Z');
   assert.match(basic, /Copilot app chat/u);
   assert.match(basic, /Archived chat \[archived\]/u);
   assert.match(basic, /Copilot app catalog entry/u);
   const detailed = formatDetailedSessionListingHtml(result.occurrences, new Map(), {}, '2026-12-08T18:00:00.000Z');
   assert.match(detailed, /Copilot app chat/u);
-  assert.match(detailed, /Listing only; Copilot app export is not implemented/u);
+  assert.match(detailed, new RegExp(`copilot-app:/${IDS.chat}`, 'u'));
   assert.match(detailed, /feature\/app-catalog/u);
+});
+
+
+test('direct Copilot app backings reuse persistent listing summaries', async (context) => {
+  const { root, userDataRoot, home } = await fixture(context);
+  const cacheRoot = path.join(root, 'cache');
+  const cold = await ListingMetadataCache.open({ root: cacheRoot });
+  const first = await discoverCopilotAppCatalog(userDataRoot, [], { copilotHome: home, listingCache: cold });
+  await cold.flush();
+  assert.equal(cold.snapshot().writes, 1);
+
+  const warm = await ListingMetadataCache.open({ root: cacheRoot });
+  const second = await discoverCopilotAppCatalog(userDataRoot, [], { copilotHome: home, listingCache: warm });
+  await warm.flush();
+  assert.ok(warm.snapshot().hits >= 5);
+  assert.equal(warm.snapshot().misses, 0);
+  assert.equal(warm.snapshot().writes, 0);
+  assert.deepEqual(second.occurrences.map((row) => ({
+    id: row.sessionId, promptCount: row.promptCount, listingPrompts: row.listingPrompts, backing: row.backing,
+  })), first.occurrences.map((row) => ({
+    id: row.sessionId, promptCount: row.promptCount, listingPrompts: row.listingPrompts, backing: row.backing,
+  })));
+});
+
+
+test('Copilot app export identity refuses workspace metadata for another session', async (context) => {
+  const { userDataRoot, home } = await fixture(context);
+  await fs.writeFile(path.join(home, 'session-state', IDS.chat, 'workspace.yaml'), 'id: another-session\n');
+  const result = await discoverCopilotAppCatalog(userDataRoot, [], { copilotHome: home });
+  const chat = result.occurrences.find((row) => row.sessionId === IDS.chat)!;
+  assert.equal(chat.backing.status, 'unresolved');
+  assert.equal(sessionSourceMetadata(chat).selector.value, null);
+  assert.match(chat.backing.status === 'unresolved' ? chat.backing.reason : '', /workspace\.yaml identity/u);
 });

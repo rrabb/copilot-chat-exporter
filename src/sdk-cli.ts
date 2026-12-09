@@ -1,4 +1,4 @@
-// Command path for Agent Host and Copilot CLI chats. The Local path stays in cli.ts.
+// Command path for SDK-backed chats. The Local path stays in cli.ts.
 
 import { DEFAULT_EXPORT_POLICY } from './export-policy.ts';
 import { writeArchive } from './archive-writer.ts';
@@ -19,7 +19,7 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { checkExportOutputHash, existingUserDataSnapshot, keepFailedExportCopy, readExportCopy, saveExportCopy, verifySourceCopy } from './session/source-snapshot.ts';
 import type { ExportOutputHashCheck } from './session/source-snapshot.ts';
-import { snapshotSdkSelection } from './session/sdk-capture.ts';
+import { snapshotDirectSdkEvents, snapshotSdkSelection } from './session/sdk-capture.ts';
 import type { SdkCapture } from './session/sdk-capture.ts';
 import { discardCapture, finishCapture, keepCaptureDuringFailure, leaseCapture, sourceCacheRoot } from './session/source-cache.ts';
 import { exportFailureFromReport, failureDetails, verificationException, writeFailureLog } from './verify/export-failure.ts';
@@ -51,6 +51,8 @@ export interface SdkCommandOptions {
   keepSourceOnProblem?: boolean;
   toolGroupOrder?: ToolGroupOrder;
   outputHash?: ExportOutputHashCheck;
+  /** Caller-selected direct SDK event file. It does not add product identity claims. */
+  sdkEvents?: string;
 }
 
 async function writeExplanationForCli (input: VerificationExplanationInput, quiet = false): Promise<boolean> {
@@ -105,7 +107,8 @@ function localJournalPath (occurrence: SessionOccurrence): string {
 function alternativeLines (check: SdkSelectionCheck): string[] {
   const localPaths = [...new Set(check.local.map(localJournalPath))];
   const sdkSelections = check.sdk === null ? [] : Array.isArray(check.sdk) ? check.sdk : [check.sdk];
-  const sdkKeys = [...new Set(sdkSelections.map((selection: SdkSelection) => selection.occurrence.sessionId))];
+  const sdkKeys = [...new Set(sdkSelections.map((selection: SdkSelection) =>
+    selection.occurrence.selector ?? selection.occurrence.sessionId))];
   return [
     ...localPaths.map((candidate) => `  Local journal: ${candidate}`),
     ...sdkKeys.map((candidate) => `  SDK chat key: ${candidate}`),
@@ -164,14 +167,28 @@ async function runSdkCommandFromCopy (options: SdkCommandOptions): Promise<numbe
       await release();
     }
   }
+  if (options.sdkEvents) {
+    const capture = await snapshotDirectSdkEvents(options.sdkEvents);
+    let kept = false;
+    let problem = false;
+    try {
+      return await runSdkSnapshotCommand(resolvedOptions, capture, () => { kept = true; }, () => { problem = true; });
+    } finally {
+      if (!kept)
+        problem ? await removeFrozenSource(capture.directory) : await discardCapture(capture.directory);
+    }
+  }
   const root = receipt?.root ?? options.root;
   const existing = await existingUserDataSnapshot(root);
   const inventory = await inventorySessions(root, { copilotHome: existing?.copilotHome, identityOnly: true });
   const checked = inspectSdkSelection(inventory.occurrences, inventory.diagnostics, options.selector);
   const { sdk: selection } = checked;
   if (checked.qualified) {
-    if (checked.unresolvedSdk.length)
-      throw selectionError(options.selector, 'the qualified SDK key has a recorded mapping that could not be verified', checked);
+    if (checked.unresolvedSdk.length) {
+      const reasons = [...new Set(checked.unresolvedSdk.map((row) =>
+        row.backing.status === 'verified' ? '' : row.backing.reason).filter(Boolean))];
+      throw selectionError(options.selector, `the qualified SDK key has a recorded mapping that could not be verified${reasons.length ? `: ${reasons.join(' ')}` : ''}`, checked);
+    }
     if (selection === null)
       throw selectionError(options.selector, 'no verified SDK chat has this qualified key', checked);
   } else {
@@ -367,7 +384,8 @@ async function runSdkSnapshotCommand (options: SdkCommandOptions, capture: SdkCa
       title, customTitle: '', creationDate: Number.isFinite(stamp) ? stamp : null,
       turns: [{ ts: Number.isFinite(stamp) ? stamp : null, prompt: String(firstPrompt?.data.content ?? '') }],
     };
-    const nativeId = occurrence.sessionId.replace(/^.*?:\//u, '').split('#')[0]!.split('/')[0]!;
+    const nativeId = occurrence.sessionId.replace(/^.*?:\//u, '').split('#')[0]!
+      .replace(/[\\/:*?"<>|]+/gu, '-').slice(0, 80) || 'sdk-session';
     const outputPath = resolveOutputPath(options.outputArgument, naming, { sessionId: nativeId, sessionPath: source.path, hashRoot: '' }, host.outDir);
     let last: SdkExport | null = null;
     const generatedAt = new Date().toISOString();

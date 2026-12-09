@@ -4,6 +4,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { workspaceClientMetadata } from './provider-sources.ts';
+import { eventLineRanges, isCachedSdkSummary, readCachedPrompt, sdkPromptRange, type CachedSdkSummary } from './listing-cache-records.ts';
+import { createListingFileCache, readListingFile } from './listing-file-cache.ts';
 import { eventsInScope, readSdkEvents } from './sdk-events.ts';
 import type { ProviderResolverOptions } from './provider-sources.ts';
 import { occurrenceId } from './occurrence.ts';
@@ -13,6 +15,7 @@ import type {
 } from './sources.ts';
 
 const APP_SCHEMA_VERSION = 229;
+const APP_SDK_CACHE_VERSION = 102;
 const REQUIRED_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   sessions: ['id', 'title', 'session_type', 'created_at', 'updated_at', 'archived_at',
     'execution_location', 'is_cloud_worker', 'forked_from_session_id'],
@@ -261,41 +264,118 @@ export async function discoverCopilotAppCatalog (
       backing = { status: 'unresolved', reason: 'Several existing SDK routes use this catalog ID; app ownership cannot be assigned to one chat identity.' };
       diagnostics.push({ path: databasePath, category: 'ambiguous', description: backing.reason, hidesSessionId: record.id });
     } else {
-      try {
-        if (options.identityOnly)
-          throw new Error('App catalog identity-only inventory does not read the SDK header.');
-        const file = path.join(home, 'session-state', record.id, 'events.jsonl');
-        const before = await fs.stat(file);
-        const read = await readSdkEvents(file, record.id, options.fileCache, options.retainListingParses !== false);
-        const after = await fs.stat(file);
-        if (before.size !== after.size || before.mtimeMs !== after.mtimeMs)
-          throw new Error('App SDK events changed while their identity was checked.');
-        const clients = await workspaceClientMetadata(home, record.id, false);
-        const scoped = eventsInScope(read.events, { kind: 'main' });
-        const prompts = scoped.filter((event) => event.type === 'user.message');
-        const unknownPromptSource = prompts.some((event) => event.data.source !== undefined && typeof event.data.source !== 'string');
-        const userPrompts = prompts.filter((event) => event.data.source === undefined || event.data.source === ''
-          || (typeof event.data.source === 'string' && event.data.source.toLowerCase() === 'user'));
-        const unknownPromptContent = userPrompts.some((event) => typeof event.data.content !== 'string');
-        promptCount = unknownPromptSource || unknownPromptContent ? null
-          : userPrompts.filter((event) => typeof event.data.content === 'string' && event.data.content.trim().length > 0).length;
-        const promptValues = userPrompts.flatMap((event) => typeof event.data.content === 'string' && event.data.content.trim()
-          ? [event.data.content.trim()] : []);
-        listingPrompts = {
-          first: promptValues[0] ? { value: promptValues[0], source: `${file}:events.user.message`, confidence: 'recorded' } : null,
-          last: promptValues.at(-1) ? { value: promptValues.at(-1)!, source: `${file}:events.user.message`, confidence: 'recorded' } : null,
-        };
-        createdByClient = clients.createdByClient ?? record.client;
-        lastUsedByClient = clients.lastUsedByClient;
-        diagnostics.push(...clients.diagnostics);
-        backing = { status: 'verified', source: {
-          kind: 'sdk-events', provider: 'copilot-app', sessionId: record.id, path: file,
-          schemaVersion: 1, producer: read.producer, scope: { kind: 'main' }, chatIdentity: `app:${record.id}`,
-          provenance, identityEvidence: [
-            `${databasePath}:sessions.id=${record.id}`,
-            `${file}:session.start ID and version match the catalog ID.`,
-          ], identityWarnings: [], scopeWarnings: [], sha256: read.sha256, validation: 'full',
-        } };
+        try {
+          const file = path.join(home, 'session-state', record.id, 'events.jsonl');
+          if (options.identityOnly) {
+            await fs.stat(file);
+            const clients = await workspaceClientMetadata(home, record.id, true);
+            createdByClient = clients.createdByClient ?? record.client;
+            lastUsedByClient = clients.lastUsedByClient;
+            diagnostics.push(...clients.diagnostics);
+            backing = { status: 'verified', source: {
+              kind: 'sdk-events', provider: 'copilot-app', sessionId: record.id, path: file,
+              schemaVersion: 1, producer: null, scope: { kind: 'main' }, chatIdentity: `app:${record.id}`,
+              provenance, identityEvidence: [
+                `${databasePath}:sessions.id=${record.id}`,
+                ...(clients.idMatched ? [`${path.join(home, 'session-state', record.id, 'workspace.yaml')}:id matches the catalog ID.`] : []),
+              ], identityWarnings: [], scopeWarnings: [], sha256: '', validation: 'identity-only',
+            } };
+            selector = `copilot-app:/${record.id}`;
+          } else {
+          const listingCache = options.listingCache?.isEnabled() ? options.listingCache : null;
+          const lookup = listingCache ? await listingCache.lookup(file, APP_SDK_CACHE_VERSION) : null;
+          let cached = lookup?.mode === 'hit' && isCachedSdkSummary(lookup.data) ? lookup.data : null;
+          let sha256 = '';
+          let producer: string | null = null;
+          if (cached) {
+            try {
+              const main = cached.scopes.find((scope) => scope.id === '');
+              if (!main)
+                throw new Error('Cached Copilot app SDK summary has no main scope.');
+              const first = await readCachedPrompt(listingCache!, file, main.firstPrompt);
+              const last = await readCachedPrompt(listingCache!, file, main.lastPrompt);
+              promptCount = main.promptCount;
+              listingPrompts = {
+                first: first ? { value: first, source: `${file}:events.user.message`, confidence: 'recorded' } : null,
+                last: last ? { value: last, source: `${file}:events.user.message`, confidence: 'recorded' } : null,
+              };
+              sha256 = cached.sha256;
+              producer = cached.producer;
+            } catch {
+              listingCache?.delete(file, APP_SDK_CACHE_VERSION);
+              cached = null;
+            }
+          }
+          if (!cached) {
+            lookup?.mode === 'incremental' && listingCache?.markIncrementalFallback(APP_SDK_CACHE_VERSION);
+            const fileCache = options.fileCache ?? createListingFileCache();
+            const before = await fs.stat(file);
+            const read = await readSdkEvents(file, record.id, fileCache, options.retainListingParses !== false);
+            const after = await fs.stat(file);
+            if (before.size !== after.size || before.mtimeMs !== after.mtimeMs)
+              throw new Error('App SDK events changed while their identity was checked.');
+            const scoped = eventsInScope(read.events, { kind: 'main' });
+            const prompts = scoped.filter((event) => event.type === 'user.message');
+            const unknownPromptSource = prompts.some((event) => event.data.source !== undefined && typeof event.data.source !== 'string');
+            const userPrompts = prompts.filter((event) => event.data.source === undefined || event.data.source === ''
+              || (typeof event.data.source === 'string' && event.data.source.toLowerCase() === 'user'));
+            const unknownPromptContent = userPrompts.some((event) => typeof event.data.content !== 'string');
+            promptCount = unknownPromptSource || unknownPromptContent ? null
+              : userPrompts.filter((event) => typeof event.data.content === 'string' && event.data.content.trim().length > 0).length;
+            const promptEvents = userPrompts.filter((event) => typeof event.data.content === 'string' && event.data.content.trim());
+            const promptValues = promptEvents.map((event) => String(event.data.content).trim());
+            listingPrompts = {
+              first: promptValues[0] ? { value: promptValues[0], source: `${file}:events.user.message`, confidence: 'recorded' } : null,
+              last: promptValues.at(-1) ? { value: promptValues.at(-1)!, source: `${file}:events.user.message`, confidence: 'recorded' } : null,
+            };
+            sha256 = read.sha256;
+            producer = read.producer;
+            if (listingCache) {
+              const ranges = eventLineRanges((await readListingFile(fileCache, file)).bytes);
+              const assistant = scoped.filter((event) => event.type === 'assistant.message');
+              const timestamps = scoped.flatMap((event) => {
+                const timestamp = event.timestamp === undefined ? NaN : Date.parse(event.timestamp);
+                return Number.isFinite(timestamp) ? [timestamp] : [];
+              });
+              const created = read.events[0]?.timestamp === undefined ? NaN : Date.parse(read.events[0].timestamp);
+              const summary: CachedSdkSummary = {
+                version: 1, sha256, producer, childParents: [], childProblems: [], scopes: [{
+                  id: '', agentId: null, parentToolCallId: null, evidenceRecordIds: [],
+                  activityTimestamp: timestamps.length ? Math.max(...timestamps) : null,
+                  createdTimestamp: Number.isFinite(created) ? created : null,
+                  promptCount, confirmedEmpty: promptCount === 0 && scoped.every((event) =>
+                    ['session.start', 'session.model_change', 'session.permissions_changed', 'session.auto_mode_resolved'].includes(event.type)),
+                  firstPrompt: promptEvents[0] && promptValues[0] ? sdkPromptRange(promptEvents[0], promptValues[0], ranges, 'sdk-user') : null,
+                  lastPrompt: promptEvents.at(-1) && promptValues.at(-1) ? sdkPromptRange(promptEvents.at(-1)!, promptValues.at(-1)!, ranges, 'sdk-user') : null,
+                  models: [...new Set(assistant.flatMap((event) => typeof event.data.model === 'string'
+                    && !/(?:^|\/)auto$/iu.test(event.data.model) ? [event.data.model] : []))],
+                  bytes: scoped.reduce((sum, event) => sum + Buffer.byteLength(event.recordedLine, 'utf8'), 0),
+                  errors: scoped.filter((event) => event.type === 'session.error').length,
+                  canceled: scoped.filter((event) => event.type === 'abort' || event.type === 'session.abort').length,
+                  injectedPrompts: prompts.filter((event) => typeof event.data.source === 'string' && event.data.source !== ''
+                    && event.data.source.toLowerCase() !== 'user').length,
+                  responsePresent: assistant.some((event) => typeof event.data.content === 'string' && event.data.content.trim()) ? true
+                    : assistant.some((event) => typeof event.data.content !== 'string') ? null : false,
+                }],
+              };
+              await listingCache.put(file, APP_SDK_CACHE_VERSION, summary, after);
+            }
+          }
+          const clients = await workspaceClientMetadata(home, record.id, true);
+          createdByClient = clients.createdByClient ?? record.client;
+          lastUsedByClient = clients.lastUsedByClient;
+          diagnostics.push(...clients.diagnostics);
+          backing = { status: 'verified', source: {
+            kind: 'sdk-events', provider: 'copilot-app', sessionId: record.id, path: file,
+            schemaVersion: 1, producer, scope: { kind: 'main' }, chatIdentity: `app:${record.id}`,
+            provenance, identityEvidence: [
+              `${databasePath}:sessions.id=${record.id}`,
+              ...(clients.idMatched ? [`${path.join(home, 'session-state', record.id, 'workspace.yaml')}:id matches the catalog ID.`] : []),
+              `${file}:session.start ID and version match the catalog ID.`,
+            ], identityWarnings: [], scopeWarnings: [], sha256, validation: 'full',
+          } };
+          selector = `copilot-app:/${record.id}`;
+        }
 
       } catch (error) {
         const unavailable = missing(error) || /(?:ENOENT|no such file|not found)/iu.test(describeError(error));

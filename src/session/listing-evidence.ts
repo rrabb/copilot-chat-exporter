@@ -13,6 +13,8 @@ import type { ListingEvidence, ListingTurnEvidence, ListingArtifactLocation } fr
 import { localListingChanges, listingToolChanges, incompleteLocalListingEdits, listingRecordedItems } from './listing-edits.ts';
 import { collectListingStorage, readListingDirectory, type ListingDirectoryCache } from './listing-storage.ts';
 import { createListingFileCache, ListingFileChangedError, readListingFile, type ListingFileCache } from './listing-file-cache.ts';
+import type { ListingMetadataCache } from './listing-metadata-cache.ts';
+import { isCachedLocalSummary, isCachedSdkSummary } from './listing-cache-records.ts';
 
 function describe (error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -374,11 +376,74 @@ async function sdkMetadata (evidence: ListingEvidence, source: SdkEventSource) {
   }
 }
 
+async function cachedCoreEvidence (evidence: ListingEvidence, occurrence: SessionOccurrence,
+  cache: ListingMetadataCache, stat: (timestamp: number, source: string) => void): Promise<boolean> {
+  const source = occurrence.backing.status === 'verified' ? occurrence.backing.source : null;
+  if (!source)
+    return false;
+  const lookup = await cache.lookup(source.path, source.kind === 'local-journal' ? 101 : 102);
+  if (lookup.mode !== 'hit')
+    return false;
+  const first = occurrence.listingPrompts?.first?.value ?? '';
+  const last = occurrence.listingPrompts?.last?.value ?? '';
+  const placeholderTurns = (count: number) => Array.from({ length: count }, (_, index) => ({
+    id: `cached:${index + 1}`, prompt: count === 1 ? first : index === 0 ? first : index === count - 1 ? last : '',
+    role: 'human' as const, timestamp: null, selectedModel: null, models: [] as string[], auto: false,
+    effort: null, responsePresent: null, canceled: false, error: false, files: [],
+  }));
+  if (source.kind === 'local-journal' && isCachedLocalSummary(lookup.data)) {
+    const summary = lookup.data;
+    if (summary.sha256 !== source.sha256)
+      return false;
+    evidence.state = 'read';
+    evidence.turns = placeholderTurns(summary.promptCount);
+    evidence.models = summary.models;
+    evidence.bytes = summary.bytes;
+    evidence.byteScope = 'Complete Local journal file, including separators; resources shown separately.';
+    evidence.errors = summary.errors;
+    evidence.canceled = summary.canceled;
+    evidence.responsePresent = summary.responsePresent;
+    evidence.editTurns = 0;
+    summary.createdTimestamp !== null && stat(summary.createdTimestamp, 'journal.creationDate');
+    summary.activityTimestamp !== null && stat(summary.activityTimestamp, 'prompt.lastTimestamp');
+  } else if (source.kind === 'sdk-events' && isCachedSdkSummary(lookup.data)) {
+    const summary = lookup.data;
+    if (summary.sha256 !== source.sha256)
+      return false;
+    const id = source.scope.kind === 'main' ? '' : source.scope.agentId;
+    const scoped = summary.scopes.find((item) => item.id === id);
+    if (!scoped)
+      return false;
+    evidence.state = 'read';
+    evidence.turns = placeholderTurns(scoped.promptCount ?? 0);
+    evidence.models = scoped.models;
+    evidence.bytes = scoped.bytes;
+    evidence.byteScope = 'Exact scoped SDK record text, UTF-8 bytes excluding separators; not whole-file disk usage.';
+    evidence.errors = scoped.errors;
+    evidence.canceled = scoped.canceled;
+    evidence.injectedPrompts = scoped.injectedPrompts;
+    evidence.responsePresent = scoped.responsePresent;
+    evidence.editTurns = 0;
+    scoped.createdTimestamp !== null && stat(scoped.createdTimestamp, 'events.created');
+    scoped.activityTimestamp !== null && stat(scoped.activityTimestamp, 'events.lastActivity');
+    source.scope.kind === 'main' && await sdkMetadata(evidence, source);
+  } else {
+    return false;
+  }
+  stat(lookup.stat.birthtimeMs, 'filesystem.birthtime');
+  stat(lookup.stat.mtimeMs, 'filesystem.mtime');
+  stat(lookup.stat.ctimeMs, 'filesystem.ctime');
+  first && evidence.titles.push({ source: 'derived.firstPrompt', value: first });
+  summarize(evidence);
+  return true;
+}
 /** Optional enrichment never changes backing verification, grouping, selection or visibility. */
 export interface ListingEvidenceOptions {
   fileCache?: ListingFileCache;
   /** Core metadata avoids sibling, history and storage scans used only by detailed reports. */
   detail?: 'core' | 'detailed';
+  /** Persistent numbers-only summaries used by core listings. */
+  listingCache?: ListingMetadataCache;
 }
 
 export async function collectListingEvidence (
@@ -413,6 +478,21 @@ export async function collectListingEvidence (
       continue;
     }
     const source = occurrence.backing.source;
+    if (detail === 'core' && options.listingCache?.isEnabled()) {
+      const addDate = (timestamp: number, dateSource: string) => evidence.dates.push({
+        source: dateSource, timestamp, recordedValue: new Date(timestamp).toISOString(),
+      });
+      try {
+        if (await cachedCoreEvidence(evidence, occurrence, options.listingCache, addDate)) {
+          for (const turn of evidence.turns)
+            turn.prompt = redactText(turn.prompt).text;
+          evidence.titles = evidence.titles.map((title) => ({ ...title, value: redactText(title.value).text }));
+          continue;
+        }
+      } catch {
+        options.listingCache.delete(source.path, source.kind === 'local-journal' ? 101 : 102);
+      }
+    }
     try {
       const before = await fs.stat(source.path);
       if (source.kind === 'local-journal') {
@@ -470,7 +550,7 @@ export async function collectListingEvidence (
       } else {
         let cached = logs.get(source.path);
         if (!cached) {
-          const log = await readSdkEvents(source.path, source.sessionId, fileCache);
+          const log = await readSdkEvents(source.path, source.sessionId, fileCache, true, source.sha256);
           const stat = await fs.stat(source.path);
           cached = { log, size: stat.size, mtime: stat.mtimeMs };
           logs.set(source.path, cached);
@@ -601,6 +681,6 @@ export async function collectListingEvidence (
       }
     }
   }
-  detail === 'detailed' && await collectListingStorage(occurrences, result, directories, fileCache);
+  detail === 'detailed' && await collectListingStorage(occurrences, result, directories, fileCache, options.listingCache);
   return result;
 }
