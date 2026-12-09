@@ -14,6 +14,7 @@ Part of [WI-021](WI-021-source-aware-verification.md), found while reviewing a p
 - **Related:** [WI-077](WI-077-ai-verification-diagnostics.md) owns AI repair diagnostics and exact-sample privacy. [WI-078](WI-078-verification-report-fixtures.md) owns reusable public report fixtures.
 - **Reference guide:** [Verification output guide](../docs/VERIFICATION.md) maps every console warning and failure family to plain English.
 - **Console-only case:** `--verify <session>` explains the in-memory check in the console and writes no sidecar.
+- **Follow-up 261209:** [WI-098](WI-098-human-readable-diagnostic-sidecar-summary.md) writes this report automatically on diagnostic runs and adds a file guide and missing counts.
 
 ## Original goal
 
@@ -40,6 +41,14 @@ The sidecar must add explanation without changing verification results. It must 
 - README, SPEC and changelog match the behavior.
 - Full verification and build pass.
 - The dev reviews the clean and failed samples and accepts or requests changes.
+
+## Work tree
+
+Progress as of 261209: 0 of 1 done
+
+| # | Item | Type | Size | Do after |
+| --- | --- | --- | --- | --- |
+| 1 | [WI-098 Plain-English report for diagnostic runs](WI-098-human-readable-diagnostic-sidecar-summary.md) | [build] | M | - |
 
 ## Approved decisions 261119
 
