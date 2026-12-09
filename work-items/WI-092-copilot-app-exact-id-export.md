@@ -10,7 +10,8 @@ WI-092 arose while defining how to export a discovered Copilot app item.
 - Use app catalog evidence. Don't require a fake `copilotcli:/` entry or isolated VS Code profile.
 - Depends on [WI-091](WI-091-copilot-app-session-discovery.md).
 - Parent: [WI-089](WI-089-copilot-app-session-discovery.md).
-- Next step: dev acceptance of the 261208 build. See [Implementation 261208](#implementation-261208).
+- Status: ✅ Done. Accepted 261209. See [Implementation 261208](#implementation-261208).
+- Found 261209: the real diagnostics bundle needs a human-readable summary table. Tracked as [WI-098](WI-098-human-readable-diagnostic-sidecar-summary.md) under WI-076.
 
 ## Original goal
 
