@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { snapshotSdkSelection } from '../src/session/sdk-capture.ts';
+import { snapshotDirectSdkEvents, snapshotSdkSelection } from '../src/session/sdk-capture.ts';
 import { readSdkScope, readUsageForSource, renderSdkExport } from '../src/session/sdk-export.ts';
 import type { SdkSelection } from '../src/session/sdk-export.ts';
 import { parseAgentHostIdentity } from '../src/session/provider-identity.ts';
@@ -113,4 +113,68 @@ test('a new exact catalog mapping during capture cannot silently replace the sel
   });
   await assert.rejects(snapshotSdkSelection({ source, occurrence }), /mapping changed during capture/u);
   assert.deepEqual((await listSourceCache()).map((entry) => entry.directory), before, 'failed captures and registrations are removed');
+});
+
+
+test('direct SDK file capture accepts a non-UUID session ID and freezes a growing source', async (context) => {
+  const root = path.join(process.env.CCE_CACHE_DIR!, 'direct-file-fixture');
+  await fs.mkdir(root, { recursive: true });
+  const events = path.join(root, 'events.jsonl');
+  const start = '{"type":"session.start","data":{"sessionId":"caller-chosen_17","version":1}}\n';
+  await fs.writeFile(events, start);
+  const open = fs.open;
+  context.mock.method(fs, 'open', async (...args: Parameters<typeof fs.open>) => {
+    const handle = await open(...args);
+    if (args[1] === 'wx' && path.basename(String(args[0])) === 'events.jsonl')
+      await fs.appendFile(events, '{"type":"user.message","data":{"content":"after capture"}}\n');
+    return handle;
+  });
+  const capture = await snapshotDirectSdkEvents(events);
+  assert.equal(capture.selection.source.sessionId, 'caller-chosen_17');
+  assert.equal(capture.selection.source.provider, 'direct-path');
+  assert.equal(capture.selection.occurrence.route, 'direct-path');
+  assert.equal(capture.selection.occurrence.client, 'unknown');
+  assert.equal(capture.selection.occurrence.itemKind, null);
+  assert.equal(capture.selection.occurrence.itemId, null);
+  assert.equal(capture.selection.occurrence.chatId, null);
+  assert.equal(capture.copy.changedDuringCopy, true);
+  assert.equal(await fs.readFile(capture.copy.destination, 'utf8'), start);
+  assert.deepEqual((await readSdkScope(capture.selection.source)).map((event) => event.type), ['session.start']);
+});
+
+test('a Copilot app mapping removed during capture is refused', async (context) => {
+  const root = path.join(process.env.CCE_CACHE_DIR!, 'app-mapping-fixture');
+  const home = path.join(root, 'copilot');
+  const id = 'aaaaaaaa-1111-4111-8111-111111111111';
+  const events = path.join(home, 'session-state', id, 'events.jsonl');
+  const data = path.join(home, 'data.db');
+  await fs.mkdir(path.dirname(events), { recursive: true });
+  await fs.writeFile(events, `{"type":"session.start","data":{"sessionId":"${id}","version":1}}\n`);
+  const database = new DatabaseSync(data);
+  database.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY);');
+  database.prepare('INSERT INTO sessions VALUES (?)').run(id);
+  database.close();
+  const provenance = { userDataRoot: path.join(root, 'Code'), workspaceStoragePath: home };
+  const source: SdkSelection['source'] = {
+    kind: 'sdk-events', provider: 'copilot-app', sessionId: id, path: events,
+    schemaVersion: 1, producer: null, scope: { kind: 'main' }, chatIdentity: `app:${id}`,
+    provenance, identityEvidence: [`${data}:sessions.id=${id}`], identityWarnings: [], scopeWarnings: [], sha256: '',
+  };
+  const occurrence: SdkSelection['occurrence'] = {
+    occurrenceId: 'app', provider: 'copilot-app', sessionId: id, selector: `copilot-app:/${id}`,
+    title: 'App chat', titleSource: 'catalog', activityTimestamp: null, activitySource: 'unknown',
+    provenance, backing: { status: 'verified', source }, visibility: { status: 'included' }, diagnostics: [],
+    route: 'app-catalog', itemId: id, client: 'copilot-app',
+  };
+  const open = fs.open;
+  context.mock.method(fs, 'open', async (...args: Parameters<typeof fs.open>) => {
+    const handle = await open(...args);
+    if (args[1] === 'wx' && path.basename(String(args[0])) === 'events.jsonl') {
+      const changed = new DatabaseSync(data);
+      changed.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+      changed.close();
+    }
+    return handle;
+  });
+  await assert.rejects(snapshotSdkSelection({ source, occurrence }), /mapping changed during capture/u);
 });

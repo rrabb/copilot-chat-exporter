@@ -1,4 +1,4 @@
-// Layer D for Agent Host and Copilot CLI exports: is every recorded piece of conversation content in
+// Layer D for SDK exports: is every recorded piece of conversation content in
 // the Markdown (or in a companion file it links to)? Like the Local version it does not call the
 // builder or the renderer; it re-reads the raw scoped events with its own small taxonomy.
 

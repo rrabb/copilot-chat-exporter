@@ -66,6 +66,7 @@ export interface CliOptions {
   workspaceRoot: string | null;
   outDir: string | null;
   userDataRoot: string | null;
+  sdkEvents: string | null;
   /** Everything that was not a flag: a session id or path, then an output path. */
   positionals: string[];
 }
@@ -86,6 +87,7 @@ const VALUE_FLAGS: Record<string, string> = {
   '--workspace-root': '--workspace-root <path>',
   '--out-dir': '--out-dir <path>',
   '--user-data-root': '--user-data-root <path>',
+  '--sdk-events': '--sdk-events <events.jsonl>',
   '--html-output': '--html-output <path>',
   '--report-dir': '--report-dir <folder>',
   '--limit': '--limit <positive count>',
@@ -162,7 +164,7 @@ export function parseArgs (argv: string[]): ParsedArgs {
 
   const modes = [
     booleans.has('--list'), booleans.has('--info'), values.has('--golden'), values.has('--snapshot'), values.has('--install-skill'),
-    booleans.has('--verify') || booleans.has('--audit'),
+    booleans.has('--verify') || booleans.has('--audit') || values.has('--sdk-events'),
     booleans.has('--cache') || booleans.has('--clean'),
   ].filter(Boolean).length;
   const limitText = values.get('--limit');
@@ -233,10 +235,12 @@ export function parseArgs (argv: string[]): ParsedArgs {
     return { ok: false, error: 'Cache commands do not accept a session, output or --keep-source.' };
   const listRequested = booleans.has('--list')
     || (modes === 0 && positionals.length === 0 && !booleans.has('--current'));
-  if (booleans.has('--keep-source') && (listRequested || modes > 0))
+  if (booleans.has('--keep-source')
+    && (listRequested || (values.has('--sdk-events') ? booleans.has('--verify') || booleans.has('--audit') : modes > 0)))
     return { ok: false, error: '--keep-source is available only when exporting a chat.' };
   const verifyMode = booleans.has('--verify') || booleans.has('--audit');
-  if (booleans.has('--keep-source-on-problem') && (listRequested || modes - Number(verifyMode) > 0))
+  if (booleans.has('--keep-source-on-problem')
+    && (listRequested || modes - Number(verifyMode) - Number(values.has('--sdk-events') && !verifyMode) > 0))
     return { ok: false, error: '--keep-source-on-problem is available only when exporting or verifying a chat.' };
   if ((booleans.has('--cache') || booleans.has('--clean'))
     && ([...booleans].some((flag) => !['--cache', '--clean', '--dry-run', '--yes', '--include-corpus'].includes(flag))
@@ -291,6 +295,8 @@ export function parseArgs (argv: string[]): ParsedArgs {
     return { ok: false, error: '--current cannot be combined with --list, --golden or --install-skill.' };
   if (booleans.has('--list') && positionals.length)
     return { ok: false, error: '--list does not accept a session or output positional argument.' };
+  if (values.has('--sdk-events') && (booleans.has('--current') || values.has('--golden') || values.has('--snapshot') || booleans.has('--info') || booleans.has('--list') || positionals.length > 1))
+    return { ok: false, error: '--sdk-events cannot be combined with --list, --info, --current, --golden or --snapshot and accepts only one optional output path.' };
   if (booleans.has('--info') && positionals.length > 1)
     return { ok: false, error: 'Too many positional arguments.' };
   if (positionals.length > (booleans.has('--current') ? 1 : 2) && !booleans.has('--info'))
@@ -355,6 +361,7 @@ export function parseArgs (argv: string[]): ParsedArgs {
       workspaceRoot: values.get('--workspace-root') ?? null,
       outDir: values.get('--out-dir') ?? null,
       userDataRoot: values.get('--user-data-root') ?? null,
+      sdkEvents: values.get('--sdk-events') ?? null,
       positionals,
     },
   };
@@ -392,6 +399,6 @@ Listing:
   --no-cache                     Don't read or write the listing metadata cache
   --clear-cache                  Clear the listing metadata cache, then list
 
-Other output options: --html-output <path>, --overwrite, --user-data-root <path>.
+Other output options: --html-output <path>, --overwrite, --user-data-root <path>, --sdk-events <events.jsonl>.
 CCE_USER_DATA_ROOT supplies --user-data-root when the flag is absent.
 Run --info <selector>, --verify <selector>, or a session selector for non-listing commands.`;

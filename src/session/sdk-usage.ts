@@ -1,4 +1,4 @@
-// Model usage for Agent Host and Copilot CLI chats.
+// Model usage for SDK-backed chats.
 //
 // Select one per-call stream, never add overlapping streams:
 //   1. the CLI's own database, `<copilot home>/session-store.db`, table `assistant_usage_events`;

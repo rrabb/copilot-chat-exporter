@@ -24,6 +24,7 @@ export interface SdkEventLog {
   events: SdkEvent[];
   sha256: string;
   producer: string | null;
+  sessionId: string;
 }
 
 export class SdkEventLineError extends Error {
@@ -118,7 +119,7 @@ function redactMalformedEventLine (line: string, limit = 600): string {
 
 const cachedListingLogs = new WeakMap<ListingFileCache, Map<string, { bytes: Buffer; log: SdkEventLog }>>();
 
-function parseSdkEventBytes (sessionId: string, bytes: Buffer, validatedSha256?: string): SdkEventLog {
+function parseSdkEventBytes (sessionId: string | null, bytes: Buffer, validatedSha256?: string): SdkEventLog {
   const events: SdkEvent[] = [];
   const lines = new TextDecoder('utf-8', { fatal: true }).decode(bytes).split(/\r?\n/);
   for (const [index, line] of lines.entries()) {
@@ -143,20 +144,23 @@ function parseSdkEventBytes (sessionId: string, bytes: Buffer, validatedSha256?:
     });
   }
   const starts = events.filter((event) => event.type === 'session.start');
+  const recordedSessionId = starts[0]?.data.sessionId;
   if (starts.length !== 1 || starts[0] !== events[0] || starts[0].agentId !== undefined
-    || starts[0].data.sessionId !== sessionId || starts[0].data.version !== 1)
+    || typeof recordedSessionId !== 'string' || !recordedSessionId
+    || (sessionId !== null && recordedSessionId !== sessionId) || starts[0].data.version !== 1)
     throw new Error('SDK session.start identity/version does not match the resolved backing.');
   return {
-    events, sha256: validatedSha256 ?? createHash('sha256').update(bytes).digest('hex'),
+    events, sessionId: recordedSessionId,
+    sha256: validatedSha256 ?? createHash('sha256').update(bytes).digest('hex'),
     producer: typeof starts[0].data.producer === 'string' ? starts[0].data.producer : null,
   };
 }
 
 /** Strict UTF-8 and stable reads; never starts a provider or repairs its storage. */
-export async function readSdkEvents (file: string, sessionId: string, cache?: ListingFileCache, retainParsed = true, validatedSha256?: string): Promise<SdkEventLog> {
+export async function readSdkEvents (file: string, sessionId: string | null, cache?: ListingFileCache, retainParsed = true, validatedSha256?: string): Promise<SdkEventLog> {
   if (cache) {
     const bytes = (await readListingFile(cache, file)).bytes;
-    const key = `${sessionId}\0${file}`;
+    const key = `${sessionId ?? 'direct-file'}\0${file}`;
     const logs = cachedListingLogs.get(cache) ?? new Map();
     retainParsed && cachedListingLogs.set(cache, logs);
     const cached = retainParsed ? logs.get(key) : undefined;

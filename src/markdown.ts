@@ -1862,7 +1862,7 @@ function buildDocumentBody (session: ParsedSession, context: DocumentContext) {
     '',
     ...sourceCopyNotice(context.sourceCopy).flatMap((notice) => [notice, '']),
     sdk
-      ? '> Conversation archive sourced from the Copilot SDK event log (Agent Host / Copilot CLI): prompts, readable reasoning, assistant messages, tool calls with inputs, outputs and errors, code blocks and timing.'
+      ? '> Conversation archive sourced from the Copilot SDK event log: prompts, readable reasoning, assistant messages, tool calls with inputs, outputs and errors, code blocks and timing.'
       : '> Full visible conversation archive sourced from the native VS Code chat journal: prompts, agent reasoning, tool calls, code blocks, token cost, and timing.',
     ...(imageReplacements.length || hasLinkedImageNote(turns, session.prePromptNotes)
       || session.detachedSubagents?.some((child) => hasLinkedImageNote(child.turns, child.prePromptNotes))

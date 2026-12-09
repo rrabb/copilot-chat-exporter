@@ -31,6 +31,8 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- Copilot app rows with checked local SDK events now export by `copilot-app:/<itemId>`. `--sdk-events <path>` freezes an explicit SDK event file and uses a `direct-path` identity without product or project claims. Both routes reuse SDK rendering and kept-copy verification (WI-092).
+
 - Listings now reuse a persistent numbers-only metadata cache under `CCE_CACHE_DIR`. Stable files and storage composition avoid repeated full reads. `--no-cache` bypasses it and `--clear-cache` rebuilds it (WI-095 phase 2).
 
 - Listings can group the final selected rows with `--group-by workspace`, including grouped JSON/CSV report files. Basic and detailed HTML now filter by normalized workspace (WI-096).
@@ -38,7 +40,7 @@ All notable changes to this project are documented here.
 - Listing filters now add workspace, repository and branch matching, binary byte-size ranges, and exportability selection. `--workspace` accepts repeated or comma-separated OR terms. `--open` launches the regular HTML after a successful write, and `CCE_USER_DATA_ROOT` supplies the root when the explicit flag is absent. The scope banner and report manifest include the new filters (WI-096).
 - Listing selection now adds descending `--sort updated|created|size|turns` before `--limit`, and mutually exclusive `--archived`/`--active` filters. Unknown archive states match neither. `--format text|json|csv` keeps machine stdout clean, guards CSV formulas and uses the existing redaction. Scope totals report known bytes and unknown or partial counts. Report directories now add `conversations.json` and `conversations.csv` (WI-096).
 
-- Listings now read supported GitHub Copilot app `data.db` rows from the resolved Copilot home in read-only mode. They show app chats, agent sessions, projects and app-visible CLI sessions with archive, workspace, branch and availability metadata. Matching SDK backings merge into existing Agent Host or CLI conversations. App-only rows stay visible but remain listing-only (WI-091).
+- Listings now read supported GitHub Copilot app `data.db` rows from the resolved Copilot home in read-only mode. They show app chats, agent sessions, projects and app-visible CLI sessions with archive, workspace, branch and availability metadata. Matching SDK backings merge into existing Agent Host or CLI conversations. App-only rows with checked local events use a copyable exact selector (WI-091).
 - `--info <selector>` prints a compact terminal detail view for one Local or agent chat. It now includes:
   - Identity, local activity span, model chain and cancellation or error counts
   - Recorded AI credits, cache use, cost by model and expensive turns

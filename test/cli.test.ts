@@ -770,6 +770,29 @@ fs.readFile = async function (file, ...args) {
   }
 }
 
+
+async function addAppCatalog (home: string, rows: { id: string; title: string; execution?: string }[]) {
+  await fs.mkdir(home, { recursive: true });
+  const database = new DatabaseSync(path.join(home, 'data.db'));
+  try {
+    database.exec(`PRAGMA user_version = 229;
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, session_type TEXT, created_at TEXT,
+        updated_at TEXT, archived_at TEXT, execution_location TEXT, is_cloud_worker INTEGER,
+        forked_from_session_id TEXT);
+      CREATE TABLE projects (id TEXT, name TEXT, main_repo_path TEXT);
+      CREATE TABLE workspaces (id TEXT, project_id TEXT, workspace_type TEXT, name TEXT, branch TEXT,
+        source_path TEXT, session_id TEXT, archived_at TEXT);
+      CREATE TABLE workspace_session_aliases (session_id TEXT, workspace_id TEXT);
+      CREATE TABLE workspace_side_chats (workspace_id TEXT, session_id TEXT);`);
+    const insert = database.prepare('INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?)');
+    for (const row of rows)
+      insert.run(row.id, row.title, 'general_chat', '2026-12-01T10:00:00Z', '2026-12-08T10:00:00Z',
+        null, row.execution ?? 'local', row.execution === 'cloud' ? 1 : 0, null);
+  } finally {
+    database.close();
+  }
+}
+
 async function fixture (context: test.TestContext, multipleRoots = false) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'cce-cli-'));
   context.after(() => fs.rm(home, { recursive: true, force: true }));
@@ -1063,4 +1086,59 @@ test('report manifest and scope banner retain every new filter', async (context)
   assert.match(manifest.scope.banner, /max size 10MB/u);
   assert.match(manifest.scope.banner, /not exportable/u);
   assert.equal(manifest.counts.selectedConversations, 0);
+});
+
+
+test('Copilot app exact IDs export, bare prefixes collide safely, and missing events fail before output', async (context) => {
+  const { home, root, env, invoke } = await fixture(context);
+  const missingId = 'bbbbbbbb-2222-4222-8222-222222222222';
+  await addAppCatalog(env.COPILOT_HOME, [
+    { id: UUID, title: 'App copy of Local ID' },
+    { id: missingId, title: 'Metadata only app item' },
+  ]);
+  const appEvents = path.join(env.COPILOT_HOME, 'session-state', UUID, 'events.jsonl');
+  await fs.mkdir(path.dirname(appEvents), { recursive: true });
+  await fs.writeFile(appEvents, [
+    { type: 'session.start', data: { sessionId: UUID, version: 1 } },
+    { type: 'user.message', data: { content: 'App prompt' } },
+    { type: 'assistant.message', data: { content: 'App answer' } },
+  ].map((event) => JSON.stringify(event)).join('\n'));
+
+  const listed = invoke('--list', '--client', 'copilot-app', '--no-html', '--user-data-root', root);
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.match(listed.stdout, /App exact selector .*copilot-app:\/11111111-1111-4111-8111-111111111111/u);
+  const ambiguousOutput = path.join(home, 'ambiguous-app-prefix.md');
+  const ambiguous = invoke(UUID.slice(0, 8), ambiguousOutput, '--user-data-root', root);
+  assert.equal(ambiguous.status, 1);
+  assert.match(ambiguous.stderr, /Local journal:/u);
+  assert.match(ambiguous.stderr, /SDK chat key: copilot-app:\/11111111-1111-4111-8111-111111111111/u);
+  await assert.rejects(fs.stat(ambiguousOutput), { code: 'ENOENT' });
+
+  const output = path.join(home, 'app-export.md');
+  const exported = invoke(`copilot-app:/${UUID}`, output, '--keep-source', '--user-data-root', root);
+  assert.equal(exported.status, 0, exported.stdout + exported.stderr);
+  const verified = invoke('--verify', `copilot-app:/${UUID}`, output, '--user-data-root', root);
+  assert.equal(verified.status, 0, verified.stdout + verified.stderr);
+  const missingOutput = path.join(home, 'missing-app-export.md');
+  const missing = invoke(`copilot-app:/${missingId}`, missingOutput, '--user-data-root', root);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /recorded mapping that could not be verified|no verified SDK chat/u);
+  await assert.rejects(fs.stat(missingOutput), { code: 'ENOENT' });
+});
+
+test('--sdk-events exports and verifies a direct non-UUID SDK identity from the kept frozen copy', async (context) => {
+  const { home, invoke } = await fixture(context);
+  const events = path.join(home, 'raw-events.jsonl');
+  await fs.writeFile(events, [
+    { type: 'session.start', data: { sessionId: 'caller-chosen-id', version: 1 } },
+    { type: 'user.message', data: { content: 'Direct prompt' } },
+    { type: 'assistant.message', data: { content: 'Direct answer' } },
+  ].map((event) => JSON.stringify(event)).join('\n'));
+  const output = path.join(home, 'direct-export.md');
+  const exported = invoke('--sdk-events', events, output, '--keep-source');
+  assert.equal(exported.status, 0, exported.stdout + exported.stderr);
+  await fs.appendFile(events, `\n${JSON.stringify({ type: 'user.message', data: { content: 'newer live prompt' } })}`);
+  const verified = invoke('--verify', '--sdk-events', events, output);
+  assert.equal(verified.status, 0, verified.stdout + verified.stderr);
+  assert.doesNotMatch(verified.stdout + verified.stderr, /newer live prompt/u);
 });

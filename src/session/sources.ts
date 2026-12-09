@@ -70,7 +70,7 @@ export interface VerifiedChildScope {
 
 export interface SdkEventSource {
   kind: 'sdk-events';
-  provider: 'agent-host' | 'copilot-cli' | 'copilot-app';
+  provider: 'agent-host' | 'copilot-cli' | 'copilot-app' | 'direct-path';
   sessionId: string;
   path: string;
   schemaVersion: number;

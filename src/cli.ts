@@ -278,7 +278,7 @@ const {
   golden: goldenAction, snapshot: snapshotAction,
   installSkill: installSkillTarget,
   workspaceRoot: workspaceRootArg, outDir: outDirArg, positionals: positionalArgs, htmlOutput: htmlOutputArg, reportDir: reportDirArg,
-  userDataRoot: userDataRootArg,
+  userDataRoot: userDataRootArg, sdkEvents: sdkEventsArg,
   overwrite: overwriteMode,
   keepSource, keepSourceOnProblem, toolGroupOrder, cache: cacheMode, clean: cleanMode, dryRun, olderThanDays, yes, includeCorpus,
 } = parsed.options;
@@ -372,12 +372,15 @@ async function chooseRoot (roots: readonly string[]) {
 
 const goldenMode = goldenAction != null;
 
-const firstArgument = goldenMode ? GOLDEN_FIXTURE_PATH : positionalArgs[0];
-const firstIsSource = looksLikeSessionArgument(firstArgument);
+const directSelector = sdkEventsArg ? `--sdk-events ${path.resolve(sdkEventsArg)}` : null;
+const firstArgument = goldenMode ? GOLDEN_FIXTURE_PATH : directSelector ?? positionalArgs[0];
+const firstIsSource = directSelector !== null || looksLikeSessionArgument(firstArgument);
 const sourceArgument = firstIsSource && !currentMode ? firstArgument : undefined;
-const outputArgument = goldenMode ? undefined : (firstIsSource ? positionalArgs[1] : firstArgument);
-if (!listMode && !infoMode && !goldenMode && ((!currentMode && !firstIsSource) || (currentMode && firstIsSource))) {
-  console.error('Export/verify/snapshot requires an explicit session UUID, unique short UUID prefix, or .jsonl path, or --current [outputPath].');
+const outputArgument = goldenMode ? undefined : directSelector !== null ? positionalArgs[0]
+  : firstIsSource ? positionalArgs[1] : firstArgument;
+if (!listMode && !infoMode && !goldenMode && !directSelector
+  && ((!currentMode && !firstIsSource) || (currentMode && firstIsSource))) {
+  console.error('Export/verify/snapshot requires an explicit session UUID, unique short UUID prefix, .jsonl path, --sdk-events <path>, or --current [outputPath].');
   process.exit(1);
 }
 let selectedRoot: string | undefined;
@@ -388,7 +391,7 @@ try {
     fileVerificationReceipt = await readExportCopy(path.resolve(outputArgument), sourceArgument ?? '--current');
   if (fileVerificationReceipt && outputArgument)
     fileOutputHash = await checkExportOutputHash(outputArgument, fileVerificationReceipt);
-  if (!fileVerificationReceipt && (listMode || infoMode || currentMode || userDataRootArg !== null || (firstIsSource && !firstArgument?.endsWith('.jsonl')))) {
+  if (!fileVerificationReceipt && !directSelector && (listMode || infoMode || currentMode || userDataRootArg !== null || (firstIsSource && !firstArgument?.endsWith('.jsonl')))) {
     selectedRoot = await resolveUserDataRoot({
       userDataRoot: userDataRootArg ?? undefined,
       environmentUserDataRoot: process.env.CCE_USER_DATA_ROOT,
@@ -571,13 +574,15 @@ try {
 }
 // The golden fixture's "workspace" is the package itself, so its committed render stays
 // byte-identical no matter where the package lives or which directory it is run from.
-if (!goldenMode && !infoMode && !currentMode && !snapshotAction && sourceArgument !== undefined && !sourceArgument.endsWith('.jsonl')
-  && (selectedRoot !== undefined || fileVerificationReceipt?.sdk)) {
-  // Agent Host and Copilot CLI chats are not Local journals; the inventory decides which path applies.
+if (!goldenMode && !infoMode && !currentMode && !snapshotAction && sourceArgument !== undefined
+  && (directSelector !== null || !sourceArgument.endsWith('.jsonl'))
+  && (selectedRoot !== undefined || fileVerificationReceipt?.sdk || directSelector !== null)) {
+  // SDK-backed chats are not Local journals; the inventory decides which route applies.
   const sdkExit = await runSdkCommand({
     root: selectedRoot ?? '', selector: sourceArgument, outputArgument, outDir: outDirArg ?? null,
     overwrite: overwriteMode, verify: verifyMode, strict: strictMode, json: jsonMode,
     explain: explainMode, keepSource, keepSourceOnProblem, toolGroupOrder,
+    ...(sdkEventsArg ? { sdkEvents: path.resolve(sdkEventsArg) } : {}),
   });
   sdkExit !== null && process.exit(sdkExit);
 }

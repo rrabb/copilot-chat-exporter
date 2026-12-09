@@ -38,6 +38,9 @@ If the list is empty or misses VS Code chats, point the tool at your VS Code dat
 | Find chats over 20 MB | `node src/cli.ts --list --min-size 20MB` |
 | See chats I can't export yet, and why | `node src/cli.ts --list --not-exportable` |
 | Look at one chat before exporting | `node src/cli.ts --info <ID/PREFIX> --full` |
+| Export an app-only chat | `node src/cli.ts copilot-app:/<itemId> temp-tool-output\app-chat.md` |
+| Export an app-only chat | `node src/cli.ts copilot-app:/<itemId> temp-tool-output\app-chat.md` |
+| Export one explicit SDK event file | `node src/cli.ts --sdk-events <path-to-events.jsonl> temp-tool-output\sdk-chat.md` |
 | Open the HTML report in my browser | add `--open` to any listing command |
 | Save every output for one selection in a folder | `node src/cli.ts --list --limit 50 --report-dir temp-tool-output\latest50` |
 | Load the list into Excel | `node src/cli.ts --list --format csv > temp-tool-output\chats.csv` |
@@ -71,7 +74,7 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 ## How to read the output
 
 - **The banner** at the top shows the selected count, the count that matched before `--limit`, total size and date range. The range uses `MMDD-HH:MM` local time, for example `1201-09:30`.
-- **`ID/PREFIX`** is what you pass to export or `--info`. A `-` means the chat can't be exported yet.
+- **`ID/PREFIX`** is what you pass to export or `--info`. Copilot app rows also print a copyable `copilot-app:/<itemId>` note. A `-` means no verified local content is available.
 - **`?`** means unknown, not zero.
 - **Sub-agents** are hidden by default. Exporting a parent chat includes its sub-agents. Add `--subagents` to list them as rows.
 - **The HTML reports** have search boxes and dropdowns, including Workspace, that work together. The detailed report adds per-chat evidence, charts and storage details.
@@ -111,7 +114,7 @@ These are known today. Items with a work-item number are tracked for a fix.
 
 | Caveat | What it means for you |
 | --- | --- |
-| ❌ Some Copilot app chats can't be exported | A chat that exists only in the app's catalog, with no event log on disk, shows `-` as its ID. Export for these is planned in [WI-092](../work-items/WI-092-copilot-app-exact-id-export.md). |
+| ℹ️ Copilot app export needs a local event log | Exportable app rows use `copilot-app:/<itemId>`. A row still shows `-` when it has only catalog or cloud metadata, with no checked local `events.jsonl`. |
 | ⚠️ Older sub-agent IDs may not work | Short IDs shown for sub-agent rows by `--subagents` sometimes don't resolve. Export the parent chat instead. It includes its sub-agents. |
 | ℹ️ Terminal and HTML IDs can differ | The terminal shows a shorter ID than the HTML report for the same chat. Both work. |
 

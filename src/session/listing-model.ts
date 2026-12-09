@@ -84,10 +84,6 @@ export function shortIds (groups: readonly ConversationGroup[]): Map<string, str
     }));
   const pick = (group: ConversationGroup): string => {
     const session = group.representative;
-    if (session.provider === 'copilot-app' || group.occurrences.some((row) => row.provider === 'copilot-app')) {
-      const selectors = [...new Set(group.occurrences.map((row) => row.selector).filter((value): value is string => Boolean(value)))];
-      return selectors.length === 1 ? selectors[0]! : '-';
-    }
     if (session.provider !== 'local' && session.backing.status !== 'verified')
       return '-';
     const id = nativeId(session.sessionId);
@@ -103,7 +99,9 @@ export function shortIds (groups: readonly ConversationGroup[]): Map<string, str
       return compactId.slice(0, prefixLength);
     if (session.provider === 'local')
       return session.localJournalPath ?? compactId;
-    return session.sessionId;
+    const exact = [...new Set(group.occurrences.map((row) => row.selector)
+      .filter((value): value is string => Boolean(value)))];
+    return exact.length === 1 ? exact[0]! : session.sessionId;
   };
   const result = new Map<string, string>();
   for (const group of groups.filter((candidate) => !isChild(candidate)))

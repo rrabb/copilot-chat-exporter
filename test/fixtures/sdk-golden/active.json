@@ -1,11 +1,11 @@
 {
   "format": 1,
-  "generation": "e17517f5ef8c7e8235c49398939d1b4a6dc3a6bfbe5d396e4415d5a44f3ab5b5",
+  "generation": "0e28edb4d6011dfee40b3dbc68a1f1d8fe90d4a8ae8785bbffe229d746e8a2a5",
   "files": [
     {
       "file": "core/archive.md",
-      "bytes": 29459,
-      "sha256": "aa27567618c3b3771145c5238a656c262e3d01b1b840739b2f9d055cf93128ee"
+      "bytes": 29432,
+      "sha256": "178d75979fe6df67e66ee20e6d373ffe2b27464fca96271e80989a89e9d4a4ad"
     },
     {
       "file": "edges/archive_assets_fixture/note-6e7a52ce-d1e5e042.txt",
@@ -14,13 +14,13 @@
     },
     {
       "file": "edges/archive.md",
-      "bytes": 48366,
-      "sha256": "277045590ade3be4f860a9e9416a328702aaa1a8d92cfa22abd3ea0b1827b0a4"
+      "bytes": 48339,
+      "sha256": "540bdcf038939a472146337fbdd60d2c3732bd39dc24d498c2040e87e3aac84c"
     },
     {
       "file": "exception/archive.md",
-      "bytes": 16453,
-      "sha256": "81cd0cf68fa6ac7aae60bf0f3f6e9834d7eaa1f288067f9ff09201ea0bef502d"
+      "bytes": 16426,
+      "sha256": "f641261f64a40945c70a690f745e86c4838d491b082543c84be07b02f525ed37"
     },
     {
       "file": "ledger/archive_assets_fixture/note-6e7a52ce-d1e5e042.txt",
@@ -29,13 +29,13 @@
     },
     {
       "file": "ledger/archive.md",
-      "bytes": 46768,
-      "sha256": "eac3460689325d81b4060993a4b2a7e0dd1c76075c9c153e9b48062028f5f8f8"
+      "bytes": 46741,
+      "sha256": "6f6ccd5d849847b864a20606880630eb928d24f504ebe90e5f381555aa90d94d"
     },
     {
       "file": "selected-child/archive.md",
-      "bytes": 9570,
-      "sha256": "0ccb7babeffbf0374eb2b4d1163bc101c67011009fddb727ccba952923f149c0"
+      "bytes": 9543,
+      "sha256": "18d83a17f978972283d2604afb9d14541f1ef1fed82842c5ee720568b9f633f0"
     }
   ]
 }

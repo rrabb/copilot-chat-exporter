@@ -185,7 +185,7 @@ export function listingConversationExportability (group: ConversationGroup): { e
   if (group.occurrences.some((row) => row.execution === 'cloud' && row.route !== 'journal-enumeration'))
     return { exportable: false, reason: 'The conversation runs in cloud storage and has no local exportable backing.' };
   if (group.occurrences.some((row) => row.route === 'app-catalog'))
-    return { exportable: false, reason: 'Listing only; Copilot app export is not implemented. This catalog item has no verified local backing.' };
+    return { exportable: false, reason: 'This Copilot app catalog item has no verified local SDK event log.' };
   const reasons = [...new Set(group.occurrences.flatMap((row) => row.backing.status === 'verified'
     ? [] : [row.backing.reason]))];
   return { exportable: false, reason: reasons.join(' ') || 'No unique, verified export selector is available.' };

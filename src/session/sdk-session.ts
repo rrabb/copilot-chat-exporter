@@ -1,4 +1,4 @@
-// Agent Host and Copilot CLI conversations (SDK `events.jsonl`) as the same parsed model the
+// SDK `events.jsonl` conversations as the same parsed model the
 // Markdown renderer already uses for Local chats.
 //
 // What is kept and what is deliberately left out was decided with the user (see the work log):

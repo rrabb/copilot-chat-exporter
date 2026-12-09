@@ -119,6 +119,7 @@ test('no arguments is valid: it means listing, never implicit export', () => {
     workspaceRoot: null,
     outDir: null,
     userDataRoot: null,
+    sdkEvents: null,
     positionals: [],
   });
 
@@ -385,4 +386,17 @@ test('listing sort, archive state and terminal format parse and validate', () =>
   assert.match(err(['--archived', '--active']), /cannot be combined/u);
   assert.equal(err(['--sort', 'title']), 'Usage: --sort updated|created|size|turns');
   assert.equal(err(['--format', 'yaml']), 'Usage: --format text|json|csv');
+});
+
+
+test('--sdk-events is a direct-file export source', () => {
+  const direct = ok(['--sdk-events', 'raw-events.jsonl', 'out.md', '--keep-source']);
+  assert.equal(direct.sdkEvents, 'raw-events.jsonl');
+  assert.deepEqual(direct.positionals, ['out.md']);
+  assert.equal(direct.keepSource, true);
+  const verify = ok(['--verify', '--sdk-events', 'raw-events.jsonl', 'out.md']);
+  assert.equal(verify.verify, true);
+  assert.equal(verify.sdkEvents, 'raw-events.jsonl');
+  assert.match(err(['--list', '--sdk-events', 'raw-events.jsonl']), /Choose one action/u);
+  assert.match(err(['--sdk-events', 'raw-events.jsonl', 'one.md', 'two.md']), /one optional output/u);
 });
