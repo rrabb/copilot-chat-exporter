@@ -27,6 +27,7 @@ import { formatDetailedSessionListingHtml } from './session/detailed-listing.ts'
 import { compressDetailedListingHtml } from './session/compressed-listing.ts';
 import { defaultListingHtmlPath, writeListingHtml, writeListingReportDirectory } from './session/listing-report.ts';
 import { selectListingSessions } from './session/listing-selection.ts';
+import { ListingMetadataCache } from './session/listing-metadata-cache.ts';
 import { formatListingCsv, formatListingJson, listingScopeObject } from './session/listing-output.ts';
 import { formatListingGroups, formatListingGroupsCsv, formatListingGroupsJson } from './session/listing-groups.ts';
 import { writeArchive } from './archive-writer.ts';
@@ -271,7 +272,7 @@ const {
   explain: explainMode,
   showIgnored: showIgnoredMode, last25: last25Mode, limit, since, until, past, dateField, clients, kinds,
   fullIds: fullIdsMode, subagents: subagentsMode, find: findText, noHtml: noHtmlMode, detailed: detailedMode,
-  compression: compressionMode, workspaces, minSize, maxSize,
+  compression: compressionMode, workspaces, minSize, maxSize, noCache: noCacheMode, clearCache: clearCacheMode,
   exportable: exportableMode, notExportable: notExportableMode, open: openMode,
   sort, archived: archivedMode, active: activeMode, format: listingFormat, groupBy,
   golden: goldenAction, snapshot: snapshotAction,
@@ -397,9 +398,14 @@ try {
   if (listMode) {
     if (selectedRoot === undefined)
       throw new Error('Listing requires a resolved user-data root.');
+    if (clearCacheMode)
+      await ListingMetadataCache.clear();
+    const listingCache = await ListingMetadataCache.open({ enabled: !noCacheMode });
+    listingCache.diagnostics.forEach((item) => console.error(`Listing metadata cache: ${item.message}`));
+    const cacheDiagnosticCount = listingCache.diagnostics.length;
     const inventoryStarted = performance.now();
     const inventory = await inventorySessions(selectedRoot, {
-      retainListingParses: true,
+      retainListingParses: noCacheMode || detailedMode || reportDirArg !== null, listingCache,
     });
     const inventoryMs = performance.now() - inventoryStarted;
     const generatedAt = new Date();
@@ -431,7 +437,7 @@ try {
     };
     const selectionEvidenceStarted = performance.now();
     const selectionEvidence = await collectListingEvidence(inventory.occurrences, {
-      fileCache: inventory.fileCache, detail: 'core',
+      fileCache: inventory.fileCache, detail: 'core', listingCache,
     });
     const selectionEvidenceMs = performance.now() - selectionEvidenceStarted;
     const selectionStarted = performance.now();
@@ -439,9 +445,13 @@ try {
     const selectionMs = performance.now() - selectionStarted;
     const evidenceStarted = performance.now();
     const evidence = detailedMode || reportDirArg !== null
-      ? await collectListingEvidence(selection.occurrences, { fileCache: inventory.fileCache, detail: 'detailed' })
+      ? await collectListingEvidence(selection.occurrences, { fileCache: inventory.fileCache, detail: 'detailed', listingCache })
       : undefined;
     const evidenceMs = selectionEvidenceMs + performance.now() - evidenceStarted;
+    await listingCache.flush();
+    listingCache.diagnostics.slice(cacheDiagnosticCount)
+      .forEach((item) => console.error(`Listing metadata cache: ${item.message}`));
+    const cacheStats = listingCache.snapshot();
     const renderEvidence = evidence ?? selectionEvidence;
     const renderStarted = performance.now();
     const terminal = groupBy === 'workspace'
@@ -489,6 +499,7 @@ try {
           archived: archivedMode, active: activeMode, clients, kinds, workspaces, minSize, maxSize,
           exportable: exportableMode, notExportable: notExportableMode, open: openMode, find: findText,
           last25: last25Mode, showIgnored: showIgnoredMode, subagents: subagentsMode, fullIds: fullIdsMode,
+          noCache: noCacheMode, clearCache: clearCacheMode,
         },
         scope,
         scopeBanner: scope.banner,
@@ -497,6 +508,7 @@ try {
         selectionBasis: basis,
         selectionSizes,
         timingsMs: { inventory: inventoryMs, selection: selectionMs, evidence: evidenceMs, render: renderMs },
+        listingCache: cacheStats,
       }, null, 2)}\n`;
       const result = await writeListingReportDirectory(reportDirArg, {
         terminal: `VS Code user-data root: ${inventory.userDataRoot}\n\n${terminal}\n`,
@@ -511,6 +523,7 @@ try {
       log(`Report timings: inventory ${inventoryMs.toFixed(0)} ms, selection ${selectionMs.toFixed(0)} ms, evidence ${evidenceMs.toFixed(0)} ms, render ${renderMs.toFixed(0)} ms, write ${totalWriteMs.toFixed(0)} ms.`);
     }
     openMode && openPath && await openListingHtml(openPath);
+    console.error(`Listing metadata cache: ${cacheStats.enabled ? `${cacheStats.hits} hits, ${cacheStats.misses} misses, ${cacheStats.incremental} incremental, ${cacheStats.writes} writes` : 'disabled (--no-cache)'}.`);
     const machine = listingFormat !== 'text';
     const log = machine ? console.error : console.log;
     log(`VS Code user-data root: ${inventory.userDataRoot}\n`);

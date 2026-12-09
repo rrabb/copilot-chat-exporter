@@ -11,6 +11,7 @@ import { formatDetailedSessionListingHtml } from '../src/session/detailed-listin
 import { groupOccurrences } from '../src/session/listing-model.ts';
 import { sessionSourceMetadata } from '../src/session/session-source-metadata.ts';
 import { selectSdkSession } from '../src/session/sdk-export.ts';
+import { ListingMetadataCache } from '../src/session/listing-metadata-cache.ts';
 import type { SessionOccurrence } from '../src/session/sources.ts';
 
 const IDS = {
@@ -148,4 +149,26 @@ test('app rows appear in terminal, basic HTML and detailed HTML without an app e
   assert.match(detailed, /Copilot app chat/u);
   assert.match(detailed, /Listing only; Copilot app export is not implemented/u);
   assert.match(detailed, /feature\/app-catalog/u);
+});
+
+
+test('direct Copilot app backings reuse persistent listing summaries', async (context) => {
+  const { root, userDataRoot, home } = await fixture(context);
+  const cacheRoot = path.join(root, 'cache');
+  const cold = await ListingMetadataCache.open({ root: cacheRoot });
+  const first = await discoverCopilotAppCatalog(userDataRoot, [], { copilotHome: home, listingCache: cold });
+  await cold.flush();
+  assert.equal(cold.snapshot().writes, 1);
+
+  const warm = await ListingMetadataCache.open({ root: cacheRoot });
+  const second = await discoverCopilotAppCatalog(userDataRoot, [], { copilotHome: home, listingCache: warm });
+  await warm.flush();
+  assert.ok(warm.snapshot().hits >= 5);
+  assert.equal(warm.snapshot().misses, 0);
+  assert.equal(warm.snapshot().writes, 0);
+  assert.deepEqual(second.occurrences.map((row) => ({
+    id: row.sessionId, promptCount: row.promptCount, listingPrompts: row.listingPrompts, backing: row.backing,
+  })), first.occurrences.map((row) => ({
+    id: row.sessionId, promptCount: row.promptCount, listingPrompts: row.listingPrompts, backing: row.backing,
+  })));
 });

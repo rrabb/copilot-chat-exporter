@@ -41,6 +41,8 @@ export interface CliOptions {
   compression: 'gzip' | 'brotli' | null;
   htmlOutput: string | null;
   reportDir: string | null;
+  noCache: boolean;
+  clearCache: boolean;
   current: boolean;
   overwrite: boolean;
   keepSource: boolean;
@@ -75,7 +77,7 @@ export type ParsedArgs =
 const BOOLEAN_FLAGS = new Set([
   '--help', '--list', '--info', '--full', '--current', '--overwrite', '--verify', '--audit', '--explain', '--strict', '--json',
   '--show-ignored', '--last25', '--full-ids', '--subagents', '--no-html', '--detailed', '--compressed',
-  '--exportable', '--not-exportable', '--archived', '--active', '--open',
+  '--exportable', '--not-exportable', '--archived', '--active', '--open', '--no-cache', '--clear-cache',
   '--keep-source', '--keep-source-on-problem', '--cache', '--clean', '--dry-run', '--yes', '--include-corpus',
 ]);
 
@@ -240,6 +242,8 @@ export function parseArgs (argv: string[]): ParsedArgs {
     && ([...booleans].some((flag) => !['--cache', '--clean', '--dry-run', '--yes', '--include-corpus'].includes(flag))
       || [...values.keys()].some((flag) => flag !== '--older-than')))
     return { ok: false, error: 'Cache commands accept only --cache, --clean, --older-than, --dry-run, --yes and --include-corpus.' };
+  if (booleans.has('--no-cache') && booleans.has('--clear-cache'))
+    return { ok: false, error: '--no-cache cannot be combined with --clear-cache.' };
   if (booleans.has('--full') && !booleans.has('--info'))
     return { ok: false, error: '--full requires --info.' };
   if (argv.filter((arg) => arg === '--full').length > 1)
@@ -253,7 +257,7 @@ export function parseArgs (argv: string[]): ParsedArgs {
     || values.has('--past') || values.has('--date-field') || values.has('--sort') || values.has('--format') || values.has('--group-by')
     || booleans.has('--archived') || booleans.has('--active') || values.has('--client') || values.has('--kind') || values.has('--workspace')
     || values.has('--min-size') || values.has('--max-size') || booleans.has('--exportable') || booleans.has('--not-exportable')
-    || booleans.has('--open') || values.has('--report-dir') || booleans.has('--no-html') || booleans.has('--detailed') || booleans.has('--compressed') || values.has('--compression') || values.has('--html-output')) && !listRequested)
+    || booleans.has('--open') || booleans.has('--no-cache') || booleans.has('--clear-cache') || values.has('--report-dir') || booleans.has('--no-html') || booleans.has('--detailed') || booleans.has('--compressed') || values.has('--compression') || values.has('--html-output')) && !listRequested)
     return { ok: false, error: 'Listing options are available only when listing sessions.' };
   const compression = values.get('--compression');
   if (compression !== undefined && compression !== 'gzip' && compression !== 'brotli')
@@ -328,6 +332,8 @@ export function parseArgs (argv: string[]): ParsedArgs {
       compression: compression ?? (booleans.has('--compressed') ? 'gzip' : null),
       htmlOutput: values.get('--html-output') ?? null,
       reportDir: values.get('--report-dir') ?? null,
+      noCache: booleans.has('--no-cache'),
+      clearCache: booleans.has('--clear-cache'),
       current: booleans.has('--current'),
       overwrite: booleans.has('--overwrite'),
       keepSource: booleans.has('--keep-source'),
@@ -383,6 +389,8 @@ Listing:
   --open                         Open the written HTML in the default browser
   --detailed                     Write the detailed HTML report
   --report-dir <folder>          Write text, HTML, JSON, CSV and manifest files
+  --no-cache                     Don't read or write the listing metadata cache
+  --clear-cache                  Clear the listing metadata cache, then list
 
 Other output options: --html-output <path>, --overwrite, --user-data-root <path>.
 CCE_USER_DATA_ROOT supplies --user-data-root when the flag is absent.

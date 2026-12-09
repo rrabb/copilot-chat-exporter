@@ -169,6 +169,8 @@ Listing filters apply in this order: merge duplicates, apply visibility and chil
 | `--group-by workspace` | Replace terminal chat rows with one summary per normalized workspace. Grouping runs after `--limit`. |
 | `--open` | Open the regular HTML output after writing it. With `--report-dir`, this opens `regular.html`. |
 | `--report-dir <folder>` | Write `terminal.txt`, both HTML reports, `conversations.json`, `conversations.csv` and `manifest.json` from one inventory and selection. With `--group-by workspace`, also write `groups.json` and `groups.csv`. |
+| `--no-cache` | Don't read or write the listing metadata cache. |
+| `--clear-cache` | Delete the listing metadata cache, then continue the listing. |
 
 Byte sizes accept plain nonnegative bytes and `KB`, `MB`, `GB`, `KiB`, `MiB` or `GiB`. `KB` through `GB` use 1024-based units. For each conversation, the filter sums distinct readable verified journal files and scoped SDK event records. A Local journal includes separators, while SDK bytes exclude separators and unrelated scopes. If only some backings were measured, the filter uses the known subtotal and marks that size partial in selection metadata. A conversation with no measured backing bytes never matches.
 
@@ -443,9 +445,11 @@ SDK selection reads live indexes and identity mappings without waiting for event
 
 Local captures keep the journal, selected index metadata instead of the whole workspace database, supplementary resources, transcript and model catalog. They also keep the session/repo/user Markdown memories rendered in the archive, not unrelated memory subdirectories. Export provenance keeps original locations while replay reads captured bytes.
 
-### Private source cache
+### Private source and listing caches
 
-Set `CCE_CACHE_DIR` to override the shared root for captures, receipts and snapshot registrations. Never point it into native session storage. Cached native payloads are private and never become Markdown companions.
+Set `CCE_CACHE_DIR` to override the shared root for captures, receipts, snapshot registrations and listing metadata. Never point it into native session storage. Cached native payloads are private and never become Markdown companions.
+
+Listing metadata uses the single JSON file `listing-cache/metadata.json` under this root. It is not encrypted because it stores numbers, IDs, enums, timestamps, byte ranges and hashes, not prompt, response or title text. JSON keeps the small private cache easy to replace atomically and inspect during development. Prompt previews are rebuilt from validated byte ranges in the source file. `--no-cache` bypasses the listing cache without reading or writing it. `--clear-cache` removes the listing cache directory before continuing. A report manifest records cache hits, misses, incremental reads, writes and location. Corrupt or unknown cache records are discarded with a diagnostic.
 
 | Platform | Default root |
 |---|---|

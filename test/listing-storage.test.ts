@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { collectListingStorage, readListingDirectory } from '../src/session/listing-storage.ts';
+import { ListingMetadataCache } from '../src/session/listing-metadata-cache.ts';
 import { renderDetailedSource, referenceBasis, storageBytes } from '../src/session/detailed-source.ts';
 import { groupOccurrences } from '../src/session/listing-model.ts';
 import { detailedEvidence, detailedOccurrence } from './detailed-listing-fixture.ts';
@@ -205,4 +206,38 @@ test('an empty-window reference is labeled as such and does not look for workspa
 test('storage size presentation keeps exact bytes regular/narrow and the abbreviated size bold', () => {
   assert.equal(storageBytes(19606580), '<span class="storage-size"><strong>18.7 MB</strong> <span class="exact-bytes">19,606,580 bytes</span></span>');
   assert.ok(storageBytes(null).includes('title="Size not measured">?</span>'));
+});
+
+
+test('persistent JSONL composition handles a warm hit and incremental append', async (context) => {
+  const { root, row } = await fixture(context);
+  const file = path.join(root, 'events.jsonl');
+  await fs.writeFile(file, '{"type":"one"}\n{"type":"two"}\n');
+  row.backing = { status: 'verified', source: {
+    kind: 'sdk-events', provider: 'copilot-cli', sessionId: 'backing', path: file,
+    scope: { kind: 'main' }, schemaVersion: 1, producer: null, chatIdentity: 'chat',
+    provenance: row.provenance, sha256: 'fixture', identityEvidence: [], identityWarnings: [], scopeWarnings: [],
+  } };
+  const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cce-storage-cache-'));
+  context.after(() => fs.rm(cacheRoot, { recursive: true, force: true }));
+  const cache = await ListingMetadataCache.open({ root: cacheRoot });
+  const cold = detailedEvidence();
+  await collectListingStorage([row], new Map([[row.occurrenceId, cold]]), new Map(), undefined, cache);
+  await cache.flush();
+  const warmCache = await ListingMetadataCache.open({ root: cacheRoot });
+  const warm = detailedEvidence();
+  await collectListingStorage([row], new Map([[row.occurrenceId, warm]]), new Map(), undefined, warmCache);
+  assert.ok(warmCache.snapshot().hits > 0);
+  assert.deepEqual(warm.storage, cold.storage);
+
+  await fs.appendFile(file, '{"type":"one"}\n');
+  const grownCache = await ListingMetadataCache.open({ root: cacheRoot });
+  const grown = detailedEvidence();
+  await collectListingStorage([row], new Map([[row.occurrenceId, grown]]), new Map(), undefined, grownCache);
+  const direct = detailedEvidence();
+  await collectListingStorage([row], new Map([[row.occurrenceId, direct]]));
+  const cachedItem = grown.storage!.find((item) => item.path === file)!;
+  const directItem = direct.storage!.find((item) => item.path === file)!;
+  assert.deepEqual(cachedItem.parts, directItem.parts);
+  assert.equal(grownCache.snapshot().incremental, 1);
 });

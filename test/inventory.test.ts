@@ -5,6 +5,10 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { inventorySessions } from '../src/session/inventory.ts';
+import { collectListingEvidence } from '../src/session/listing-evidence.ts';
+import { listingMetadataMap } from '../src/session/listing-metadata.ts';
+import { groupOccurrences } from '../src/session/listing-model.ts';
+import { ListingMetadataCache } from '../src/session/listing-metadata-cache.ts';
 
 const ONE = '11111111-1111-4111-8111-111111111111';
 const TWO = '22222222-2222-4222-8222-222222222222';
@@ -244,4 +248,44 @@ test('unrecognized operations and incomplete snapshots are not confirmed empty',
     assert.equal(row.backing.status, 'unresolved');
     assert.equal(row.visibility.status, 'included');
   }
+});
+
+
+test('warm listing metadata equals an uncached parse and journal growth refreshes it', async (context) => {
+  const { root, workspace } = await fixture(context);
+  const file = await journal(workspace, ONE, [{ requestId: 'one', timestamp: 1700000000000,
+    message: { text: 'First prompt' }, response: [{ value: 'Answer' }], result: { metadata: { resolvedModel: 'model-a' } } }]);
+  const cacheRoot = path.join(root, 'cache-root');
+  const cold = await ListingMetadataCache.open({ root: cacheRoot });
+  const first = await inventorySessions(root, { copilotHome: path.join(root, 'copilot'), listingCache: cold });
+  const firstEvidence = await collectListingEvidence(first.occurrences, { fileCache: first.fileCache, detail: 'core', listingCache: cold });
+  await cold.flush();
+  const cacheJson = await fs.readFile(path.join(cacheRoot, 'listing-cache', 'metadata.json'), 'utf8');
+  assert.doesNotMatch(cacheJson, /First prompt|Journal title|Second prompt/u);
+  const warm = await ListingMetadataCache.open({ root: cacheRoot });
+  const second = await inventorySessions(root, { copilotHome: path.join(root, 'copilot'), listingCache: warm });
+  const secondEvidence = await collectListingEvidence(second.occurrences, { fileCache: second.fileCache, detail: 'core', listingCache: warm });
+  const direct = await inventorySessions(root, { copilotHome: path.join(root, 'copilot') });
+  const directEvidence = await collectListingEvidence(direct.occurrences, { fileCache: direct.fileCache, detail: 'core' });
+  const metadata = (inventory: typeof direct, evidence: typeof directEvidence) =>
+    [...listingMetadataMap(groupOccurrences(inventory.occurrences), evidence)];
+  assert.deepEqual(metadata(second, secondEvidence), metadata(direct, directEvidence));
+  assert.ok((warm.snapshot().hits) > 0);
+  assert.equal(firstEvidence.size, secondEvidence.size);
+
+  await fs.appendFile(file, `\n${JSON.stringify({ kind: 1, k: ['requests'], v: [{ requestId: 'one', timestamp: 1700000000000,
+    message: { text: 'First prompt' }, response: [{ value: 'Answer' }] }, { requestId: 'two', timestamp: 1700000001000,
+    message: { text: 'Second prompt' }, response: [{ value: 'Second answer' }] }] })}`);
+  const grown = await inventorySessions(root, { copilotHome: path.join(root, 'copilot'), listingCache: warm });
+  const grownEvidence = await collectListingEvidence(grown.occurrences, { fileCache: grown.fileCache, detail: 'core', listingCache: warm });
+  const grownMetadata = [...listingMetadataMap(groupOccurrences(grown.occurrences), grownEvidence).values()][0]!;
+  assert.equal(grownMetadata.turns.value, 2);
+  assert.equal(grownMetadata.lastPrompt.value, 'Second prompt');
+  const grownDirect = await inventorySessions(root, { copilotHome: path.join(root, 'copilot') });
+  const grownDirectEvidence = await collectListingEvidence(grownDirect.occurrences, {
+    fileCache: grownDirect.fileCache, detail: 'core',
+  });
+  assert.deepEqual(grownMetadata,
+    [...listingMetadataMap(groupOccurrences(grownDirect.occurrences), grownDirectEvidence).values()][0],
+    'uncached inventory keeps prompt metadata after append');
 });

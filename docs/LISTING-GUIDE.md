@@ -76,6 +76,8 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 - **Sub-agents** are hidden by default. Exporting a parent chat includes its sub-agents. Add `--subagents` to list them as rows.
 - **The HTML reports** have search boxes and dropdowns, including Workspace, that work together. The detailed report adds per-chat evidence, charts and storage details.
 
+Run `--no-cache` to compare a listing without cache reads or writes. Run `--clear-cache` to rebuild it. The cache lives under the configured `CCE_CACHE_DIR` in `listing-cache/` and contains no prompt, response or title text.
+
 ## Limitations and caveats
 
 These are known today. Items with a work-item number are tracked for a fix.
@@ -84,7 +86,7 @@ These are known today. Items with a work-item number are tracked for a fix.
 
 | Caveat | What it means for you |
 | --- | --- |
-| ⏳ Every run rescans all chats | A regular listing takes about 11 s, and `--detailed` or `--report-dir` takes 20-30 s on a large history. Filters don't make the scan faster, they only pick what to show. A cache is planned in [WI-095](../work-items/WI-095-rich-session-metadata-for-listing.md). |
+| ⏳ The first run builds the cache | The first run still reads supported journals and event logs. Later runs reuse a private numbers-only cache and read only first/last prompt ranges. Changed or truncated files are rechecked. Detailed mode still reads full selected records for turn detail. Filters run after inventory, so they don't limit the first scan. |
 
 ### Missing or unknown values
 

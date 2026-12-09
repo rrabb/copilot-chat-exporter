@@ -2,7 +2,9 @@ import { promises as fs } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { parseListingChatSession } from './journal.ts';
+import { defaultSessionTitle, parseListingChatSession } from './journal.ts';
+import type { ListingMetadataCache } from './listing-metadata-cache.ts';
+import { isCachedLocalSummary, journalTextRanges, readCachedPrompt, type CachedLocalSummary } from './listing-cache-records.ts';
 import { previewListingPrompt } from './listing-preview.ts';
 import { redactText } from '../redaction.ts';
 import { validateLocalJournalRecords } from './journal-validation.ts';
@@ -19,6 +21,7 @@ import type {
 } from './sources.ts';
 
 const INDEX_KEY = 'chat.ChatSessionStore.index';
+const LOCAL_CACHE_VERSION = 101;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function isRecord (value: unknown): value is Record<string, unknown> {
@@ -236,8 +239,54 @@ export async function inventorySessions (userDataRoot: string, options: Provider
       };
       if (journalPath !== undefined && !options.identityOnly) {
         try {
-          const { bytes: rawBytes, stat: before } = await readListingFile(fileCache, journalPath);
-          const raw = rawBytes.toString('utf8');
+          const lookup = options.listingCache?.isEnabled() ? await options.listingCache.lookup(journalPath, LOCAL_CACHE_VERSION) : null;
+          let summary: CachedLocalSummary | undefined;
+          let firstPrompt: string | null = null;
+          let lastPrompt: string | null = null;
+          let journalTitle: string | null = null;
+          if (lookup?.mode === 'hit' && isCachedLocalSummary(lookup.data)) {
+            summary = lookup.data;
+            try {
+              firstPrompt = await readCachedPrompt(options.listingCache!, journalPath, summary.firstPrompt);
+              lastPrompt = await readCachedPrompt(options.listingCache!, journalPath, summary.lastPrompt);
+              journalTitle = summary.title ? await readCachedPrompt(options.listingCache!, journalPath, summary.title) : null;
+            } catch {
+              options.listingCache!.delete(journalPath, LOCAL_CACHE_VERSION);
+              summary = undefined;
+            }
+          }
+          if (lookup?.mode === 'incremental')
+            options.listingCache?.markIncrementalFallback(LOCAL_CACHE_VERSION);
+          let before = lookup?.stat;
+          let rawBytes: Buffer;
+          if (summary) {
+            rawBytes = Buffer.alloc(0);
+            before = lookup!.stat;
+            if (!title) {
+              row.title = journalTitle ?? (firstPrompt ? defaultSessionTitle(firstPrompt) : '');
+              row.titleSource = row.title ? 'journal' : 'fallback';
+            }
+            row.backing = { status: 'verified', source: {
+              kind: 'local-journal', sessionId: key, path: journalPath, schemaVersion: 3,
+              sha256: summary.sha256, provenance,
+            } };
+            row.createdTimestamp = summary.createdTimestamp;
+            row.promptCount = summary.promptCount;
+            row.listingPrompts = {
+              first: firstPrompt ? { value: redactText(previewListingPrompt(firstPrompt).text).text, source: `${journalPath}:turn.firstPrompt`, confidence: 'recorded' } : null,
+              last: lastPrompt ? { value: redactText(previewListingPrompt(lastPrompt).text).text, source: `${journalPath}:turn.lastPrompt`, confidence: 'recorded' } : null,
+            };
+            if (summary.activityTimestamp !== null) {
+              row.activityTimestamp = summary.activityTimestamp;
+              row.activitySource = 'journal';
+            }
+            if (summary.confirmedEmpty)
+              row.visibility = { status: 'hidden', reason: 'confirmed-empty' };
+          } else {
+            const read = await readListingFile(fileCache, journalPath);
+            rawBytes = read.bytes;
+            before = read.stat;
+            const raw = rawBytes.toString('utf8');
           validateLocalJournalRecords(raw, key);
           const parsed = parseListingChatSession(fileCache, journalPath, rawBytes, options.retainListingParses !== false).session;
           if (parsed.errors.length)
@@ -268,12 +317,55 @@ export async function inventorySessions (userDataRoot: string, options: Provider
             row.activityTimestamp = recordedDate;
             row.activitySource = 'journal';
           } else if (indexedDate === null) {
-            row.activityTimestamp = before.mtimeMs;
+            row.activityTimestamp = before!.mtimeMs;
             row.activitySource = 'filesystem';
           }
           if (parsed.rawRequests.length === 0 && !(parsed.pendingRequests?.length)
             && parsed.hasPendingEdits !== true && metadata?.hasPendingEdits !== true)
             row.visibility = { status: 'hidden', reason: 'confirmed-empty' };
+          if (options.listingCache?.isEnabled()) {
+            const sha256 = row.backing.status === 'verified' ? row.backing.source.sha256 : createHash('sha256').update(rawBytes).digest('hex');
+            const ranges = journalTextRanges(rawBytes, parsed.turns.flatMap((turn) => turn.requestId && turn.prompt
+              ? [{ id: turn.requestId, text: turn.prompt }] : []), parsed.customTitle || undefined);
+            const cachedSummary: CachedLocalSummary = {
+              version: 1,
+              sha256,
+              createdTimestamp: validTimestamp(parsed.creationDate),
+              activityTimestamp: recordedDate,
+              promptCount: parsed.turns.length,
+              confirmedEmpty: row.visibility.status === 'hidden' && row.visibility.reason === 'confirmed-empty',
+              firstPrompt: ranges.first, lastPrompt: ranges.last,
+              title: ranges.title,
+              models: [...new Set(parsed.rawRequests.flatMap((request) => {
+                const result = request.result && typeof request.result === 'object' && !Array.isArray(request.result)
+                  ? request.result as Record<string, unknown> : {};
+                const metadata = result.metadata && typeof result.metadata === 'object' && !Array.isArray(result.metadata)
+                  ? result.metadata as Record<string, unknown> : {};
+                const rounds = Array.isArray(metadata.toolCallRounds) ? metadata.toolCallRounds : [];
+                const roundModels = rounds.flatMap((round) => round && typeof round === 'object' && !Array.isArray(round)
+                  && typeof (round as Record<string, unknown>).modelId === 'string'
+                  ? [String((round as Record<string, unknown>).modelId)] : [])
+                  .filter((model) => !/(?:^|\/)auto$/iu.test(model));
+                const resolved = typeof metadata.resolvedModel === 'string' && !/(?:^|\/)auto$/iu.test(metadata.resolvedModel)
+                  ? [metadata.resolvedModel] : [];
+                return roundModels.length ? roundModels : resolved;
+              }))],
+              bytes: rawBytes.length,
+              errors: parsed.rawRequests.filter((request) => {
+                const result = request.result && typeof request.result === 'object' && !Array.isArray(request.result)
+                  ? request.result as Record<string, unknown> : {};
+                return (result.errorDetails && typeof result.errorDetails === 'object')
+                  || (request.responseErrorDetails && typeof request.responseErrorDetails === 'object');
+              }).length,
+              canceled: parsed.rawRequests.filter((request) => request.isCanceled === true
+                || (request.modelState && typeof request.modelState === 'object' && !Array.isArray(request.modelState)
+                  && (request.modelState as Record<string, unknown>).value === 2)).length,
+              responsePresent: parsed.turns.some((turn) => turn.prose.length > 0) ? true : false,
+            };
+            if (before && (!parsed.customTitle || ranges.title))
+              await options.listingCache.put(journalPath, LOCAL_CACHE_VERSION, cachedSummary, before);
+          }
+          }
         } catch (error) {
           const diagnostic: InventoryDiagnostic = {
             path: journalPath, category: 'unreadable', description: describeError(error),

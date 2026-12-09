@@ -118,7 +118,7 @@ function redactMalformedEventLine (line: string, limit = 600): string {
 
 const cachedListingLogs = new WeakMap<ListingFileCache, Map<string, { bytes: Buffer; log: SdkEventLog }>>();
 
-function parseSdkEventBytes (sessionId: string, bytes: Buffer): SdkEventLog {
+function parseSdkEventBytes (sessionId: string, bytes: Buffer, validatedSha256?: string): SdkEventLog {
   const events: SdkEvent[] = [];
   const lines = new TextDecoder('utf-8', { fatal: true }).decode(bytes).split(/\r?\n/);
   for (const [index, line] of lines.entries()) {
@@ -147,13 +147,13 @@ function parseSdkEventBytes (sessionId: string, bytes: Buffer): SdkEventLog {
     || starts[0].data.sessionId !== sessionId || starts[0].data.version !== 1)
     throw new Error('SDK session.start identity/version does not match the resolved backing.');
   return {
-    events, sha256: createHash('sha256').update(bytes).digest('hex'),
+    events, sha256: validatedSha256 ?? createHash('sha256').update(bytes).digest('hex'),
     producer: typeof starts[0].data.producer === 'string' ? starts[0].data.producer : null,
   };
 }
 
 /** Strict UTF-8 and stable reads; never starts a provider or repairs its storage. */
-export async function readSdkEvents (file: string, sessionId: string, cache?: ListingFileCache, retainParsed = true): Promise<SdkEventLog> {
+export async function readSdkEvents (file: string, sessionId: string, cache?: ListingFileCache, retainParsed = true, validatedSha256?: string): Promise<SdkEventLog> {
   if (cache) {
     const bytes = (await readListingFile(cache, file)).bytes;
     const key = `${sessionId}\0${file}`;
@@ -162,7 +162,7 @@ export async function readSdkEvents (file: string, sessionId: string, cache?: Li
     const cached = retainParsed ? logs.get(key) : undefined;
     if (cached?.bytes === bytes)
       return cached.log;
-    const log = parseSdkEventBytes(sessionId, bytes);
+    const log = parseSdkEventBytes(sessionId, bytes, validatedSha256);
     retainParsed && logs.set(key, { bytes, log });
     return log;
   }
@@ -171,7 +171,7 @@ export async function readSdkEvents (file: string, sessionId: string, cache?: Li
   const after = await fs.stat(file);
   if (before.size !== after.size || before.mtimeMs !== after.mtimeMs)
     throw new Error('SDK event log changed during read; retry.');
-  return parseSdkEventBytes(sessionId, bytes);
+  return parseSdkEventBytes(sessionId, bytes, validatedSha256);
 }
 
 export interface ChildScopeProblem { toolCallId?: string; reason: string }

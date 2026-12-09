@@ -5,6 +5,7 @@ import type { SessionOccurrence } from './sources.ts';
 import type { ListingEvidence } from './listing-evidence-types.ts';
 import { groupOccurrences } from './listing-model.ts';
 import { createListingFileCache, ListingFileChangedError, readListingFile, type ListingFileCache } from './listing-file-cache.ts';
+import type { ListingMetadataCache } from './listing-metadata-cache.ts';
 
 export interface StoragePart { name: string; bytes: number; count?: number }
 export interface StorageArtifact {
@@ -69,7 +70,39 @@ const number = (value: unknown): number => {
   return value;
 };
 
-function databaseComposition (file: string, artifact: StorageArtifact): void {
+const DATABASE_COMPOSITION_CACHE_VERSION = 202;
+interface CachedDatabaseComposition {
+  version: 1;
+  walStamp: string | null;
+  parts: StoragePart[];
+  database?: StorageArtifact['database'];
+}
+function isCachedDatabaseComposition (value: unknown): value is CachedDatabaseComposition {
+  if (value === null || typeof value !== 'object' || Array.isArray(value))
+    return false;
+  const record = value as Record<string, unknown>;
+  const database = record.database;
+  return record.version === 1 && (record.walStamp === null || typeof record.walStamp === 'string')
+    && Array.isArray(record.parts)
+    && record.parts.every((part: unknown) => part !== null && typeof part === 'object' && !Array.isArray(part)
+      && typeof (part as Record<string, unknown>).name === 'string'
+      && Number.isSafeInteger((part as Record<string, unknown>).bytes))
+    && (database === undefined || (database !== null && typeof database === 'object' && !Array.isArray(database)
+      && ['logicalBytes', 'freeBytes', 'allocatedBytes', 'keys'].every((key) => Number.isSafeInteger((database as Record<string, unknown>)[key]))));
+}
+async function databaseComposition (file: string, artifact: StorageArtifact, listingCache?: ListingMetadataCache,
+  walStamp?: string | null): Promise<void> {
+  const cacheable = path.basename(file).toLowerCase() === 'state.vscdb';
+  const lookup = cacheable && listingCache?.isEnabled()
+    ? await listingCache.lookup(file, DATABASE_COMPOSITION_CACHE_VERSION) : null;
+  if (lookup?.mode === 'hit' && isCachedDatabaseComposition(lookup.data) && lookup.data.walStamp === walStamp) {
+    artifact.parts = lookup.data.parts.map((part) => ({ ...part }));
+    lookup.data.database && (artifact.database = { ...lookup.data.database });
+    artifact.measurement = 'SQLite page counts describe the database, including WAL-visible pages. Stored-value UTF-8/blob bytes are a separate logical measure, not additive to page bytes. The physical file can differ while VS Code is running.';
+    return;
+  }
+  if (lookup?.mode === 'hit')
+    listingCache?.delete(file, DATABASE_COMPOSITION_CACHE_VERSION);
   const db = new DatabaseSync(file, { readOnly: true });
   try {
     db.exec('PRAGMA busy_timeout = 1000');
@@ -92,14 +125,32 @@ function databaseComposition (file: string, artifact: StorageArtifact): void {
         artifact.parts.push({ name: 'Stored value: chat.ChatSessionStore.index', bytes: number(index.bytes) });
     }
     artifact.measurement = 'SQLite page counts describe the database, including WAL-visible pages. Stored-value UTF-8/blob bytes are a separate logical measure, not additive to page bytes. The physical file can differ while VS Code is running.';
+    if (lookup && listingCache) {
+      const cached: CachedDatabaseComposition = {
+        version: 1, walStamp: walStamp ?? null, parts: artifact.parts,
+        ...(artifact.database ? { database: artifact.database } : {}),
+      };
+      await listingCache.put(file, DATABASE_COMPOSITION_CACHE_VERSION, cached, lookup.stat);
+    }
   } finally {
     db.close();
   }
 }
 
-async function jsonlComposition (file: string, artifact: StorageArtifact, cache: ListingFileCache): Promise<void> {
-  const parts = new Map<string, StoragePart>();
-  const bytes = (await readListingFile(cache, file)).bytes;
+const JSONL_COMPOSITION_CACHE_VERSION = 201;
+interface CachedJsonlComposition { version: 1; parts: StoragePart[]; endsWithNewline: boolean }
+function isCachedJsonlComposition (value: unknown): value is CachedJsonlComposition {
+  if (value === null || typeof value !== 'object' || Array.isArray(value))
+    return false;
+  const record = value as Record<string, unknown>;
+  return record.version === 1 && typeof record.endsWithNewline === 'boolean'
+    && Array.isArray(record.parts) && record.parts.every((part: unknown) => part !== null
+      && typeof part === 'object' && !Array.isArray(part) && typeof (part as Record<string, unknown>).name === 'string'
+      && Number.isSafeInteger((part as Record<string, unknown>).bytes)
+      && Number.isSafeInteger((part as Record<string, unknown>).count));
+}
+function composeJsonl (bytes: Buffer, previous?: StoragePart[]): { parts: StoragePart[] } {
+  const parts = new Map<string, StoragePart>((previous ?? []).map((part) => [part.name, { ...part }]));
   const record = (line: Buffer, separator: number) => {
     let name = 'Blank lines';
     if (line.length) {
@@ -126,17 +177,43 @@ async function jsonlComposition (file: string, artifact: StorageArtifact, cache:
   let offset = 0;
   let end: number;
   while ((end = bytes.indexOf(10, offset)) !== -1) {
-    record(bytes.subarray(offset, end), 1);
+    record(bytes.subarray(offset, end - (bytes[end - 1] === 13 ? 1 : 0)), bytes[end - 1] === 13 ? 2 : 1);
     offset = end + 1;
   }
   offset < bytes.length && record(bytes.subarray(offset), 0);
-  artifact.parts = [...parts.values()].sort((a, b) => b.bytes - a.bytes);
-  const invalid = parts.get('Invalid JSON record');
+  const ordered = [...parts.values()].sort((a, b) => b.bytes - a.bytes);
+  return { parts: ordered };
+}
+async function jsonlComposition (file: string, artifact: StorageArtifact, cache: ListingFileCache,
+  listingCache?: ListingMetadataCache): Promise<void> {
+  const lookup = listingCache?.isEnabled() ? await listingCache.lookup(file, JSONL_COMPOSITION_CACHE_VERSION) : null;
+  let cached: CachedJsonlComposition | null = lookup?.mode === 'hit' && isCachedJsonlComposition(lookup.data)
+    ? lookup.data : null;
+  let changed = false;
+  if (lookup?.mode === 'hit' && !cached) {
+    listingCache?.delete(file, JSONL_COMPOSITION_CACHE_VERSION);
+    changed = true;
+  }
+  if (!cached && lookup?.mode === 'incremental' && isCachedJsonlComposition(lookup.data) && lookup.data.endsWithNewline) {
+    const merged = composeJsonl(lookup.suffix!, lookup.data.parts);
+    cached = { version: 1, ...merged, endsWithNewline: lookup.suffix!.at(-1) === 10 };
+    changed = true;
+  }
+  if (!cached) {
+    lookup?.mode === 'incremental' && listingCache?.markIncrementalFallback(JSONL_COMPOSITION_CACHE_VERSION);
+    const bytes = (await readListingFile(cache, file)).bytes;
+    cached = { version: 1, ...composeJsonl(bytes), endsWithNewline: bytes.at(-1) === 10 };
+    changed = true;
+  }
+  artifact.parts = cached.parts.map((part) => ({ ...part })).sort((a, b) => b.bytes - a.bytes);
+  const invalid = cached.parts.find((part) => part.name === 'Invalid JSON record');
   invalid && (artifact.diagnostic = `${invalid.count} invalid JSON records found during composition analysis; conversation parsing is a separate check.`);
   artifact.measurement = 'Whole-file bytes grouped by recorded type/kind, including line separators. Categories are storage record types, not inferred prompt/response ownership.';
+  if (listingCache && lookup && changed)
+    await listingCache.put(file, JSONL_COMPOSITION_CACHE_VERSION, cached, lookup.stat);
 }
 
-async function inspect (file: string, directories: ListingDirectoryCache, fileCache: ListingFileCache): Promise<StorageArtifact> {
+async function inspect (file: string, directories: ListingDirectoryCache, fileCache: ListingFileCache, listingCache?: ListingMetadataCache): Promise<StorageArtifact> {
   const artifact: StorageArtifact = { path: file, kind: path.basename(file), state: 'missing', bytes: null, files: null, modified: null, parts: [], measurement: '' };
   try {
     const before = await fs.lstat(file);
@@ -205,8 +282,8 @@ async function inspect (file: string, directories: ListingDirectoryCache, fileCa
       artifact.measurement = 'Physical file length at collection time.';
       const isDatabase = /\.(?:db|vscdb)$/iu.test(file);
       const walBefore = isDatabase ? await fileStamp(`${file}-wal`) : null;
-      /\.jsonl$/iu.test(file) && await jsonlComposition(file, artifact, fileCache);
-      isDatabase && databaseComposition(file, artifact);
+      /\.jsonl$/iu.test(file) && await jsonlComposition(file, artifact, fileCache, listingCache);
+      isDatabase && await databaseComposition(file, artifact, listingCache, walBefore);
       const after = await fs.stat(file);
       const walAfter = isDatabase ? await fileStamp(`${file}-wal`) : null;
       if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || walBefore !== walAfter) {
@@ -228,7 +305,7 @@ async function inspect (file: string, directories: ListingDirectoryCache, fileCa
 }
 
 /** Collect each unique artifact once; renderers never access the filesystem. */
-export async function collectListingStorage (occurrences: readonly SessionOccurrence[], evidence: Map<string, ListingEvidence>, directories: ListingDirectoryCache = new Map(), fileCache: ListingFileCache = createListingFileCache()): Promise<void> {
+export async function collectListingStorage (occurrences: readonly SessionOccurrence[], evidence: Map<string, ListingEvidence>, directories: ListingDirectoryCache = new Map(), fileCache: ListingFileCache = createListingFileCache(), listingCache?: ListingMetadataCache): Promise<void> {
   const cache = new Map<string, Promise<StorageArtifact>>();
   const groups = groupOccurrences(occurrences);
   const groupKey = new Map(groups.flatMap((group) => group.occurrences.map((row) => [row.occurrenceId, group.key] as const)));
@@ -277,7 +354,7 @@ export async function collectListingStorage (occurrences: readonly SessionOccurr
     for (const file of paths) {
       let task = cache.get(file);
       if (!task) {
-        task = inspect(file, directories, fileCache);
+        task = inspect(file, directories, fileCache, listingCache);
         cache.set(file, task);
       }
       const artifact = await task;

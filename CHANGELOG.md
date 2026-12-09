@@ -31,6 +31,8 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- Listings now reuse a persistent numbers-only metadata cache under `CCE_CACHE_DIR`. Stable files and storage composition avoid repeated full reads. `--no-cache` bypasses it and `--clear-cache` rebuilds it (WI-095 phase 2).
+
 - Listings can group the final selected rows with `--group-by workspace`, including grouped JSON/CSV report files. Basic and detailed HTML now filter by normalized workspace (WI-096).
 - Listing filters now share one selected conversation set across terminal, basic HTML and detailed HTML. `--limit`, inclusive `--since`/`--until`, rolling `--past`, `--date-field`, `--client` and `--kind` apply after grouping and visibility/search filters. `--report-dir` writes terminal, both HTML views and a manifest from one inventory. Excluded conversations aren't embedded in bounded HTML reports (WI-096).
 - Listing filters now add workspace, repository and branch matching, binary byte-size ranges, and exportability selection. `--workspace` accepts repeated or comma-separated OR terms. `--open` launches the regular HTML after a successful write, and `CCE_USER_DATA_ROOT` supplies the root when the explicit flag is absent. The scope banner and report manifest include the new filters (WI-096).
