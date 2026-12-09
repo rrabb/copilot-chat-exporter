@@ -97,6 +97,21 @@ Planned order: index failed tool IDs (S), then one shared parse for inventory, e
 
 **Phase 1 done 261208:** image detection without decoding, one read per log per run, and a shared metadata record (title, prompt previews, workspace, models, dates, counts, log bytes) with source and confidence. `--find` also searches prompts and workspace. Detailed listing 44.9 s → 31.1 s (6.9 → 2.4 GiB read). Basic listing 12.5 s → 11.6 s. `pnpm run verify` 951 of 951. Next: phase 2, a cache that stores only numbers and IDs, read incrementally from the last byte position, with `--no-cache` and `--clear-cache`. Cleanup fields come after.
 
+**Phase 2 built 261208:** a persistent cache in `CCE_CACHE_DIR/listing-cache/metadata.json` (~630 KB, 451 entries). It stores only numbers, IDs, timestamps, hashes and byte offsets. Prompt and title text is re-read from cached byte ranges, so no chat text is stored. It does store ~35 VS Code storage key names (such as `memento/...`) for the detailed storage stats. Entries are checked by size, mtime and a 4 KiB tail hash. Flags: `--no-cache`, `--clear-cache`.
+
+| Real data, 210 chats | No cache | Cold | Warm |
+| --- | ---: | ---: | ---: |
+| Basic | 20.9 s | 12.9 s | 2.3 s |
+| Detailed | 30.5 s | 30.3 s | 16.5 s |
+| `--report-dir` | 30.7 s | 31.3 s | 16.6 s |
+
+A warm real-data run had 710 hits, 0 misses and 0 writes. Its JSON matched `--no-cache` exactly, in order. A first review found the cold run slower than no cache, 11 warm misses (app logs bypassed the cache) and repeated journal parsing. A second pass fixed them. `pnpm run verify` 996 of 996.
+
+**Limits and next ideas:**
+- Detailed mode still reads whole logs for per-turn text, edits and usage, which takes ~13.7 s warm. Caching per-turn prompt offsets and usage numbers could cut it, but needs a larger format and its own equivalence checks.
+- A log that grew since the last run is parsed again in full. Only active chats hit this.
+- Folder sizes and the app `data.db` aren't cached.
+
 ## References
 
 - [Approved identity model](notes/WI-089/copilot-session-storage-research-261207.md#approved-identity-model-261208)
