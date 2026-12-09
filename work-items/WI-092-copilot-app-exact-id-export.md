@@ -10,7 +10,7 @@ WI-092 arose while defining how to export a discovered Copilot app item.
 - Use app catalog evidence. Don't require a fake `copilotcli:/` entry or isolated VS Code profile.
 - Depends on [WI-091](WI-091-copilot-app-session-discovery.md).
 - Parent: [WI-089](WI-089-copilot-app-session-discovery.md).
-- Next step: approve selector syntax and source receipt fields, then implement.
+- Next step: dev acceptance of the 261208 build. See [Implementation 261208](#implementation-261208).
 
 ## Original goal
 
@@ -64,6 +64,26 @@ The dev approved both selectors for this item:
 2. `--sdk-events <events.jsonl>` for direct SDK event-file recovery.
 
 Raw file input uses a separate direct-file identity. It does not become an app, CLI or Agent Host record solely because the file lives under a Copilot home.
+
+## Implementation 261208
+
+Built on branch `agents/wi-092-app-export`, stacked on the WI-095 cache branch. The worker reported all 15 "Done when" items done with tests. `pnpm run verify` 1,002 of 1,002.
+
+- `copilot-app:/<itemId>` works only after the tool finds a local `events.jsonl` whose `session.start` ID matches, and `workspace.yaml` agrees when present.
+- Chats already merged with an Agent Host or CLI row keep their existing selector.
+- `--sdk-events <path>` makes a `direct-path` source with an unknown client and no app, project or archive claims.
+- Capture freezes the bytes first, then rechecks the app mapping. Saved verification uses the kept capture.
+- The SDK archive header no longer names only Agent Host and Copilot CLI. The SDK golden baseline moved to a new generation (each archive is 27 bytes shorter). The coordinator reviewed this change.
+
+**Real data:** all 14 Copilot app rows are now exportable. Before, 4 app-only rows showed `-`.
+
+| Export | Markdown | Companions | `--verify` |
+| --- | ---: | ---: | --- |
+| Original WI-089 chat `40747a57` | 5.1 MB | 120 files | ✅ exit 0 |
+| App-only `copilot-app:/1fcdaebd-…` | 225 KB | 7 files | ✅ exit 0 |
+| `--sdk-events` on a small real log | 7.7 KB | 0 | ✅ exit 0 |
+
+**Limits:** real chats still show existing SDK schema drift, so `--strict` would fail on them. No cloud-only app rows exist on this machine, so that refusal path is tested only with fixtures.
 
 ## References
 
