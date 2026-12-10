@@ -89,6 +89,7 @@ test('writer keeps a collision-safe task and manifest with redacted schema and e
     },
     sourceWarnings: [],
     schemaRecords,
+    explanationPath: path.join(root, 'chat.verification.md'),
     lossItems: [{
       request: 2,
       sourceLine: 27,
@@ -136,6 +137,7 @@ test('writer keeps a collision-safe task and manifest with redacted schema and e
   assert.doesNotMatch(serialized, /secret-token/u);
   assert.match(serialized, /Exact failed output/u);
   assert.equal(manifest.redaction.commonPatternsFound, 1, JSON.stringify(manifest.redaction));
+  assert.match(task, /^# This AI diagnostic task is for AI agents and tools\. Plain-English report: \[chat\.verification\.md\]\(\.\/chat\.verification\.md\)\./u);
   assert.match(task, /\[!CAUTION\]/u);
   assert.match(task, /Do not upload/u);
   assert.match(task, /future\.event/u);
@@ -149,6 +151,24 @@ test('writer keeps a collision-safe task and manifest with redacted schema and e
   assert.match(task, /Frozen source capture:/u);
 });
 
+
+test('an exception without a verification result says no plain-English report exists', async (context) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cce-diagnostics-no-report-'));
+  context.after(() => fs.rm(root, { recursive: true, force: true }));
+  const result = await writeDiagnosticBundle({
+    generatedAt: '2026-11-23T18:00:00.000Z',
+    provider: 'sdk',
+    sessionId: 'private-session-id',
+    command: ['private-session-id'],
+    report: null,
+    exception: new Error('Verifier stopped'),
+    exceptionStage: 'verify',
+    diagnosticsDirectory: root,
+  });
+  assert.ok(result);
+  const task = await fs.readFile(result!.taskPath, 'utf8');
+  assert.match(task, /^# This AI diagnostic task is for AI agents and tools\. Plain-English report: not written for this run\./u);
+});
 test('load exceptions retain a safe clipped source-line excerpt', async (context) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cce-diagnostics-source-line-'));
   context.after(() => fs.rm(root, { recursive: true, force: true }));

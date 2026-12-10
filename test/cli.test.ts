@@ -369,7 +369,13 @@ test('an unknown agent event type is schema drift that --verify --strict reports
   const exported = invoke('bbbbbbbb', output, '--user-data-root', root);
   assert.equal(exported.status, 0, exported.stdout + exported.stderr);
   assert.match(exported.stdout, /Diagnostic task:/u);
-  assert.ok((await fs.readdir(home)).some((name) => /^drift\.diagnostics-.*\.json$/u.test(name)));
+  assert.match(exported.stdout, /Plain-English report: .*drift\.verification\.md/u);
+  const driftFiles = (await fs.readdir(home));
+  assert.ok(driftFiles.some((name) => /^drift\.diagnostics-.*\.json$/u.test(name)));
+  assert.ok(driftFiles.includes('drift.verification.md'));
+  const driftTaskName = (await fs.readdir(home, { withFileTypes: true }))
+    .find((entry) => entry.isFile() && /^drift\.diagnostics-.*\.md$/u.test(entry.name))!.name;
+  assert.match((await fs.readFile(path.join(home, driftTaskName), 'utf8')).split('\n')[0]!, /Plain-English report: \[drift\.verification\.md\]/u);
   const json = invoke('--verify', '--strict', '--json', 'bbbbbbbb', '--user-data-root', root);
   assert.equal(json.status, 2, json.stdout + json.stderr);
   assert.match(json.stderr, /Diagnostic task:/u);
@@ -489,6 +495,7 @@ fs.writeFile = async function (file, ...args) {
   assert.equal(result.status, 2);
   assert.match(result.stderr, /Failed checks: layer-d/u);
   assert.match(result.stderr, /Diagnostic bundle could not be written: Synthetic diagnostic writer failure/u);
+  await assert.rejects(fs.stat(path.join(home, 'writer-failure.verification.md')), { code: 'ENOENT' });
 });
 
 test('a running Local chat exports complete records and verifies the original copy after live growth', async (context) => {

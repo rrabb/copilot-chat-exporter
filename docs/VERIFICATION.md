@@ -317,29 +317,26 @@ The kept capture is the frozen source pair used for that run. It enables the sam
 | Verification throws an exception | Converts the exception to `verification-error` and writes the same kind of log |
 | Invalid command, unreadable source, destination error or another operational error before verification | No verification log is guaranteed. The command still prints the error |
 
-The verification sidecar links the exact log path when one exists. Normal exports create the sidecar only with `--explain`. A standalone `--verify` with an archive path creates the sidecar automatically.
+The verification sidecar links the exact log path when one exists. A standalone `--verify` with an archive path creates it automatically. A normal export also creates it when the run writes a diagnostic bundle. On a clean normal run, `--explain` still requests it.
 
 An older run can have a valid failure log without a sidecar because the plain-English report didn't exist yet.
 
 ## 12. What the report explains
 
-The report mirrors every major terminal section:
+The report mirrors every major terminal section. Its opening summary includes:
 
-1. Verdict
-2. Source census
-3. Schema drift and unfamiliar payloads
-4. Local journal checks, when Local
-5. Recorded-content check
-6. Order and repeated occurrences
-7. Image check
-8. Markdown parser check
-9. Code-fence and HTML repairs
-10. Failure summary and category counts
-11. Export summary
-12. Intentional omissions
-13. Failure log and kept capture
-14. Limits and next action
-15. Reproduction facts
+1. Verification verdict and strict mode
+2. Warnings and the next useful action
+3. Files written in this run, with privacy notes
+4. Recorded-content, order, repeat, image, companion and omission results
+5. Each unreviewed event type and its count
+6. Changed-field variants from grouped schema records
+7. SDK unreadable-reasoning count, scoped to top-level turns
+8. Telemetry image locators, only when the image-byte check passed
+9. Local journal, parser, repair and failure details
+10. Evidence, failure-log and capture links
+
+Unknown counts say `not recorded`, never zero. The report doesn't guess meanings for unreviewed SDK types. Raw record files stay marked private because they aren't redacted.
 
 The failure-log link should appear near the verdict and again in the final action section.
 
@@ -355,6 +352,8 @@ A verification warning, verification failure or exporter exception writes:
 Clean verification writes none. A normal failed shell command doesn't trigger a bundle when verification is clean.
 Known selection errors, such as a selector typo or ambiguous Local prefix, exit without a bundle.
 They are command errors, not exporter failures.
+
+The diagnostic task's first line links the exact plain-English report when one exists. The terminal prints the same path after the bundle paths. A verifier exception with no complete report says that the report wasn't written. The report path is reserved before bundle output so collision suffixes stay exact.
 
 For saved-file verification, the task records whether the current archive bytes match the completed export receipt:
 

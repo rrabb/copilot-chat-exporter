@@ -26,7 +26,7 @@ import { exportFailureFromReport, failureDetails, verificationException, writeFa
 import type { ExportFailure } from './verify/export-failure.ts';
 import type { ToolGroupOrder } from './types.ts';
 import { splitSdkSchemaDrift } from './session/sdk-schema.ts';
-import { renderVerificationExplanation, writeVerificationExplanation } from './verify/explanation.ts';
+import { renderVerificationExplanation, reserveVerificationExplanationPath, writeVerificationExplanation } from './verify/explanation.ts';
 import type { SdkVerificationJson } from './verify/json-report.ts';
 import type { VerificationExplanationInput } from './verify/explanation.ts';
 import { shouldWriteDiagnosticBundle, writeDiagnosticBundle } from './verify/diagnostic-bundle.ts';
@@ -68,20 +68,55 @@ async function writeExplanationForCli (input: VerificationExplanationInput, quie
 
 type DiagnosticWriteStatus = 'failed' | 'not-needed' | 'written';
 
-async function writeDiagnosticsForCli (input: DiagnosticBundleInput, quiet = false): Promise<DiagnosticWriteStatus> {
+function companionCheck (statuses: Awaited<ReturnType<typeof companionLinkStatus>>) {
+  return {
+    linked: statuses.reduce((total, status) => total + status.linked, 0),
+    present: statuses.reduce((total, status) => total + status.present.length, 0),
+    missing: statuses.reduce((total, status) => total + status.missing.length, 0),
+    unlinked: statuses.reduce((total, status) => total + status.unlinked.length, 0),
+  };
+}
+
+
+async function writeDiagnosticsForCli (
+  input: DiagnosticBundleInput,
+  quiet = false,
+  explanation?: VerificationExplanationInput,
+): Promise<DiagnosticWriteStatus> {
   if (!shouldWriteDiagnosticBundle(input))
     return 'not-needed';
+  let reportPath: string | null = null;
   try {
-    const result = await writeDiagnosticBundle(input);
-    if (!result)
+    if (explanation && input.archivePath && (input.report || input.failure))
+      reportPath = await reserveVerificationExplanationPath(input.archivePath);
+    const result = await writeDiagnosticBundle({ ...input, explanationPath: reportPath });
+    if (!result) {
+      reportPath && await fs.rm(reportPath, { force: true });
       return 'not-needed';
+    }
+    let explanationWritten = false;
+    if (reportPath && explanation) {
+      explanationWritten = await writeExplanationForCli({
+        ...explanation,
+        reportPath,
+        diagnostic: result,
+        schemaRecords: input.schemaRecords,
+        imageLocators: input.imageLocators,
+      }, true);
+    }
+    if (reportPath && !explanationWritten)
+      return 'failed';
     const print = quiet ? console.error : console.log;
     print(`Diagnostic task: ${workspacePath(result.taskPath)}`);
     print(`Diagnostic manifest: ${workspacePath(result.manifestPath)}`);
     result.evidenceDirectory && print(`Diagnostic evidence: ${workspacePath(result.evidenceDirectory)}`);
     print(`Diagnostic privacy scan: ${result.commonPatternsFound} common pattern(s) found. Review before sharing; a zero is not a clean bill of health.`);
+    print(reportPath
+      ? `Plain-English report: ${workspacePath(reportPath)}`
+      : 'Plain-English report: not written for this run.');
     return 'written';
   } catch (error) {
+    reportPath && await fs.rm(reportPath, { force: true }).catch(() => {});
     console.error(`Diagnostic bundle could not be written: ${errorLabel(error)}`);
     return 'failed';
   }
@@ -332,6 +367,7 @@ async function runSdkSnapshotCommand (options: SdkCommandOptions, capture: SdkCa
               outputPath: path.resolve(options.outputArgument),
               outputSize: Buffer.byteLength(preview.markdown, 'utf8'),
               verificationFailed: failure !== null,
+              provider: 'sdk',
             })
             : null,
           companionCount: preview.companions.length,
@@ -340,11 +376,7 @@ async function runSdkSnapshotCommand (options: SdkCommandOptions, capture: SdkCa
             : null,
           capturePath: failure ? keptPath : null,
         };
-        if (options.outputArgument) {
-          const written = await writeExplanationForCli(explanation, options.json === true);
-          if (!written)
-            return exitCode || 1;
-        } else if (!options.json) {
+        if (!options.outputArgument && !options.json) {
           console.log('');
           console.log(renderVerificationExplanation(explanation));
         }
@@ -368,9 +400,14 @@ async function runSdkSnapshotCommand (options: SdkCommandOptions, capture: SdkCa
           sequenceEvidence: diagnosticSequenceEvidence,
           imageLocators: sdkImageLocators(events),
           outputHash: options.outputHash,
-        }, options.json === true);
+        }, options.json === true, explanation);
         diagnosticsWritten = diagnosticStatus === 'written';
         diagnosticsWritten && await keepOnProblem();
+        if (options.outputArgument && diagnosticStatus === 'not-needed') {
+          const written = await writeExplanationForCli(explanation, options.json === true);
+          if (!written)
+            return exitCode || 1;
+        }
         if (diagnosticStatus === 'failed' && exitCode === 0)
           return 1;
       }
@@ -433,6 +470,29 @@ async function runSdkSnapshotCommand (options: SdkCommandOptions, capture: SdkCa
       ...sdkDiagnosticSchemaRecords(events, result.session.census),
       ...questionDiagnosticSchemaRecords(result.session, 'sdk'),
     ];
+    const explanation = {
+      report: exportVerification,
+      failure: written.verificationFailure,
+      generatedAt,
+      archivePath: written.outputPath,
+      assetsPath: written.assetsPath,
+      failureLog: written.failureLog,
+      sourceWarnings: result.session.errors,
+      sourceHash: sourceCopy.sha256,
+      summary: buildExportSummary({
+        sessionId: occurrence.sessionId,
+        session: result.session,
+        resourceCount: written.companionPaths.length,
+        outputPath: written.outputPath,
+        outputSize: written.markdownBytes,
+        verificationFailed: written.verificationFailure !== null,
+        provider: 'sdk',
+      }),
+      companionCount: written.companionPaths.length,
+      companionCheck: companionCheck(await companionLinkStatus(result.markdown, written.outputPath)),
+      capturePath: written.verificationFailure ? keptPath : null,
+      olderFailedArchive: written.olderFailedArchive,
+    };
     const diagnosticStatus = await writeDiagnosticsForCli({
       generatedAt,
       provider: 'sdk',
@@ -453,7 +513,7 @@ async function runSdkSnapshotCommand (options: SdkCommandOptions, capture: SdkCa
       sequenceEvidence: diagnosticSequenceEvidence,
       imageLocators: sdkImageLocators(events),
       outputHash: options.outputHash,
-    }, options.json === true);
+    }, options.json === true, explanation);
     diagnosticsWritten = diagnosticStatus === 'written';
     diagnosticsWritten && await keepOnProblem();
     if (diagnosticStatus === 'failed' && exitCode === 0)
@@ -471,33 +531,13 @@ async function runSdkSnapshotCommand (options: SdkCommandOptions, capture: SdkCa
       keepCopy && keepSnapshot?.();
     }
     let explanationFailed = false;
-    if (options.explain && (exportVerification || written.verificationFailure)) {
-      explanationFailed = !await writeExplanationForCli({
-        report: exportVerification,
-        failure: written.verificationFailure,
-        generatedAt,
-        archivePath: written.outputPath,
-        assetsPath: written.assetsPath,
-        failureLog: written.failureLog,
-        sourceWarnings: result.session.errors,
-        sourceHash: sourceCopy.sha256,
-        summary: buildExportSummary({
-          sessionId: occurrence.sessionId,
-          session: result.session,
-          resourceCount: written.companionPaths.length,
-          outputPath: written.outputPath,
-          outputSize: written.markdownBytes,
-          verificationFailed: written.verificationFailure !== null,
-        }),
-        companionCount: written.companionPaths.length,
-        capturePath: written.verificationFailure ? keptPath : null,
-        olderFailedArchive: written.olderFailedArchive,
-      });
-    }
+    if (options.explain && diagnosticStatus === 'not-needed' && (exportVerification || written.verificationFailure))
+      explanationFailed = !await writeExplanationForCli(explanation);
     for (const line of formatExportSummary({
       sessionId: occurrence.sessionId, session: result.session, resourceCount: written.companionPaths.length,
       outputPath: workspacePath(written.outputPath), outputSize: written.markdownBytes,
       verificationFailed: written.verificationFailure !== null,
+      provider: 'sdk',
     }))
       console.log(line);
     written.assetsPath && console.log(`Companion files: ${written.companionPaths.length} in ${workspacePath(written.assetsPath)} (system prompts, skill files, images)`);
@@ -544,27 +584,17 @@ async function runSdkSnapshotCommand (options: SdkCommandOptions, capture: SdkCa
       lossItems: diagnosticLossItems,
       sequenceEvidence: diagnosticSequenceEvidence,
       outputHash: options.outputHash,
-    }, options.json === true);
+    }, options.json === true, diagnosticReport ? {
+      report: diagnosticReport,
+      generatedAt: new Date().toISOString(),
+      archivePath: writtenOutput ? path.resolve(writtenOutput) : null,
+      sourceWarnings: [],
+      sourceHash: sourceCopy.sha256,
+      capturePath: keptPath,
+    } : undefined);
     diagnosticStatus === 'written' && await keepOnProblem();
-    if (exceptionFailure) {
-      const failureLog = await keepVerificationFailure(exceptionFailure);
-      const explanation = {
-        report: null,
-        failure: exceptionFailure,
-        generatedAt: new Date().toISOString(),
-        archivePath: options.outputArgument ? path.resolve(options.outputArgument) : null,
-        failureLog,
-        sourceWarnings: [],
-        sourceHash: sourceCopy.sha256,
-        capturePath: keptPath,
-      };
-      if (options.outputArgument) {
-        await writeExplanationForCli(explanation, options.json === true);
-      } else if (!options.json) {
-        console.log('');
-        console.log(renderVerificationExplanation(explanation));
-      }
-    }
+    if (exceptionFailure)
+      await keepVerificationFailure(exceptionFailure);
     writtenOutput && await keepFailure(writtenOutput, errorLabel(error));
     return 1;
   }
