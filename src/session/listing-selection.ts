@@ -135,11 +135,28 @@ function clientTokens (row: SessionOccurrence): string[] {
     values.add('unknown');
   if (row.client === 'vscode')
     values.add('vscode');
+  if (row.createdByClient)
+    values.add(row.createdByClient.toLowerCase());
+  if (row.lastUsedByClient)
+    values.add(row.lastUsedByClient.toLowerCase());
+  for (const marker of [row.sdkFolder?.clientName, row.sdkFolder?.lastClientName]) {
+    if (marker === 'vscode-agent-host')
+      values.add('vscode-agent-host');
+    else if (marker === 'github/cli')
+      values.add('copilot-cli');
+    else if (marker === 'github/autopilot')
+      values.add('copilot-app');
+  }
   return [...values];
 }
 
 function matchesClient (group: ConversationGroup, clients: ReadonlySet<string>): boolean {
   return clients.size === 0 || group.occurrences.some((row) => clientTokens(row).some((value) => clients.has(value)));
+}
+
+function matchesHints (group: ConversationGroup, hints: ReadonlySet<string>): boolean {
+  return hints.size === 0 || group.occurrences.some((row) =>
+    row.cleanupHints?.some((hint) => hints.has(hint.code)));
 }
 
 function matchesKind (group: ConversationGroup, kinds: ReadonlySet<string>): boolean {
@@ -270,13 +287,22 @@ export function selectListingSessions (
   const createdDates = new Map(groups.map((group) => [group.key, listingSelectionDate(group, 'created')]));
   const dates = dateField === 'updated' ? updatedDates : createdDates;
   const sort = options.sort ?? 'updated';
-  const visibilityPool = options.showIgnored ? groups : groups.filter((group) => group.visibility.status === 'included');
+  const scanGroup = (group: ConversationGroup) => group.occurrences.some((row) => row.route === 'sdk-folder-scan');
+  const oneShotGroup = (group: ConversationGroup) => group.visibility.status === 'hidden'
+    && group.visibility.reason === 'uncatalogued-one-shot';
+  const visibilityPool = options.uncatalogued === 'only'
+    ? groups.filter(scanGroup)
+    : options.showIgnored
+      ? groups
+      : groups.filter((group) => group.visibility.status === 'included'
+        || ((options.uncatalogued === 'include' || Boolean(options.hints?.length)) && oneShotGroup(group)));
   const childConversations = visibilityPool.filter((group) => sessionType(group.representative) === 'sub-agent').length;
   const pool = options.subagents ? visibilityPool : visibilityPool.filter((group) => sessionType(group.representative) !== 'sub-agent');
   const needle = options.find?.trim().toLocaleLowerCase() ?? '';
   const clients = lowerValues(options.clients);
   const kinds = lowerValues(options.kinds);
   const workspaceQueries = lowerValues(options.workspaces);
+  const hints = lowerValues(options.hints);
   const minSize = options.minSize === undefined ? null : parseListingByteSize(options.minSize);
   const maxSize = options.maxSize === undefined ? null : parseListingByteSize(options.maxSize);
   const sizes = new Map(groups.map((group) => [group.key, conversationSize(group, evidence)]));
@@ -307,7 +333,7 @@ export function selectListingSessions (
     if (needle && !groupSearchText(group, ids, metadata).includes(needle))
       return false;
     if (!matchesClient(group, clients) || !matchesKind(group, kinds)
-      || !matchesWorkspace(group, workspaceQueries, metadata))
+      || !matchesWorkspace(group, workspaceQueries, metadata) || !matchesHints(group, hints))
       return false;
     const exportable = listingConversationExportability(group).exportable;
     if (options.exportable === true && !exportable)
@@ -393,6 +419,8 @@ export function listingScopeBanner (selection: ListingSelection, options: Sessio
     options.clients?.length ? `client: ${options.clients.join(',')}` : '',
     options.kinds?.length ? `kind: ${options.kinds.join(',')}` : '',
     options.workspaces?.length ? `workspace: ${options.workspaces.join(',')}` : '',
+    options.hints?.length ? `hint: ${options.hints.join(',')}` : '',
+    options.uncatalogued ? `uncatalogued: ${options.uncatalogued}` : '',
     options.minSize ? `min size ${options.minSize}` : '',
     options.maxSize ? `max size ${options.maxSize}` : '',
     options.exportable === true ? 'exportable' : '',

@@ -1,4 +1,5 @@
 import type { InventoryDiagnostic, SessionOccurrence } from './sources.ts';
+import type { SdkFolderDiscoverySummary } from './sdk-folder-discovery.ts';
 import { isChildScopeKey } from './sources.ts';
 import { formatLocalListingDate } from './listing-preview.ts';
 
@@ -30,6 +31,9 @@ export interface SessionListingOptions {
   clients?: readonly string[];
   kinds?: readonly string[];
   workspaces?: readonly string[];
+  hints?: readonly string[];
+  uncatalogued?: 'include' | 'only';
+  sdkFolderDiscovery?: SdkFolderDiscoverySummary;
   minSize?: string;
   maxSize?: string;
   /** True selects exportable conversations. False selects conversations without an exact selector. */

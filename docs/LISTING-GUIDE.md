@@ -34,11 +34,13 @@ If the list is empty or misses VS Code chats, point the tool at your VS Code dat
 | See chats for one project | `node src/cli.ts --list --workspace copilot-chat-exporter` |
 | See which projects I chat in most | `node src/cli.ts --list --past 30d --group-by workspace` |
 | See only Copilot app chats | `node src/cli.ts --list --client copilot-app` |
+| Include likely automated SDK one-shot runs | `node src/cli.ts --list --uncatalogued` |
+| See only SDK folders missing from every catalog | `node src/cli.ts --list --uncatalogued only` |
+| Find chats with missing recorded workspaces | `node src/cli.ts --list --hint workspace-missing` |
 | Find the biggest chats | `node src/cli.ts --list --sort size --limit 10` |
 | Find chats over 20 MB | `node src/cli.ts --list --min-size 20MB` |
 | See chats I can't export yet, and why | `node src/cli.ts --list --not-exportable` |
 | Look at one chat before exporting | `node src/cli.ts --info <ID/PREFIX> --full` |
-| Export an app-only chat | `node src/cli.ts copilot-app:/<itemId> temp-tool-output\app-chat.md` |
 | Export an app-only chat | `node src/cli.ts copilot-app:/<itemId> temp-tool-output\app-chat.md` |
 | Export one explicit SDK event file | `node src/cli.ts --sdk-events <path-to-events.jsonl> temp-tool-output\sdk-chat.md` |
 | Open the HTML report in my browser | add `--open` to any listing command |
@@ -60,6 +62,8 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 | | `--kind` | `chat`, `agent-session`, `project`, `cli-session`, `sub-agent`. |
 | | `--workspace <text>` | Matches part of the folder, repository, project or branch name. Commas mean "any of these". |
 | | `--find <text>` | Searches the title, ID, selector, client, workspace, and first and last prompts. Prompts in the middle aren't searched. |
+| Recovery | `--uncatalogued` | Includes hidden uncatalogued SDK folders with 0-2 recorded user prompts. A folder with a recorded VS Code client marker stays visible by default. Add `only` to limit the whole list to uncatalogued folders. |
+| Cleanup | `--hint <code>` | Repeat the flag or use commas. Codes: `one-shot-run`, `possible-orphaned-chat`, `workspace-missing`, `forked`, `duplicate-content`. |
 | Size | `--min-size`, `--max-size` | Plain bytes or `KB`, `MB`, `GB` (all 1024-based, so `1MB` is 1,048,576 bytes). |
 | State | `--exportable`, `--not-exportable` | Whether the tool can export the chat today. |
 | | `--archived`, `--active` | Only chats with a recorded archive state. See the limitations. |
@@ -77,7 +81,12 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 - **`ID/PREFIX`** is what you pass to export or `--info`. Copilot app rows also print a copyable `copilot-app:/<itemId>` note. A `-` means no verified local content is available.
 - **`?`** means unknown, not zero.
 - **Sub-agents** are hidden by default. Exporting a parent chat includes its sub-agents. Add `--subagents` to list them as rows.
+- **Uncatalogued SDK folders** have the factual label `Uncatalogued SDK folder`. Folders with 3 or more recorded user prompts appear by default. Rows with 0-2 prompts are hidden in the terminal and collapsed in HTML when no recorded client marker starts with `vscode`. This likely-automated label is an inference, not proof. Short folders recorded by a VS Code client stay visible with `possible-orphaned-chat`, which is also only an inference. `--uncatalogued` includes them in terminal, JSON and CSV output.
+- **Cleanup hints** are explicit evidence. `one-shot-run` and `possible-orphaned-chat` are inferred. `workspace-missing`, `forked` and `duplicate-content` use recorded paths, counts or exact SHA-256 values. Unknown isn't treated as zero.
+- **SDK folder export** uses the row's `sdk-folder:/<sessionId>` selector or its unique short ID. The existing SDK export path validates the copied log again before export.
 - **The HTML reports** have search boxes and dropdowns, including Workspace, that work together. The detailed report adds per-chat evidence, charts and storage details.
+
+`sdkEventLogBytes` means the measured `events.jsonl` file size. It is not a recursive SDK folder size.
 
 Run `--no-cache` to compare a listing without cache reads or writes. Run `--clear-cache` to rebuild it. The cache lives under the configured `CCE_CACHE_DIR` in `listing-cache/` and contains no prompt, response or title text.
 
@@ -89,7 +98,7 @@ These are known today. Items with a work-item number are tracked for a fix.
 
 | Caveat | What it means for you |
 | --- | --- |
-| ⏳ The first run builds the cache | The first run still reads supported journals and event logs. Later runs reuse a private numbers-only cache and read only first/last prompt ranges. Changed or truncated files are rechecked. Detailed mode still reads full selected records for turn detail. Filters run after inventory, so they don't limit the first scan. |
+| ⏳ The first run builds the cache | The first run still reads supported journals and event logs. Later runs reuse the private numbers-only cache. The SDK-folder scan also uses that cache and avoids storing chat text. Changed or truncated files are rechecked. Detailed mode still reads full selected records for turn detail. Filters run after inventory, so they don't limit the first scan. |
 
 ### Missing or unknown values
 
@@ -123,7 +132,8 @@ These are known today. Items with a work-item number are tracked for a fix.
 | Caveat | What it means for you |
 | --- | --- |
 | ⚠️ The Copilot app reader expects one database version | If an app update changes its database, app-only chats drop out of the list and the tool prints a warning. Chats with their own event logs still appear. |
-| ⚠️ Some Agent Host and CLI chats may be missing | Newer Agent Host storage and CLI folders the app doesn't list are tracked in [WI-093](../work-items/WI-093-agent-host-v2-catalog-discovery.md) and [WI-094](../work-items/WI-094-uncatalogued-sdk-folder-discovery.md). |
+| ℹ️ SDK-folder discovery is bounded | The scan checks only immediate child folders under the resolved Copilot home. It does not follow symlinks. A row requires a matching `session.start` ID and a matching `workspace.yaml` ID when that file records one. Folders without `events.jsonl` are counted, not listed. |
+| ℹ️ Catalogued and uncatalogued are factual states | A folder is uncatalogued when no checked VS Code, Agent Host, CLI or app catalog row supplied that SDK session ID. The local files do not prove that a folder is orphaned or historical. |
 
 ### Reports and privacy
 

@@ -171,18 +171,22 @@ function deriveSessionSourceMetadata (row: SessionOccurrence): SessionSourceMeta
   const qualifiedSdkKey = fullSdk
     && (backing.provider === 'agent-host' ? row.sessionId.startsWith('agent-host-copilotcli:/')
       : row.sessionId.startsWith('copilotcli:/'));
-  const catalogSdkSelector = row.route === 'app-catalog'
-    && backing?.kind === 'sdk-events' && row.selector;
+  const catalogSdkSelector = row.route === 'app-catalog' && backing?.kind === 'sdk-events'
+    ? row.selector ?? null : null;
+  const folderSdkSelector = row.route === 'sdk-folder-scan' && backing?.kind === 'sdk-events'
+    ? row.selector ?? null : null;
   const selector = localVerified
     ? {
       value: backing.path, confidence: 'verified' as const, sourceRoute: 'local-journal-validation' as const,
       evidence: 'The exact validated journal path is copyable and collision-safe.',
     }
-    : catalogSdkSelector
+    : catalogSdkSelector || folderSdkSelector
       ? {
-        value: catalogSdkSelector, confidence: fullSdk ? 'verified' as const : 'recorded' as const,
+        value: catalogSdkSelector || folderSdkSelector, confidence: fullSdk ? 'verified' as const : 'recorded' as const,
         sourceRoute: fullSdk ? 'sdk-event-validation' as const : 'sdk-index-resolution' as const,
-        evidence: 'This catalog row has a checked exact selector for its app identity and SDK backing.',
+        evidence: folderSdkSelector
+          ? 'The exact SDK folder ID was header-validated; it is not a catalog-owner claim.'
+          : 'This catalog row has a checked exact selector for its app identity and SDK backing.',
       }
     : qualifiedSdkKey && !child && row.selector !== null
       ? {
@@ -258,13 +262,17 @@ function deriveSessionSourceMetadata (row: SessionOccurrence): SessionSourceMeta
     createdByClient: row.createdByClient
       ? {
         value: row.createdByClient, confidence: 'recorded', sourceRoute: 'sdk-workspace-metadata',
-        evidence: 'A matching SDK workspace record identifies the creating client.',
+        evidence: route === 'sdk-folder-scan'
+          ? 'workspace.yaml records this creating-client marker. It does not prove catalog ownership.'
+          : 'A matching SDK workspace record identifies the creating client.',
       }
       : unknown('No matching SDK workspace creator marker is available.'),
     lastUsedByClient: row.lastUsedByClient
       ? {
         value: row.lastUsedByClient, confidence: 'recorded', sourceRoute: 'sdk-workspace-metadata',
-        evidence: 'A matching SDK workspace record identifies the last client.',
+        evidence: route === 'sdk-folder-scan'
+          ? 'workspace.yaml records this last-client marker. It does not prove catalog ownership.'
+          : 'A matching SDK workspace record identifies the last client.',
       }
       : unknown('No matching SDK workspace last-client marker is available.'),
   };
@@ -289,6 +297,8 @@ export function setSessionSourceFields (row: SessionOccurrence): void {
 }
 
 export function sessionSourceLabel (row: SessionOccurrence): string {
+  if (row.route === 'sdk-folder-scan')
+    return 'Uncatalogued SDK folder';
   const metadata = sessionSourceMetadata(row);
   if (metadata.itemKind.value === 'sub-agent')
     return 'Sub-agent';

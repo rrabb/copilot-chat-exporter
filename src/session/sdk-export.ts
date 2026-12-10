@@ -101,7 +101,7 @@ export async function exportSdkScope (source: SdkEventSource, options: SdkExport
 
 export interface SdkSelection { occurrence: SessionOccurrence; source: SdkEventSource }
 
-const SDK_SESSION_KEY_PATTERN = /^(?:agent-host-copilotcli|copilotcli|copilot-app):\/[a-z0-9._~-]+(?:[/#][a-z0-9._~-]+)*$/i;
+const SDK_SESSION_KEY_PATTERN = /^(?:agent-host-copilotcli|copilotcli|copilot-app|sdk-folder):\/[a-z0-9._~-]+(?:[/#][a-z0-9._~-]+)*$/i;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface SdkSelectionCheck {

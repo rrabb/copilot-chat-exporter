@@ -426,7 +426,16 @@ async function cachedCoreEvidence (evidence: ListingEvidence, occurrence: Sessio
     evidence.editTurns = 0;
     scoped.createdTimestamp !== null && stat(scoped.createdTimestamp, 'events.created');
     scoped.activityTimestamp !== null && stat(scoped.activityTimestamp, 'events.lastActivity');
-    source.scope.kind === 'main' && await sdkMetadata(evidence, source);
+    if (source.scope.kind === 'main' && occurrence.route !== 'sdk-folder-scan')
+      await sdkMetadata(evidence, source);
+    else if (occurrence.route === 'sdk-folder-scan' && occurrence.sdkFolder) {
+      const folder = occurrence.sdkFolder;
+      folder.name && evidence.titles.push({ source: 'sdk.workspace.name', value: folder.name });
+      for (const field of ['cwd'] as const) {
+        const value = folder[field];
+        value && evidence.context.push({ field, value, source: `${path.dirname(source.path)}\workspace.yaml` });
+      }
+    }
   } else {
     return false;
   }
@@ -613,7 +622,16 @@ export async function collectListingEvidence (
           || (event.data.source !== undefined && typeof event.data.source !== 'string')));
         malformed && evidence.flags.push('incomplete-prompt-evidence');
         evidence.flags.push(...source.identityWarnings.map(() => 'identity-fallback'), ...source.scopeWarnings.map(() => 'scope-warning'));
-        source.scope.kind === 'main' && await sdkMetadata(evidence, source);
+        if (source.scope.kind === 'main' && occurrence.route !== 'sdk-folder-scan')
+      await sdkMetadata(evidence, source);
+    else if (occurrence.route === 'sdk-folder-scan' && occurrence.sdkFolder) {
+      const folder = occurrence.sdkFolder;
+      folder.name && evidence.titles.push({ source: 'sdk.workspace.name', value: folder.name });
+      for (const field of ['cwd'] as const) {
+        const value = folder[field];
+        value && evidence.context.push({ field, value, source: `${path.dirname(source.path)}\workspace.yaml` });
+      }
+    }
         for (const event of new Set([scoped.find((item) => listingTimestamp(item.timestamp) !== null),
           scoped.findLast((item) => listingTimestamp(item.timestamp) !== null)])) {
           if (event)

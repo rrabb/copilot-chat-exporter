@@ -119,3 +119,8 @@ A warm real-data run had 710 hits, 0 misses and 0 writes. Its JSON matched `--no
 - [WI-090](WI-090-source-model-and-listing-terms.md)
 - [WI-091](WI-091-copilot-app-session-discovery.md)
 - [WI-094](WI-094-uncatalogued-sdk-folder-discovery.md)
+
+
+## Cleanup fields 261209
+
+The shared listing metadata now carries `sdkEventLogBytes`, `cleanupHints`, `recordedClient`, `recordedLastClient` and `stateLabel`. JSON and CSV expose them, and detailed HTML shows the evidence/confidence table. `--hint` filters `one-shot-run`, `possible-orphaned-chat`, `workspace-missing`, `forked` and `duplicate-content`; it can reveal matching hidden one-shot rows. `one-shot-run` applies only to uncatalogued folder-scan rows without a recorded VS Code client marker. Short folder-scan rows with such a marker stay visible and carry `possible-orphaned-chat` instead. `workspace-missing` uses an existence stat only. Exact hashes, not titles, drive duplicate hints. After the route/client fix, the current real-data selection has 140 one-shot hints, 2 possible-orphaned-chat hints, 2 workspace-missing hints, 0 forked hints and 0 duplicate-content hints. All 140 one-shot rows use route `sdk-folder-scan`; their normalized client is `null`. The recorded markers are CLI or missing. Catalogued rows carry no one-shot hint. Empty SDK folders remain summary-only. Focused discovery tests cover all bounded fields and identity failures.

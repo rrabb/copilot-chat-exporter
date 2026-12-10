@@ -6,6 +6,7 @@ import { listingSourceLabel } from './listing-source-metadata.ts';
 import type { ListingEvidence } from './listing-evidence-types.ts';
 import { listingConversationExportability, listingScopeBanner, selectListingSessions } from './listing-selection.ts';
 import type { ListingSelection } from './listing-selection.ts';
+import { formatListingByteSize } from './listing-size.ts';
 
 const DIM = '\u001b[2m';
 const UNDIM = '\u001b[22m';
@@ -34,6 +35,8 @@ export function formatSessionListing (
       && !group.occurrences.some((row) => row.selector);
     if (appOnly)
       return '-';
+    if (group.representative.route === 'sdk-folder-scan')
+      return group.representative.selector ?? group.representative.sessionId;
     return options.fullIds ? group.representative.sessionId : ids.get(group.key) ?? group.representative.sessionId;
   };
   const hiddenChildren = options.subagents ? [] : groups.filter((group) => isChild(group)
@@ -69,7 +72,7 @@ export function formatSessionListing (
   const turnsWidth = Math.max(headings[2].length, ...rows.map((row) => row.turns.length));
   const typeWidth = Math.max(headings[3].length, ...rows.map((row) => row.type.length));
   const statusWidth = 8;
-  const titleWidth = Math.min(TITLE_CAP, Math.max(20, terminalWidth
+  const titleWidth = Math.min(TITLE_CAP, Math.max(24, terminalWidth
     - (createdWidth + updatedWidth + turnsWidth + typeWidth + idWidth + statusWidth + 6 * 3)));
   const widths = [createdWidth, updatedWidth, turnsWidth, typeWidth, idWidth, titleWidth, statusWidth];
   const duplicateCount = occurrences.length - groups.length;
@@ -92,6 +95,12 @@ export function formatSessionListing (
     ...(hiddenChildren.length
       ? [`${hiddenChildren.length} sub-agent ${hiddenChildren.length === 1 ? 'chat' : 'chats'} not shown. Sub-agent conversations are included in the parent chat export. Pass --subagents to list them.`]
       : []),
+    ...(!options.uncatalogued && !options.showIgnored && !options.hints?.length && options.sdkFolderDiscovery?.uncataloguedOneShotRuns
+      ? [`${options.sdkFolderDiscovery.uncataloguedOneShotRuns} uncatalogued one-shot SDK runs hidden (${formatListingByteSize(options.sdkFolderDiscovery.uncataloguedOneShotBytes)}): not in any VS Code, Agent Host, CLI or app chat list; likely automated runs (prose checks, tool probes). Add --uncatalogued to show them.`]
+      : []),
+    ...(options.sdkFolderDiscovery?.emptyFolders
+      ? [`${options.sdkFolderDiscovery.emptyFolders} SDK folders without events.jsonl were counted but not listed.`]
+      : []),
     `Times are local (${sharedOffset}). A different offset is appended, for example 0722-11:26-4h.`,
     'TURNS = user prompts. With child chats: add delegated prompts and one delegation per child.',
     '',
@@ -112,7 +121,9 @@ export function formatSessionListing (
             ? '✅'
             : session.backing.status === 'unsupported' ? '❌' : '❓';
     const children = childCounts.get(session.sessionId) ?? 0;
-    const title = `${session.title || '(untitled)'}${session.archived ? ' [archived]' : ''}${children ? ` (+${children} sub)` : ''}`;
+    const cleanupCodes = [...new Set(group.occurrences.flatMap((row) => row.cleanupHints?.map((hint) => hint.code) ?? []))];
+    const cleanupMarker = cleanupCodes.length ? ` [cleanup: ${cleanupCodes.join(',')}]` : '';
+    const title = `${session.title || '(untitled)'}${session.archived ? ' [archived]' : ''}${cleanupMarker}${children ? ` (+${children} sub)` : ''}`;
     lines.push(renderLine([
       created,
       updated,
@@ -142,6 +153,8 @@ export function formatSessionListing (
     group.visibility.status === 'hidden' && group.visibility.reason === 'ambiguous'
     && group.representative.sessionId.includes('#subagent/')).length;
   const ignoredSummary = [...ignored.entries()].flatMap(([reason, count]) => {
+    if (reason === 'uncatalogued-one-shot' && (options.uncatalogued || options.showIgnored || options.hints?.length))
+      return [];
     if (reason === 'fix')
       return [`${count} ${count === 1 ? 'chat with a title' : 'chats with titles'} starting with /fix`];
     if (reason === 'ambiguous') {

@@ -279,10 +279,11 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
                 evidenceRecordIds: scope.evidenceRecordIds }]);
             const listingPrompts = new Map<string, { first: string | null; last: string | null }>();
             for (const scope of cached.scopes) {
-              listingPrompts.set(scope.id, {
-                first: await readCachedPrompt(options.listingCache!, file, scope.firstPrompt),
-                last: await readCachedPrompt(options.listingCache!, file, scope.lastPrompt),
-              });
+              const [first, last] = await Promise.all([
+                readCachedPrompt(options.listingCache!, file, scope.firstPrompt),
+                readCachedPrompt(options.listingCache!, file, scope.lastPrompt),
+              ]);
+              listingPrompts.set(scope.id, { first, last });
             }
             return {
               sha256: cached.sha256, producer: cached.producer, scopes,
@@ -519,7 +520,33 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
       workspaceDiagnostics: clients.diagnostics,
     };
   }
-  return { resolve };
+  async function readFolderCompact (id: string) {
+    if (options.identityOnly)
+      return log(id);
+    const file = path.join(home, 'session-state', id, 'events.jsonl');
+    const lookup = options.listingCache?.isEnabled()
+      ? await options.listingCache.lookup(file, listingCacheVersion) : null;
+    const cached = lookup?.mode === 'hit' && isCachedSdkSummary(lookup.data) ? lookup.data : null;
+    if (!cached)
+      return log(id);
+    const current = await fs.stat(file);
+    if (lookup!.stat.size !== current.size || lookup!.stat.mtimeMs !== current.mtimeMs)
+      throw new Error('SDK backing changed during compact scope lookup; retry.');
+    return {
+      sha256: cached.sha256, producer: cached.producer,
+      scopes: cached.scopes.flatMap((scope): VerifiedChildScope[] => scope.agentId === null
+        ? [] : [{ kind: 'subagent', agentId: scope.agentId, parentToolCallId: scope.parentToolCallId!,
+          evidenceRecordIds: scope.evidenceRecordIds }]),
+      activity: new Map(cached.scopes.map((scope) => [scope.id, scope.activityTimestamp])),
+      created: new Map(cached.scopes.map((scope) => [scope.id, scope.createdTimestamp])),
+      promptCounts: new Map(cached.scopes.map((scope) => [scope.id, scope.promptCount])),
+      listingPrompts: new Map<string, { first: string | null; last: string | null }>(),
+      confirmedEmpty: new Map(cached.scopes.map((scope) => [scope.id, scope.confirmedEmpty])),
+      childParents: new Map(cached.childParents), childProblems: [] as ChildScopeProblem[],
+      size: current.size, mtimeMs: current.mtimeMs,
+    };
+  }
+  return { resolve, readFolder: log, readFolderCompact };
 }
 
 /** A child exports with the indexed main chat that owns its exact backing and chat URI. */
