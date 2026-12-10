@@ -33,6 +33,13 @@ test('--review-cleanup is a listing mode and rejects conflicting selectors', () 
   assert.match(err(['--review-cleanup', '--hint', 'one-shot-run']), /cannot be combined with --hint/u);
   assert.match(err(['--review-cleanup', '--group-by', 'workspace']), /groups by category/u);
   assert.match(err(['--review-cleanup', 'session-id']), /Unknown --review-cleanup category/u);
+  assert.equal(ok(['--review-cleanup', 'empty-sdk-folder', '--write-cleanup-script', 'cleanup.ps1'])
+    .writeCleanupScript, 'cleanup.ps1');
+  assert.match(err(['--write-cleanup-script', 'cleanup.ps1']), /requires --review-cleanup <category>/u);
+  assert.match(err(['--review-cleanup', '--write-cleanup-script', 'cleanup.ps1']),
+    /requires --review-cleanup <category>/u);
+  assert.equal(ok(['--restore', 'C:\\quarantine']).restore, 'C:\\quarantine');
+  assert.match(err(['--restore', 'C:\\quarantine', '--no-cache']), /standalone/u);
 });
 
 test('a near-miss of a real flag is refused rather than silently ignored', () => {
@@ -76,6 +83,8 @@ test('no arguments is valid: it means listing, never implicit export', () => {
     list: true,
     reviewCleanup: false,
     reviewCleanupCategory: null,
+    writeCleanupScript: null,
+    restore: null,
     info: false,
     full: false,
     showIgnored: false,

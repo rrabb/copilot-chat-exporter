@@ -34,6 +34,7 @@ import {
   buildCleanupReview, cleanupTerminalColor, formatCleanupCsv, formatCleanupGroupsCsv, formatCleanupGroupsJson,
   formatCleanupJson, formatCleanupReview, formatCleanupReviewHtml,
 } from './session/cleanup-review.ts';
+import { writeCleanupPowerShellScript, writeCleanupRestoreScript } from './session/cleanup-script.ts';
 import { writeArchive } from './archive-writer.ts';
 import type { CompanionArtifact } from './export-policy.ts';
 import {
@@ -307,7 +308,9 @@ if (!parsed.ok) {
 }
 const {
   help: helpMode,
-  list: listMode, reviewCleanup: reviewCleanupMode, reviewCleanupCategory, info: infoMode, full: fullMode, current: currentMode, verify: verifyMode, strict: strictMode, json: jsonMode,
+  list: listMode, reviewCleanup: reviewCleanupMode, reviewCleanupCategory, writeCleanupScript: writeCleanupScriptPath,
+  restore: restoreFolder,
+  info: infoMode, full: fullMode, current: currentMode, verify: verifyMode, strict: strictMode, json: jsonMode,
   explain: explainMode,
   showIgnored: showIgnoredMode, last25: last25Mode, limit, since, until, past, dateField, clients, kinds,
   fullIds: fullIdsMode, subagents: subagentsMode, find: findText, noHtml: noHtmlMode, detailed: detailedMode,
@@ -393,6 +396,17 @@ if (installSkillTarget) {
   }
 }
 
+if (restoreFolder) {
+  try {
+    const restored = await writeCleanupRestoreScript(restoreFolder);
+    console.log(`Restore script: ${restored}`);
+    process.exit(0);
+  } catch (error) {
+    console.error(errorLabel(error));
+    process.exit(1);
+  }
+}
+
 async function chooseRoot (roots: readonly string[]) {
   console.log('Select a VS Code user-data root:');
   roots.forEach((root, index) => console.log(`  ${index + 1}. ${root}`));
@@ -417,7 +431,7 @@ const firstIsSource = directSelector !== null || looksLikeSessionArgument(firstA
 const sourceArgument = firstIsSource && !currentMode ? firstArgument : undefined;
 const outputArgument = goldenMode ? undefined : directSelector !== null ? positionalArgs[0]
   : firstIsSource ? positionalArgs[1] : firstArgument;
-if (!listMode && !infoMode && !goldenMode && !directSelector
+if (!listMode && !infoMode && !goldenMode && !directSelector && !restoreFolder
   && ((!currentMode && !firstIsSource) || (currentMode && firstIsSource))) {
   console.error('Export/verify/snapshot requires an explicit session UUID, unique short UUID prefix, .jsonl path, --sdk-events <path>, or --current [outputPath].');
   process.exit(1);
@@ -517,6 +531,17 @@ try {
       },
         renderEvidence, inventory.sdkFolderDetails?.noEventFolders ?? [], generatedAt.getTime())
       : null;
+    if (cleanupReview && reviewCleanupCategory && writeCleanupScriptPath) {
+      const written = await writeCleanupPowerShellScript(
+        cleanupReview,
+        reviewCleanupCategory,
+        writeCleanupScriptPath,
+        fileURLToPath(import.meta.url),
+      );
+      console.log(`Cleanup script: ${written.path}`);
+      console.log(`${written.actions.length} action(s). The script is a dry run unless you pass -Apply.`);
+      process.exit(0);
+    }
     const terminal = cleanupReview
       ? formatCleanupReview(cleanupReview, reviewCleanupCategory, {
         color: listingOptions.color,

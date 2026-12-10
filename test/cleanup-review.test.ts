@@ -83,6 +83,8 @@ test('cleanup review merges overlapping evidence and keeps machine rows distinct
           : 'project folder gone'));
   assert.doesNotMatch(text, /UPDATED \| AGE/u);
   assert.equal((text.match(/Not proof a chat is safe to remove/gu) ?? []).length, 1);
+  assert.match(formatCleanupReview(review, 'one-shot-run'), /Producer\/client groups:/u);
+  assert.doesNotMatch(JSON.stringify(JSON.parse(formatCleanupJson(review))), /scriptSources/u);
 });
 
 test('cleanup review keeps hidden candidates and unknown bytes, including exact threshold', () => {

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import path from 'node:path';
 import { redactText } from '../redaction.ts';
 import type { ListingEvidence } from './listing-evidence-types.ts';
 import type { ConversationGroup, SessionListingOptions } from './listing-model.ts';
@@ -57,6 +58,18 @@ export interface CleanupCandidate {
   state: string | null;
   notes: string[];
   changedDuringReview: boolean;
+  scriptSources: CleanupScriptSource[];
+  producer: CleanupProducer;
+}
+export interface CleanupScriptSource {
+  path: string;
+  root: string;
+  kind: 'sdk-folder' | 'direct-file';
+}
+export interface CleanupProducer {
+  label: string;
+  confidence: 'recorded' | 'inferred' | 'unknown';
+  evidence: string;
 }
 export interface CleanupCategoryTotal {
   category: CleanupCategory;
@@ -87,6 +100,58 @@ function iso (value: number | null): string | null {
 }
 function candidateId (value: string): string {
   return `cleanup:${createHash('sha256').update(value).digest('hex').slice(0, 20)}`;
+}
+function producerLabel (value: string): string {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'github/cli' || normalized === 'copilot-cli')
+    return 'copilot CLI';
+  if (normalized === 'github/autopilot')
+    return 'Copilot app';
+  if (normalized === 'vscode-agent-host' || normalized === 'vscode')
+    return 'VS Code';
+  return value.trim();
+}
+function oneShotProducer (group: ConversationGroup): CleanupProducer {
+  const recorded: string[] = [];
+  for (const row of group.occurrences) {
+    if (row.backing.status === 'verified' && row.backing.source.kind === 'sdk-events' && row.backing.source.producer)
+      recorded.push(`producer ${producerLabel(row.backing.source.producer)}`);
+    for (const value of [row.sdkFolder?.clientName, row.sdkFolder?.lastClientName]) {
+      if (value)
+        recorded.push(`client ${producerLabel(value)}`);
+    }
+  }
+  const distinct = [...new Set(recorded)];
+  if (distinct.length)
+    return { label: distinct.join('; '), confidence: 'recorded', evidence: 'workspace.yaml or events.jsonl' };
+  for (const row of group.occurrences) {
+    const cwd = row.sdkFolder?.cwd?.toLowerCase().replaceAll('/', '\\') ?? '';
+    if (cwd.includes('\\temp-tool-output\\') || cwd.includes('\\.copilot\\repos\\')) {
+      return {
+        label: "this project's test sandbox",
+        confidence: 'inferred',
+        evidence: 'workspace.yaml:cwd is below temp-tool-output or .copilot\\repos',
+      };
+    }
+  }
+  return { label: 'unknown', confidence: 'unknown', evidence: 'No producer/client evidence was recorded.' };
+}
+function scriptSources (group: ConversationGroup): CleanupScriptSource[] {
+  const values = new Map<string, CleanupScriptSource>();
+  for (const row of group.occurrences) {
+    if (row.backing.status !== 'verified')
+      continue;
+    const source = row.backing.source;
+    if (source.kind === 'sdk-events') {
+      const target = path.dirname(source.path);
+      values.set(target.toLowerCase(), { path: target, root: path.dirname(target), kind: 'sdk-folder' });
+    } else {
+      values.set(source.path.toLowerCase(), {
+        path: source.path, root: path.dirname(source.path), kind: 'direct-file',
+      });
+    }
+  }
+  return [...values.values()];
 }
 const HIDDEN_CATEGORIES: Record<Exclude<SessionOccurrence['visibility'], { status: 'included' }>['reason'], CleanupCategory> = {
   'confirmed-empty': 'confirmed-empty',
@@ -246,6 +311,8 @@ function chatCandidate (
     state: group.visibility.status === 'hidden' ? group.visibility.reason : null,
     notes,
     changedDuringReview: measurement.changed,
+    scriptSources: scriptSources(group),
+    producer: oneShotProducer(group),
   };
 }
 function emptyFolderCandidate (folder: SdkNoEventFolder, now: number): CleanupCandidate {
@@ -286,6 +353,8 @@ function emptyFolderCandidate (folder: SdkNoEventFolder, now: number): CleanupCa
     state: 'no-events-jsonl',
     notes,
     changedDuringReview: folder.changed,
+    scriptSources: [{ path: folder.path, root: path.dirname(folder.path), kind: 'sdk-folder' }],
+    producer: { label: 'unknown', confidence: 'unknown', evidence: 'No event log was available.' },
   };
 }
 export function buildCleanupReview (
@@ -564,6 +633,24 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
     colored(rowLine(headings, 0), options.color === true, '\u001b[1m'),
     widths.map((item) => '─'.repeat(item)).join('   '),
   ];
+  if (category === 'one-shot-run') {
+    const counts = new Map<string, { label: string; confidence: CleanupProducer['confidence']; count: number }>();
+    for (const candidate of shown) {
+      const key = `${candidate.producer.confidence}:${candidate.producer.label}`;
+      const value = counts.get(key) ?? {
+        label: candidate.producer.label, confidence: candidate.producer.confidence, count: 0,
+      };
+      value.count += 1;
+      counts.set(key, value);
+    }
+    if (counts.size) {
+      lines.splice(5, 0,
+        'Producer/client groups:',
+        ...[...counts.values()].sort((left, right) => right.count - left.count || left.label.localeCompare(right.label))
+          .map((item) => `  ${item.label} (${item.confidence}) · ${item.count}`),
+        '');
+    }
+  }
   shown.forEach((candidate, index) => {
     const composition = candidate.byteComposition;
     const evidence = candidate.evidence.filter((item) =>
@@ -576,7 +663,7 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
       `${candidate.bytes.value === null ? '?' : formatCleanupByteSize(candidate.bytes.value)} · ${candidate.bytes.basis}`,
       candidate.title,
       candidate.selector,
-      evidence,
+      `${evidence} Producer/client: ${candidate.producer.label} (${candidate.producer.confidence}).`,
     ].map(String), index));
     if (composition.mainBytes !== null || composition.workspaceBytes !== null)
       lines.push(colored(`  composition: main=${composition.mainBytes === null ? '?' : formatCleanupByteSize(composition.mainBytes)}, subagents=${composition.subagentBytes === null ? '?' : formatCleanupByteSize(composition.subagentBytes)}, workspace=${composition.workspaceBytes === null ? '?' : formatCleanupByteSize(composition.workspaceBytes)}`, options.color === true && index % 2 === 1));
@@ -602,7 +689,10 @@ export function formatCleanupJson (review: CleanupReview): string {
       categoryTotals: review.categories,
       reclaimableBytes: null,
     },
-    candidates: review.candidates,
+    candidates: review.candidates.map(({ scriptSources: _scriptSources, producer, ...candidate }) => ({
+      ...candidate,
+      producer,
+    })),
     privacy: [
       'Bytes are measured source bytes, not reclaimable disk space.',
       'Category totals overlap. Add only distinct physical sources from the summary.',

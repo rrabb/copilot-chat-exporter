@@ -150,3 +150,26 @@ Drill-in and generated action comments group counts by producer/client. The tool
 | Large chats | Refuse in this version |
 | Source producer | Use recorded evidence only. Label cwd-based test-sandbox names as inferred |
 | File identity | Use exact source path, size and latest mtime. Version 1 doesn't require a content hash for every folder |
+
+## Implementation 261210
+
+| Area | Outcome |
+| --- | --- |
+| CLI | `--review-cleanup <category> --write-cleanup-script <file.ps1>` writes one script. `--restore <quarantine-folder>` writes or recreates `restore.ps1` |
+| Safety | Scripts require `-Apply`. `-WhatIf` and the default mode print only. Runtime checks reparse points, containment, locks, recursive bytes, file count and latest mtime |
+| Quarantine | Applied runs use one timestamped folder, write `manifest.json` after each move and keep exports beside moved paths |
+| Export | A candidate with recorded prompts exports before its move. Export failure skips that move |
+| Restore | Restore has the same dry-run default, checks the manifest paths and refuses occupied original paths |
+| Producer/client | One-shot drill-in and static script comments group recorded evidence. Cwd-based test-sandbox labels are inferred |
+| Limits | Index-only, `large-review-only`, incomplete, changed and link-containing targets are refused |
+| Tests | Focused fixtures cover containment, link refusal, category refusal, locks, changed state, export failure, command absence and apply/restore round trips |
+
+Real 261210 dry runs generated 45 empty-folder actions and 139 one-shot actions. The empty-folder script planned 40 and skipped 5 active-lock folders. The one-shot script planned 139 and skipped 0. No script received `-Apply`.
+
+One-shot producer grouping was 138 `producer copilot-agent; client copilot CLI (recorded)` and 1 `producer copilot-agent (recorded)`.
+
+## References
+
+- Scratch scripts and dry-run logs: `temp-tool-output\261210-wi100\`
+- Implementation: `src\session\cleanup-script.ts`
+- Guide: `docs\LISTING-GUIDE.md`
