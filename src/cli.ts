@@ -43,7 +43,7 @@ import { companionLinkStatus, localImageLocators, readLinkedArchiveCompanions, r
 import { buildParserCheck, formatParserCheck, loadMarkdownParser } from './verify/parser-check.ts';
 import { printLossAccount } from './verify/loss-report.ts';
 import { removeFrozenSource, runSdkCommand } from './sdk-cli.ts';
-import { renderVerificationExplanation, writeVerificationExplanation } from './verify/explanation.ts';
+import { renderVerificationExplanation, reserveVerificationExplanationPath, writeVerificationExplanation } from './verify/explanation.ts';
 import type { LocalVerificationJson } from './verify/json-report.ts';
 import {
   GOLDEN_DIGEST_PATH,
@@ -111,20 +111,55 @@ async function writeExplanationForCli (input: VerificationExplanationInput, quie
 
 type DiagnosticWriteStatus = 'failed' | 'not-needed' | 'written';
 
-async function writeDiagnosticsForCli (input: DiagnosticBundleInput, quiet = false): Promise<DiagnosticWriteStatus> {
+function companionCheck (statuses: Awaited<ReturnType<typeof companionLinkStatus>>) {
+  return {
+    linked: statuses.reduce((total, status) => total + status.linked, 0),
+    present: statuses.reduce((total, status) => total + status.present.length, 0),
+    missing: statuses.reduce((total, status) => total + status.missing.length, 0),
+    unlinked: statuses.reduce((total, status) => total + status.unlinked.length, 0),
+  };
+}
+
+
+async function writeDiagnosticsForCli (
+  input: DiagnosticBundleInput,
+  quiet = false,
+  explanation?: VerificationExplanationInput,
+): Promise<DiagnosticWriteStatus> {
   if (!shouldWriteDiagnosticBundle(input))
     return 'not-needed';
+  let reportPath: string | null = null;
   try {
-    const result = await writeDiagnosticBundle(input);
-    if (!result)
+    if (explanation && input.archivePath && (input.report || input.failure))
+      reportPath = await reserveVerificationExplanationPath(input.archivePath);
+    const result = await writeDiagnosticBundle({ ...input, explanationPath: reportPath });
+    if (!result) {
+      reportPath && await fs.rm(reportPath, { force: true });
       return 'not-needed';
+    }
+    let explanationWritten = false;
+    if (reportPath && explanation) {
+      explanationWritten = await writeExplanationForCli({
+        ...explanation,
+        reportPath,
+        diagnostic: result,
+        schemaRecords: input.schemaRecords,
+        imageLocators: input.imageLocators,
+      }, true);
+    }
+    if (reportPath && !explanationWritten)
+      return 'failed';
     const print = quiet ? console.error : console.log;
     print(`Diagnostic task: ${workspacePath(result.taskPath)}`);
     print(`Diagnostic manifest: ${workspacePath(result.manifestPath)}`);
     result.evidenceDirectory && print(`Diagnostic evidence: ${workspacePath(result.evidenceDirectory)}`);
     print(`Diagnostic privacy scan: ${result.commonPatternsFound} common pattern(s) found. Review before sharing; a zero is not a clean bill of health.`);
+    print(reportPath
+      ? `Plain-English report: ${workspacePath(reportPath)}`
+      : 'Plain-English report: not written for this run.');
     return 'written';
   } catch (error) {
+    reportPath && await fs.rm(reportPath, { force: true }).catch(() => {});
     console.error(`Diagnostic bundle could not be written: ${errorLabel(error)}`);
     return 'failed';
   }
@@ -767,15 +802,15 @@ if (verifyMode) {
     outputHash: fileOutputHash,
     imageLocators: localImageLocators(session.rawRequests ?? []),
     verificationDetails: { layerB: report, layerA: crossCheck, layerC: renderReport },
-  }, jsonMode);
+  }, jsonMode, explanation);
   if (diagnosticStatus === 'failed' && !process.exitCode)
     process.exitCode = 1;
   const diagnosticsWritten = diagnosticStatus === 'written';
   diagnosticsWritten && await keepLocalOnProblem();
-  if (outputArgument) {
+  if (outputArgument && diagnosticStatus === 'not-needed') {
     if (!await writeExplanationForCli(explanation, jsonMode) && !process.exitCode)
       process.exitCode = 1;
-  } else if (!jsonMode) {
+  } else if (!outputArgument && !jsonMode) {
     console.log('');
     console.log(renderVerificationExplanation(explanation));
   }
@@ -936,28 +971,34 @@ try {
     process.exitCode = 2;
   }
   written.olderFailedArchive && console.log(`An older .verify-failed.md archive exists: ${written.olderFailedArchive}. It was not deleted.`);
-  if (explainMode && (exportVerification || written.verificationFailure)) {
-    if (!await writeExplanationForCli({
-      report: exportVerification,
-      failure: written.verificationFailure,
-      generatedAt: exportGeneratedAt,
-      archivePath: written.outputPath,
-      assetsPath: written.assetsPath,
-      failureLog: written.failureLog,
-      sourceWarnings: session.errors,
-      sourceHash: loaded.copiedSource.sha256,
-      summary: buildExportSummary({
-        sessionId: location.sessionId,
-        session,
-        resourceCount: loaded.resources.resources.length,
-        outputPath: written.outputPath,
-        outputSize: written.markdownBytes,
-        verificationFailed: written.verificationFailure !== null,
-      }),
-      companionCount: written.companionPaths.length,
-      capturePath: written.verificationFailure ? localKept : null,
-      olderFailedArchive: written.olderFailedArchive,
-    }) && !process.exitCode)
+  const explanation = (exportVerification || written.verificationFailure) ? {
+    report: exportVerification,
+    failure: written.verificationFailure,
+    generatedAt: exportGeneratedAt,
+    archivePath: written.outputPath,
+    assetsPath: written.assetsPath,
+    failureLog: written.failureLog,
+    sourceWarnings: session.errors,
+    sourceHash: loaded.copiedSource.sha256,
+    summary: buildExportSummary({
+      sessionId: location.sessionId,
+      session,
+      resourceCount: loaded.resources.resources.length,
+      outputPath: written.outputPath,
+      outputSize: written.markdownBytes,
+      verificationFailed: written.verificationFailure !== null,
+    }),
+    companionCount: written.companionPaths.length,
+    companionCheck: companionCheck(await companionLinkStatus(rendered, written.outputPath)),
+    capturePath: written.verificationFailure ? localKept : null,
+    olderFailedArchive: written.olderFailedArchive,
+  } : null;
+  if (explainMode && explanation && shouldWriteDiagnosticBundle({
+    report: exportVerification,
+    failure: written.verificationFailure,
+    sourceWarnings: session.errors,
+  }) === false) {
+    if (!await writeExplanationForCli(explanation) && !process.exitCode)
       process.exitCode = 1;
   }
   if (!goldenMode) {
@@ -984,7 +1025,7 @@ try {
       sequenceEvidence: exportSequenceEvidence,
       imageLocators: localImageLocators(session.rawRequests ?? []),
       verificationDetails: exportVerificationDetails,
-    }, jsonMode);
+    }, jsonMode, explanation ?? undefined);
     if (diagnosticStatus === 'failed' && !process.exitCode)
       process.exitCode = 1;
     diagnosticsWritten = diagnosticStatus === 'written';
@@ -1016,7 +1057,15 @@ try {
     lossItems: exportLossItems,
     sequenceEvidence: exportSequenceEvidence,
     verificationDetails: exportVerificationDetails,
-  }, jsonMode);
+  }, jsonMode, exportVerification ? {
+    report: exportVerification,
+    generatedAt: exportGeneratedAt,
+    archivePath: outputPath,
+    assetsPath,
+    sourceWarnings: session.errors,
+    sourceHash: loaded.copiedSource.sha256,
+    capturePath: localKept,
+  } : undefined);
   diagnosticStatus === 'written' && await keepLocalOnProblem();
   if (localProblem && loaded.copiedSource.captureDirectory)
     await removeFrozenSource(loaded.copiedSource.captureDirectory);

@@ -187,6 +187,8 @@ export interface DiagnosticBundleInput {
   sequenceEvidence?: LossSequenceEvidence;
   verificationDetails?: unknown;
   findings?: readonly DiagnosticFindingInput[];
+  /** Reserved path for the report written after this bundle. */
+  explanationPath?: string | null;
 }
 
 export interface DiagnosticBundlePaths {
@@ -528,13 +530,16 @@ function archiveHashSummary (hash: ExportOutputHashCheck | undefined): string[] 
   return ['- No completed-export hash is available. Do not infer that the archive is unchanged.'];
 }
 
-function renderTask (manifest: DiagnosticTaskManifest, result: DiagnosticBundlePaths): string {
+function renderTask (manifest: DiagnosticTaskManifest, result: DiagnosticBundlePaths, explanationPath: string | null | undefined): string {
   const model = manifest.model;
   const verification = manifest.verification;
   const redaction = manifest.redaction;
   const failedChecks = (verification?.parser.checks ?? []).filter((check) => !check.ok);
+  const reportLink = explanationPath
+    ? `[${path.basename(explanationPath)}](./${path.relative(path.dirname(result.taskPath), explanationPath).replaceAll('\\', '/').split('/').map(encodeURIComponent).join('/')})`
+    : 'not written for this run';
   const lines = [
-    '# AI diagnostic task',
+    `# This AI diagnostic task is for AI agents and tools. Plain-English report: ${reportLink}.`,
     '',
     `Generated: ${String(manifest.generatedAt)}`,
     '',
@@ -979,7 +984,7 @@ export async function writeDiagnosticBundle (input: DiagnosticBundleInput): Prom
         rawRecordsPath,
         commonPatternsFound: manifest.redaction.commonPatternsFound,
       };
-      const task = renderTask(manifest, result);
+      const task = renderTask(manifest, result, input.explanationPath);
       await fs.writeFile(taskPath, task, { flag: 'wx', mode: 0o600 });
       createdTask = true;
       await fs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { flag: 'wx', mode: 0o600 });

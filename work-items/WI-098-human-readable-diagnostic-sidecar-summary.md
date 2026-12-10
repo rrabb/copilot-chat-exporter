@@ -95,7 +95,17 @@ The report's file guide needs the bundle paths. The AI task file's first line ne
 | B | Write the bundle, then the report, then add the link line to the task file | Rewrites a file just written. |
 | C | Link the report by name pattern (`<archive>.verification*.md`) | No exact link. A reader may open an older report. |
 
-The agent picks one and records the choice here.
+**Decision 261210: Option A.** The CLI reserves the collision-safe report path first, passes that exact path into the bundle writer, then writes the report with the bundle's returned file paths. The task file and terminal can link one exact report without rewriting either file.
+
+
+## Implementation 261210
+
+- Added automatic `<archive>.verification.md` output beside every diagnostic bundle that has a verification result or failure.
+- Added an exact report pointer to the AI task's first line and to the terminal output. Verifier exceptions without a complete result say no report was written.
+- Added the top-level file guide with privacy notes, companion results, grouped changed-field variants, telemetry image-locator notes and SDK unreadable reasoning scoped to top-level turns.
+- Unknown SDK unreadable counts say `not recorded`. Local reports omit that row. Unreviewed event types stay labeled `not reviewed yet` without guessed meanings.
+- Kept clean-run and `--json` behavior unchanged. Goldens weren't updated because archive rendering didn't change.
+- Validation: focused tests, then `pnpm run verify` are recorded in the final response.
 
 ## Findings and outcomes
 

@@ -9,7 +9,7 @@ import { previewListingPrompt } from './listing-preview.ts';
 import { redactText } from '../redaction.ts';
 import { validateLocalJournalRecords } from './journal-validation.ts';
 import { resolveUserDataRoot } from './roots.ts';
-import { resolveProviderOccurrences } from './provider-sources.ts';
+import { readAgentHostV2CatalogDiagnostics, resolveProviderOccurrences } from './provider-sources.ts';
 import type { ProviderResolverOptions } from './provider-sources.ts';
 import { createListingFileCache, readListingFile, type ListingFileCache } from './listing-file-cache.ts';
 import { occurrenceId } from './occurrence.ts';
@@ -384,6 +384,16 @@ export async function inventorySessions (userDataRoot: string, options: Provider
     }
   }
   await resolveProviderOccurrences(occurrences, options);
+  try {
+    for (const diagnostic of await readAgentHostV2CatalogDiagnostics(root))
+      !diagnostics.some((item) => item.path === diagnostic.path && item.description === diagnostic.description)
+        && diagnostics.push(diagnostic);
+  } catch (error) {
+    diagnostics.push({
+      path: path.join(root, 'User', 'globalStorage', 'agent-host.db'),
+      category: 'unreadable', description: `Cannot read Agent Host V2 catalog diagnostics: ${describeError(error)}`,
+    });
+  }
   const appCatalog = await discoverCopilotAppCatalog(root, occurrences, options);
   occurrences.push(...appCatalog.occurrences);
   diagnostics.push(...appCatalog.diagnostics.filter((item) => !diagnostics.includes(item)));
@@ -398,7 +408,9 @@ export async function inventorySessions (userDataRoot: string, options: Provider
   }
   for (const row of occurrences)
     for (const diagnostic of row.diagnostics)
-      !diagnostics.includes(diagnostic) && diagnostics.push(diagnostic);
+      !diagnostics.some((item) => item.path === diagnostic.path
+        && item.category === diagnostic.category && item.description === diagnostic.description)
+        && diagnostics.push(diagnostic);
   applyCleanupHints(occurrences);
   occurrences.forEach(setSessionSourceFields);
   occurrences.sort((a, b) => (b.activityTimestamp ?? -Infinity) - (a.activityTimestamp ?? -Infinity)

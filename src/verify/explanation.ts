@@ -7,6 +7,9 @@ import type { VerificationJson } from './json-report.ts';
 import { exporterCommit, exporterVersion } from '../version.ts';
 import type { ExportFailure } from './export-failure.ts';
 import type { ExportSummary } from '../export-summary.ts';
+import { collectSchemaDiagnosticEvidence } from './diagnostic-evidence.ts';
+import type { SchemaDiagnosticRecord } from './diagnostic-evidence.ts';
+import type { DiagnosticBundlePaths } from './diagnostic-bundle.ts';
 
 export interface VerificationExplanationInput {
   report?: VerificationJson | null;
@@ -19,8 +22,13 @@ export interface VerificationExplanationInput {
   sourceHash?: string | null;
   summary?: ExportSummary | null;
   companionCount?: number;
+  companionCheck?: { linked: number; present: number; missing: number; unlinked: number };
   capturePath?: string | null;
   olderFailedArchive?: string | null;
+  reportPath?: string | null;
+  diagnostic?: DiagnosticBundlePaths | null;
+  schemaRecords?: readonly SchemaDiagnosticRecord[];
+  imageLocators?: ReadonlyArray<{ hash: string | null; line: number; locator: string; mimeType?: string }>;
 }
 
 function count (value: Record<string, number>) {
@@ -108,11 +116,16 @@ function checkStatus (ok: boolean, detail: string) {
   return `${ok ? '✅' : '❌'} ${detail}`;
 }
 
-function checkRows (report: VerificationJson) {
+function companionResult (input: VerificationExplanationInput, report: VerificationJson) {
+  return input.companionCheck ?? ('companionLinks' in report ? report.companionLinks : undefined);
+}
+
+function checkRows (input: VerificationExplanationInput, report: VerificationJson) {
   const partial = countPartial(report);
   const absent = countAbsent(report);
   const image = report.images;
   const parserFailures = report.parser.checks.filter((item) => !item.ok).length;
+  const companions = companionResult(input, report);
   return [
     ['Recorded text', checkStatus(!report.layerD.failed, `${number(report.layerD.checked)} pieces checked. ${number(partial)} partial. ${number(absent)} absent.`)],
     ['Order', checkStatus(report.layerD.order.outOfOrder === 0, `${number(report.layerD.order.checked)} ordered pieces checked. ${number(report.layerD.order.outOfOrder)} out of order.`)],
@@ -120,6 +133,9 @@ function checkRows (report: VerificationJson) {
     ['Images', image
       ? checkStatus(!image.failed, `${number(image.unique)} unique. ${number(image.found)} found. ${number(image.missing)} missing. ${number(image.unresolved)} unresolved.`)
       : 'ℹ️ This report had no image check.'],
+    ['Companion files', companions
+      ? checkStatus(companions.missing === 0 && companions.unlinked === 0, `${number(companions.linked)} linked. ${number(companions.present)} present. ${number(companions.missing)} missing. ${number(companions.unlinked)} unlinked.`)
+      : 'ℹ️ Companion availability was not recorded.'],
     ['Markdown structure', report.parser.skipped
       ? `⚠️ Skipped: ${report.parser.skipped}.`
       : checkStatus(parserFailures === 0, `${report.parser.checks.length} checks run. ${parserFailures} failed.`)],
@@ -154,7 +170,7 @@ function categoryName (category: string) {
   return CONTENT_CATEGORY_MEANINGS[category] ?? category.replaceAll('-', ' ');
 }
 
-function visibleChecks (report: VerificationJson) {
+function visibleChecks (input: VerificationExplanationInput, report: VerificationJson) {
   const lines: string[] = [];
   if (!report.layerD.failed)
     lines.push(`- **Conversation text:** ${number(report.layerD.checked)} recorded pieces kept.`);
@@ -167,6 +183,9 @@ function visibleChecks (report: VerificationJson) {
       : 'Image bytes matched their linked companion files.';
     lines.push(`- **Images:** ${number(report.images.found)} of ${number(report.images.unique)} found. ${number(report.images.missing)} missing. ${number(report.images.unresolved)} unresolved. ${imageEffect}`);
   }
+  const companions = companionResult(input, report);
+  if (companions)
+    lines.push(`- **Companion files:** ${number(companions.linked)} linked. ${number(companions.present)} present. ${number(companions.missing)} missing. ${number(companions.unlinked)} unlinked.`);
   if (report.parser.skipped)
     lines.push(`- **Markdown structure:** skipped because ${report.parser.skipped}.`);
   else {
@@ -372,7 +391,7 @@ function sourceCensusRows (report: VerificationJson) {
   return lines;
 }
 
-function summarySection (input: VerificationExplanationInput, reportPath: string | null) {
+function summarySection (input: VerificationExplanationInput, report: VerificationJson, reportPath: string | null) {
   const summary = input.summary;
   if (!summary)
     return [];
@@ -385,12 +404,11 @@ function summarySection (input: VerificationExplanationInput, reportPath: string
   summary.customTitle && lines.push(`- Custom title: ${summary.customTitle}`);
   summary.defaultTitle && lines.push(`- Default title: ${summary.defaultTitle}`);
   lines.push(
-    `- First prompt: ${summary.firstPrompt}`,
-    `- Last prompt: ${summary.lastPrompt}`,
     `- Session time: ${summary.startedAt} to ${summary.endedAt}`,
     `- Turns: ${number(summary.turns)}`,
     `- Tool calls: ${number(summary.toolCalls)}`,
     `- Readable reasoning items: ${number(summary.reasoningThoughts)}`,
+    ...(report.path === 'sdk' ? [`- Unreadable reasoning: ${summary.unreadableReasoning === undefined ? 'not recorded' : number(summary.unreadableReasoning)} assistant messages (top-level turns)`] : []),
     `- Resources: ${number(summary.resources)}`,
     `- Archive: [${path.basename(summary.outputPath)}](./${link(summary.outputPath, reportPath)}) (${number(summary.outputBytes)} bytes)`,
   );
@@ -401,6 +419,69 @@ function summarySection (input: VerificationExplanationInput, reportPath: string
     lines.push(`- Older failed archive kept: [${path.basename(input.olderFailedArchive)}](./${link(input.olderFailedArchive, reportPath)})`);
   lines.push('');
   return lines;
+}
+
+function changedVariantRows (input: VerificationExplanationInput, report: VerificationJson) {
+  if (report.path !== 'sdk' || !input.schemaRecords?.length)
+    return [];
+  const unsupported = new Set(splitSdkSchemaDrift(Object.entries(report.census.unhandled))
+    .unsupportedPayloads.map(([type]) => type));
+  const evidence = collectSchemaDiagnosticEvidence(input.schemaRecords, {
+    fingerprintKey: 'plain-english-report-structure',
+    maxSamplesPerSignature: 1,
+  });
+  const rows = new Map<string, { type: string; count: number; issue: string }>();
+  for (const group of evidence.groups) {
+    if (!unsupported.has(group.type) || group.issues.length === 0)
+      continue;
+    const issue = group.issues.join(' ');
+    const key = `${group.type}\0${issue}`;
+    const current = rows.get(key) ?? { type: group.type, count: 0, issue };
+    current.count += group.count;
+    rows.set(key, current);
+  }
+  if (!rows.size)
+    return [];
+  return [
+    '## Changed-field variants',
+    '',
+    'These totals come from grouped field records, not from the displayed samples.',
+    '',
+    '| Known event type | Records | Changed structure |',
+    '| --- | ---: | --- |',
+    ...[...rows.values()]
+      .sort((left, right) => left.type.localeCompare(right.type) || left.issue.localeCompare(right.issue))
+      .map((row) => `| \`${row.type}\` | ${number(row.count)} | ${row.issue} |`),
+    '',
+  ];
+}
+
+function fileGuide (input: VerificationExplanationInput, reportPath: string | null) {
+  const entries: Array<[string, string, string, string]> = [];
+  const add = (file: string | null | undefined, label: string, purpose: string, privacy: string) => {
+    if (file)
+      entries.push([file, label, purpose, privacy]);
+  };
+  add(input.summary?.outputPath ?? input.archivePath, 'Archive', 'Open the human-readable export for chat review.', 'Review before sharing. It contains chat content.');
+  add(input.assetsPath, 'Companion files', 'Open linked text, skill, prompt, or image files.', 'Review before sharing. Images and tool output can be sensitive.');
+  add(reportPath, 'Plain-English report', 'Read this first after a diagnostic run.', 'Review paths before sharing.');
+  add(input.diagnostic?.taskPath, 'AI task', 'Give the diagnostic task to an AI agent or maintainer.', 'Keep private. It can contain exact evidence.');
+  add(input.diagnostic?.manifestPath, 'Machine manifest', 'Use structured counts and replay facts in automation.', 'Keep private. It can contain exact evidence and private paths.');
+  add(input.diagnostic?.evidenceDirectory, 'Evidence folder', 'Inspect grouped field and content evidence.', 'Keep private until reviewed.');
+  add(input.diagnostic?.rawRecordsPath, 'Raw records', 'Inspect exact sampled records locally. Strings are clipped, not redacted.', 'Keep private. This file is not redacted.');
+  add(input.failureLog, 'Failure log', 'Inspect the private machine details for the failed check.', 'Keep private.');
+  add(input.capturePath, 'Kept source capture', 'Replay the frozen source for this run.', 'Keep private. It contains source chat data.');
+  if (!entries.length)
+    return [];
+  return [
+    '## Files from this run',
+    '',
+    '| File or folder | Use | Privacy |',
+    '| --- | --- | --- |',
+    ...entries.map(([file, label, purpose, privacy]) =>
+      `| [${label}: \`${path.basename(file)}\`](./${link(file, reportPath)}) | ${purpose} | ${privacy} |`),
+    '',
+  ];
 }
 
 function driftLines (report: VerificationJson) {
@@ -463,12 +544,28 @@ function warningSection (input: VerificationExplanationInput, report: Verificati
   return lines;
 }
 
-function simpleWarnings (report: VerificationJson, sourceWarnings: readonly string[]) {
+function simpleWarnings (report: VerificationJson, sourceWarnings: readonly string[], imageLocators: VerificationExplanationInput['imageLocators']) {
   const lines: string[] = [];
   if (sourceWarnings.length) {
     lines.push(`- **Export warning:** ${sourceWarnings.length === 1 ? 'one source record needs review' : `${number(sourceWarnings.length)} source warnings need review`}.`);
     lines.push('  - This warning does not make a successful tool call fail.');
     lines.push("  - Part of the stored metadata didn't match the exporter's reviewed format.");
+  }
+  if (report.images && !report.images.failed) {
+    const unresolved = imageLocators?.filter((item) => item.hash === null) ?? [];
+    if (unresolved.length) {
+      const shown = Math.min(20, unresolved.length);
+      const omitted = unresolved.length - shown;
+      lines.push(`- **Image locators from telemetry:** ${number(shown)} shown and ${number(omitted)} more were counted.`);
+      lines.push('  - These locators point to image metadata inside tool telemetry. They contain no image bytes to verify.');
+      lines.push(`  - The image-byte check passed: ${number(report.images.found)} of ${number(report.images.unique)} found, ${number(report.images.missing)} missing and ${number(report.images.unresolved)} unresolved.`);
+    }
+  }
+  if ('leftOut' in report) {
+    const categories = Object.entries(report.leftOut).filter(([, total]) => total > 0);
+    const total = categories.reduce((sum, [, value]) => sum + value, 0);
+    if (categories.length)
+      lines.push(`- **Intentionally left out:** ${number(total)} records across ${number(categories.length)} counted categories. The archive kept the conversation items those records duplicate or control.`);
   }
   const drift = 'leftOut' in report ? splitSdkSchemaDrift(Object.entries(report.census.unhandled)) : null;
   if (drift) {
@@ -525,7 +622,7 @@ export function renderVerificationExplanation (input: VerificationExplanationInp
   const { report } = input;
   if (!report) {
     const failure = input.failure;
-    const reportPath = input.archivePath ? verificationExplanationPath(input.archivePath) : null;
+    const reportPath = input.reportPath ?? (input.archivePath ? verificationExplanationPath(input.archivePath) : null);
     const lines = [
       '# Verification report',
       '',
@@ -568,7 +665,7 @@ export function renderVerificationExplanation (input: VerificationExplanationInp
     );
     return `${lines.join('\n').trim()}\n`;
   }
-  const reportPath = input.archivePath ? verificationExplanationPath(input.archivePath) : null;
+  const reportPath = input.reportPath ?? (input.archivePath ? verificationExplanationPath(input.archivePath) : null);
   const lines = [
     '# Verification report',
     '',
@@ -580,6 +677,9 @@ export function renderVerificationExplanation (input: VerificationExplanationInp
     '',
     diagnosis(report, input.sourceWarnings ?? []),
     '',
+    `Strict mode: ${report.strict ? 'ran' : 'did not run'}.`,
+    '',
+    ...(input.diagnostic ? ['This run wrote an archive, a diagnostic bundle and this plain-English report.', ''] : []),
   ];
   if (input.archivePath) {
     lines.push(`The exporter checked [${path.basename(input.archivePath)}](./${link(input.archivePath, reportPath)}).`);
@@ -594,8 +694,8 @@ export function renderVerificationExplanation (input: VerificationExplanationInp
     lines.push(`The exact frozen source was kept at \`${input.capturePath}\`.`);
   else if (input.failure)
     lines.push('The frozen source was removed after this run. Rerun with `--keep-source-on-problem` to keep it for replay.');
-  lines.push('', ...summarySection(input, reportPath));
-  lines.push('## What passed', '', ...visibleChecks(report), '');
+  lines.push('', ...summarySection(input, report, reportPath));
+  lines.push('## What passed', '', ...visibleChecks(input, report), '');
   const failed = failureCategories(report);
   if (failed.length) {
     lines.push(
@@ -612,7 +712,7 @@ export function renderVerificationExplanation (input: VerificationExplanationInp
       lines.push(`| \`${category}\` - ${categoryName(category)} | ${number(totals.partial)} | ${number(totals.absent)} |`);
     lines.push('');
   }
-  const warningLines = simpleWarnings(report, input.sourceWarnings ?? []);
+  const warningLines = simpleWarnings(report, input.sourceWarnings ?? [], input.imageLocators);
   if (warningLines.length) {
     lines.push('## Warnings to review', '', ...warningLines, '');
     lines.push(report.exitCode
@@ -620,12 +720,15 @@ export function renderVerificationExplanation (input: VerificationExplanationInp
       : 'These warnings need review, but they did not cause the verification checks to fail.');
     lines.push('');
   }
+  lines.push(...changedVariantRows(input, report));
   lines.push(
     '## Your next step',
     '',
     report.exitCode
       ? '- Inspect the verification failures and the failed archive. The problem can be in the exporter, verifier, or recorded data.'
-      : '- No content repair is required.',
+      : Object.keys(report.census.unhandled).length
+        ? '- No re-export needed. Maintainers can review the unfamiliar records.'
+        : '- No content repair is required.',
   );
   if (input.archivePath)
     lines.push(`- Open [${path.basename(input.archivePath)}](./${link(input.archivePath, reportPath)}).`);
@@ -633,12 +736,12 @@ export function renderVerificationExplanation (input: VerificationExplanationInp
     lines.push(`- Open the [failure log](./${link(input.failureLog, reportPath)}) for the private machine report. Review it before sharing.`);
   if (input.failure?.locations?.length)
     lines.push('', '### First affected locations', '', ...affectedLocationLines(input.failure.locations));
-  lines.push('');
+  lines.push('', ...fileGuide(input, reportPath));
 
   lines.push('<details>', '<summary><strong>Full terminal details</strong></summary>', '');
   lines.push(...layerDExplanation(report));
   lines.push('## Checks at a glance', '', '| Check | Result |', '| --- | --- |');
-  for (const [name, result] of checkRows(report))
+  for (const [name, result] of checkRows(input, report))
     lines.push(`| ${name} | ${result} |`);
   for (const [name, result] of localCheckRows(report))
     lines.push(`| ${name} | ${result} |`);
@@ -683,10 +786,36 @@ function code (error: unknown) {
   return error instanceof Error && 'code' in error ? error.code : undefined;
 }
 
+export async function reserveVerificationExplanationPath (archivePath: string) {
+  const requested = verificationExplanationPath(archivePath);
+  const extension = path.extname(requested);
+  const stem = requested.slice(0, requested.length - extension.length);
+  for (let suffix = 0; ; suffix += 1) {
+    const target = suffix ? `${stem}-${suffix}${extension}` : requested;
+    try {
+      await fs.writeFile(target, '', { flag: 'wx', mode: 0o600 });
+      return target;
+    } catch (error) {
+      if (code(error) !== 'EEXIST')
+        throw error;
+    }
+  }
+}
+
 export async function writeVerificationExplanation (input: VerificationExplanationInput) {
   if (!input.archivePath)
     return null;
-  const requested = verificationExplanationPath(input.archivePath);
+  const requested = input.reportPath ?? verificationExplanationPath(input.archivePath);
+  if (input.reportPath) {
+    const temporary = path.join(path.dirname(requested), `.verification-${randomUUID()}.tmp`);
+    try {
+      await fs.writeFile(temporary, renderVerificationExplanation(input), { flag: 'wx', mode: 0o600 });
+      await fs.rename(temporary, requested);
+      return requested;
+    } finally {
+      await fs.rm(temporary, { force: true });
+    }
+  }
   const extension = path.extname(requested);
   const stem = requested.slice(0, requested.length - extension.length);
   const content = renderVerificationExplanation(input);

@@ -227,7 +227,7 @@ export function parseArgs (argv: string[]): ParsedArgs {
     return { ok: false, error: 'Usage: --workspace <text[,text]>' };
   if (values.has('--hint') && hints.some((value) => !value))
     return { ok: false, error: 'Usage: --hint <code[,code]>' };
-  const validHints = new Set(['one-shot-run', 'possible-orphaned-chat', 'workspace-missing', 'forked', 'duplicate-content']);
+  const validHints = new Set(['deleted-in-client', 'one-shot-run', 'possible-orphaned-chat', 'workspace-missing', 'forked', 'duplicate-content']);
   if (values.has('--hint') && hints.some((value) => !validHints.has(value)))
     return { ok: false, error: `Unknown --hint value. Valid values: ${[...validHints].join(', ')}.` };
 

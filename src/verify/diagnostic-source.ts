@@ -112,10 +112,8 @@ export function sdkDiagnosticSchemaRecords (
     if (!unsupported.has(event.type))
       continue;
     const issues = unsupportedIssues(event, usage);
-    selections.push({
-      event,
-      issues: issues.length ? issues : ['reviewed SDK event type has an unsupported payload variant'],
-    });
+    if (issues.length)
+      selections.push({ event, issues });
   }
   return sdkSchemaDiagnosticRecords(events, selections);
 }

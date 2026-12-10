@@ -70,6 +70,22 @@ test('SDK diagnostics recompute unsupported payload reasons and keep unknown eve
   assert.deepEqual(records.map((record) => record.locator), ['line 1', 'line 2']);
 });
 
+test('SDK diagnostics skip clean records that share an event type with one changed variant', () => {
+  const clean = event(1, 'instruction.update', {
+    authority: 'user', lifetime: 'session', boundary: 'workspace', fallback: 'none',
+    name: 'instruction', content: 'content', postInitial: true,
+  });
+  const changed = event(2, 'instruction.update', {
+    ...clean.data,
+    surprise: true,
+  });
+  const records = sdkDiagnosticSchemaRecords([clean, changed],
+    census([['instruction.update:unsupported', 1]]));
+  assert.equal(records.length, 1);
+  assert.equal(records[0]!.line, 2);
+  assert.ok(records[0]!.issues.some((issue) => issue.includes('surprise')));
+});
+
 test('unsupported usage receipts keep the failing field in diagnostic records', () => {
   const receipt = event(9, 'session.usage_record', {
     usage: {

@@ -290,12 +290,16 @@ export function selectListingSessions (
   const scanGroup = (group: ConversationGroup) => group.occurrences.some((row) => row.route === 'sdk-folder-scan');
   const oneShotGroup = (group: ConversationGroup) => group.visibility.status === 'hidden'
     && group.visibility.reason === 'uncatalogued-one-shot';
+  const hintValues = lowerValues(options.hints);
+  const requestedHintGroup = (group: ConversationGroup) => group.occurrences.some((row) =>
+    row.cleanupHints?.some((hint) => hintValues.has(hint.code)));
   const visibilityPool = options.uncatalogued === 'only'
     ? groups.filter(scanGroup)
     : options.showIgnored
       ? groups
       : groups.filter((group) => group.visibility.status === 'included'
-        || ((options.uncatalogued === 'include' || Boolean(options.hints?.length)) && oneShotGroup(group)));
+        || (options.uncatalogued === 'include' && oneShotGroup(group))
+        || (hintValues.size > 0 && requestedHintGroup(group)));
   const childConversations = visibilityPool.filter((group) => sessionType(group.representative) === 'sub-agent').length;
   const pool = options.subagents ? visibilityPool : visibilityPool.filter((group) => sessionType(group.representative) !== 'sub-agent');
   const needle = options.find?.trim().toLocaleLowerCase() ?? '';

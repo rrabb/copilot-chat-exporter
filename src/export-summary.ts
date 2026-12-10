@@ -19,6 +19,7 @@ export interface ExportSummaryOptions {
   outputPath: string;
   outputSize: number;
   verificationFailed?: boolean;
+  provider?: 'local' | 'sdk';
 }
 
 export interface ExportSummary {
@@ -33,6 +34,7 @@ export interface ExportSummary {
   turns: number;
   toolCalls: number;
   reasoningThoughts: number;
+  unreadableReasoning?: number;
   resources: number;
   outputPath: string;
   outputBytes: number;
@@ -50,6 +52,9 @@ export function buildExportSummary (options: ExportSummaryOptions): ExportSummar
   ) || firstTimestamp;
   const toolCallCount = session.turns.reduce((sum, turn) => sum + turn.toolNodes.length, 0);
   const thoughtCount = session.turns.reduce((sum, turn) => sum + turn.reasoning.length, 0);
+  const unreadableReasoning = options.provider === 'sdk'
+    ? session.turns.reduce((sum, turn) => sum + (turn.scalar.opaqueReasoningBlocks ?? 0), 0)
+    : undefined;
   const title = session.title || '(untitled)';
   const firstPromptDefault = defaultSessionTitle(firstPrompt);
   const customTitle = session.customTitle && session.customTitle !== title ? session.customTitle : null;
@@ -62,7 +67,7 @@ export function buildExportSummary (options: ExportSummaryOptions): ExportSummar
     sessionId, title, customTitle, defaultTitle,
     firstPrompt: promptPreview(firstPrompt), lastPrompt: promptPreview(lastPrompt),
     startedAt: localCompactTimestamp(firstTimestamp), endedAt: localCompactTimestamp(lastTimestamp),
-    turns: session.turns.length, toolCalls: toolCallCount, reasoningThoughts: thoughtCount,
+    turns: session.turns.length, toolCalls: toolCallCount, reasoningThoughts: thoughtCount, unreadableReasoning,
     resources: resourceCount, outputPath, outputBytes: outputSize,
     verificationFailed: options.verificationFailed === true,
   };

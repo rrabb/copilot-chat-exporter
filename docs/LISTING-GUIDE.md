@@ -35,6 +35,7 @@ If the list is empty or misses VS Code chats, point the tool at your VS Code dat
 | See which projects I chat in most | `node src/cli.ts --list --past 30d --group-by workspace` |
 | See only Copilot app chats | `node src/cli.ts --list --client copilot-app` |
 | Include likely automated SDK one-shot runs | `node src/cli.ts --list --uncatalogued` |
+| See chats deleted in VS Code | `node src/cli.ts --list --hint deleted-in-client` |
 | See only SDK folders missing from every catalog | `node src/cli.ts --list --uncatalogued only` |
 | Find chats with missing recorded workspaces | `node src/cli.ts --list --hint workspace-missing` |
 | Find the biggest chats | `node src/cli.ts --list --sort size --limit 10` |
@@ -63,7 +64,8 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 | | `--workspace <text>` | Matches part of the folder, repository, project or branch name. Commas mean "any of these". |
 | | `--find <text>` | Searches the title, ID, selector, client, workspace, and first and last prompts. Prompts in the middle aren't searched. |
 | Recovery | `--uncatalogued` | Includes hidden uncatalogued SDK folders with 0-2 recorded user prompts. A folder with a recorded VS Code client marker stays visible by default. Add `only` to limit the whole list to uncatalogued folders. |
-| Cleanup | `--hint <code>` | Repeat the flag or use commas. Codes: `one-shot-run`, `possible-orphaned-chat`, `workspace-missing`, `forked`, `duplicate-content`. |
+| | `--show-ignored` | Shows all rows hidden by default, including chats tombstoned in the Agent Host V2 catalog. |
+| Cleanup | `--hint <code>` | Repeat the flag or use commas. Codes: `deleted-in-client`, `one-shot-run`, `possible-orphaned-chat`, `workspace-missing`, `forked`, `duplicate-content`. |
 | Size | `--min-size`, `--max-size` | Plain bytes or `KB`, `MB`, `GB` (all 1024-based, so `1MB` is 1,048,576 bytes). |
 | State | `--exportable`, `--not-exportable` | Whether the tool can export the chat today. |
 | | `--archived`, `--active` | Only chats with a recorded archive state. See the limitations. |
@@ -82,7 +84,7 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 - **`?`** means unknown, not zero.
 - **Sub-agents** are hidden by default. Exporting a parent chat includes its sub-agents. Add `--subagents` to list them as rows.
 - **Uncatalogued SDK folders** have the factual label `Uncatalogued SDK folder`. Folders with 3 or more recorded user prompts appear by default. Rows with 0-2 prompts are hidden in the terminal and collapsed in HTML when no recorded client marker starts with `vscode`. This likely-automated label is an inference, not proof. Short folders recorded by a VS Code client stay visible with `possible-orphaned-chat`, which is also only an inference. `--uncatalogued` includes them in terminal, JSON and CSV output.
-- **Cleanup hints** are explicit evidence. `one-shot-run` and `possible-orphaned-chat` are inferred. `workspace-missing`, `forked` and `duplicate-content` use recorded paths, counts or exact SHA-256 values. Unknown isn't treated as zero.
+- **Cleanup hints** are explicit evidence. `deleted-in-client` records that the Agent Host V2 catalog tombstoned the chat. `one-shot-run` and `possible-orphaned-chat` are inferred. `workspace-missing`, `forked` and `duplicate-content` use recorded paths, counts or exact SHA-256 values. Unknown isn't treated as zero.
 - **SDK folder export** uses the row's `sdk-folder:/<sessionId>` selector or its unique short ID. The existing SDK export path validates the copied log again before export.
 - **The HTML reports** have search boxes and dropdowns, including Workspace, that work together. The detailed report adds per-chat evidence, charts and storage details.
 
@@ -134,6 +136,7 @@ These are known today. Items with a work-item number are tracked for a fix.
 | ⚠️ The Copilot app reader expects one database version | If an app update changes its database, app-only chats drop out of the list and the tool prints a warning. Chats with their own event logs still appear. |
 | ℹ️ SDK-folder discovery is bounded | The scan checks only immediate child folders under the resolved Copilot home. It does not follow symlinks. A row requires a matching `session.start` ID and a matching `workspace.yaml` ID when that file records one. Folders without `events.jsonl` are counted, not listed. |
 | ℹ️ Catalogued and uncatalogued are factual states | A folder is uncatalogued when no checked VS Code, Agent Host, CLI or app catalog row supplied that SDK session ID. The local files do not prove that a folder is orphaned or historical. |
+| ℹ️ Agent Host V2 authority is per session | For each session, `session_chat_catalogs.authority_version` picks either `chats_v2` or the legacy `session_chats` projection. The exporter doesn't merge the row sets. Private child chats can lack provider data without a warning. |
 
 ### Reports and privacy
 
