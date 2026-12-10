@@ -460,3 +460,20 @@ No user chat data was changed.
 | Leftover `chatEditingSessions` (357 folders, 167,142,583 bytes) | Time-boxed spike after Phase 1. Report-only. Drop it if the private format looks risky. |
 
 Build Phases 1-3 now.
+
+## Implementation 261210
+
+Phases 1-3 now share one `CleanupReview` model. The model keeps category membership, evidence, hidden reasons, age, measured bytes, byte basis and byte composition on one distinct candidate.
+
+| Area | Implementation |
+| --- | --- |
+| CLI | `--review-cleanup` is a listing mode. It includes hidden and uncatalogued rows automatically. It rejects `--hint`, `--group-by` and compressed HTML. |
+| Categories | The review includes uncatalogued, one-shot, possible orphan, missing workspace, duplicate content, hidden reasons, empty SDK folders and logs at least 20 MiB. |
+| Totals | Category counts and bytes overlap. The distinct summary removes repeated physical paths. Reclaimable bytes are never reported. |
+| Empty SDK folders | A folder without `events.jsonl` becomes a candidate with recursive regular-file count and bytes. Symlinks aren't followed. A changed or unreadable folder keeps bytes unknown. |
+| Parent bytes | A main SDK row now uses the complete event-log length for listing size and `--min-size`. Separate fields report the main remainder and scoped sub-agent record bytes. |
+| Workspace bytes | Uncatalogued SDK candidates report recursive folder bytes and file count when the scan was stable. Other candidate types keep this field unknown instead of guessing. |
+| Output | Text and HTML group by category. JSON and CSV emit one row per candidate. `--report-dir` writes the existing bundle plus category membership files. |
+| Safety | The mode only reads native sources. Existing report-directory guards still reject native-store destinations. No delete path exists. |
+
+Deviation from the phase table: age filters were not added. The approved decision requires age as an output field only. Byte composition is shown in review text, HTML and machine output. A compressed cleanup report was rejected rather than forcing the detailed compression format onto a different HTML report.
