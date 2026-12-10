@@ -11,7 +11,7 @@ export const LISTING_CSV_COLUMNS = [
   'selector', 'itemId', 'chatId', 'sdkSessionId', 'title', 'client', 'kind', 'storage', 'route',
   'execution', 'workspace', 'created', 'updated', 'dateBasis', 'sizeBytes', 'turns', 'exportable',
   'unavailableReason', 'archived', 'sdkEventLogBytes', 'cleanupHints', 'recordedClient',
-  'recordedLastClient', 'stateLabel',
+  'recordedLastClient', 'stateLabel', 'mainBytes', 'subagentBytes', 'subagentScopes',
 ] as const;
 
 export interface ListingConversationOutput {
@@ -39,6 +39,9 @@ export interface ListingConversationOutput {
   recordedClient: string | null;
   recordedLastClient: string | null;
   stateLabel: string | null;
+  mainBytes: number | null;
+  subagentBytes: number | null;
+  subagentScopes: number;
 }
 
 function iso (timestamp: number | null): string | null {
@@ -103,6 +106,9 @@ export function listingConversationOutputs (
       recordedClient: rich.recordedClient.value,
       recordedLastClient: rich.recordedLastClient.value,
       stateLabel: rich.stateLabel.value,
+      mainBytes: selection.sizes.get(group.key)?.mainBytes ?? null,
+      subagentBytes: selection.sizes.get(group.key)?.subagentBytes ?? null,
+      subagentScopes: selection.sizes.get(group.key)?.subagentScopes ?? 0,
     };
   });
 }
@@ -130,6 +136,7 @@ export function listingScopeObject (selection: ListingSelection, options: Sessio
       find: options.find ?? null,
       showIgnored: options.showIgnored ?? false,
       subagents: options.subagents ?? false,
+      reviewCleanup: options.reviewCleanup ?? false,
     },
     counts: {
       inventoryOccurrences: selection.inventoryOccurrences,

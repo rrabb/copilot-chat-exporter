@@ -26,6 +26,15 @@ test('an unknown option is refused, not treated as an output path', () => {
   assert.match(err(['session-id', '--unknown-flag']), /Unknown option '--unknown-flag'/);
 });
 
+test('--review-cleanup is a listing mode and rejects conflicting selectors', () => {
+  assert.equal(ok(['--review-cleanup', '--format', 'json']).reviewCleanup, true);
+  assert.equal(ok(['--review-cleanup', 'one-shot-run']).reviewCleanupCategory, 'one-shot-run');
+  assert.match(err(['--review-cleanup', 'missing-category']), /Valid values: .*large-review-only/u);
+  assert.match(err(['--review-cleanup', '--hint', 'one-shot-run']), /cannot be combined with --hint/u);
+  assert.match(err(['--review-cleanup', '--group-by', 'workspace']), /groups by category/u);
+  assert.match(err(['--review-cleanup', 'session-id']), /Unknown --review-cleanup category/u);
+});
+
 test('a near-miss of a real flag is refused rather than silently ignored', () => {
   for (const typo of ['--verify-strict', '--stict', '--outdir', '--golden-check'])
     assert.match(err([typo]), /Unknown option/);
@@ -65,6 +74,8 @@ test('no arguments is valid: it means listing, never implicit export', () => {
   assert.deepEqual(options, {
     help: false,
     list: true,
+    reviewCleanup: false,
+    reviewCleanupCategory: null,
     info: false,
     full: false,
     showIgnored: false,

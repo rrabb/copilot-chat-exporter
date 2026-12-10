@@ -40,6 +40,7 @@ If the list is empty or misses VS Code chats, point the tool at your VS Code dat
 | Find chats with missing recorded workspaces | `node src/cli.ts --list --hint workspace-missing` |
 | Find the biggest chats | `node src/cli.ts --list --sort size --limit 10` |
 | Find chats over 20 MB | `node src/cli.ts --list --min-size 20MB` |
+| Review likely cleanup candidates | `node src/cli.ts --review-cleanup --no-html` |
 | See chats I can't export yet, and why | `node src/cli.ts --list --not-exportable` |
 | Look at one chat before exporting | `node src/cli.ts --info <ID/PREFIX> --full` |
 | Export an app-only chat | `node src/cli.ts copilot-app:/<itemId> temp-tool-output\app-chat.md` |
@@ -66,6 +67,7 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 | Recovery | `--uncatalogued` | Includes hidden uncatalogued SDK folders with 0-2 recorded user prompts. A folder with a recorded VS Code client marker stays visible by default. Add `only` to limit the whole list to uncatalogued folders. |
 | | `--show-ignored` | Shows all rows hidden by default, including chats tombstoned in the Agent Host V2 catalog. |
 | Cleanup | `--hint <code>` | Repeat the flag or use commas. Codes: `deleted-in-client`, `one-shot-run`, `possible-orphaned-chat`, `workspace-missing`, `forked`, `duplicate-content`. |
+| | `--review-cleanup [category]` | Summarizes all cleanup categories, or lists rows for one category code. It includes hidden and uncatalogued rows. It doesn't delete anything. |
 | Size | `--min-size`, `--max-size` | Plain bytes or `KB`, `MB`, `GB` (all 1024-based, so `1MB` is 1,048,576 bytes). |
 | State | `--exportable`, `--not-exportable` | Whether the tool can export the chat today. |
 | | `--archived`, `--active` | Only chats with a recorded archive state. See the limitations. |
@@ -89,6 +91,18 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 - **The HTML reports** have search boxes and dropdowns, including Workspace, that work together. The detailed report adds per-chat evidence, charts and storage details.
 
 `sdkEventLogBytes` means the measured `events.jsonl` file size. It is not a recursive SDK folder size.
+
+## Review cleanup candidates
+
+Run `node src/cli.ts --review-cleanup --no-html` for a compact summary in three groups: files on disk, index entries only and review-only large chats. Zero-count categories appear once in `Nothing found:`. Add a category code, for example `--review-cleanup one-shot-run`, to see that category's rows. Invalid codes print the accepted list. `--help` lists every category code.
+
+The `large-review-only` category uses a 20 MiB threshold and appears as `Large chats (20mb or more)`. It sits in the review-only group because size alone isn't a cleanup signal. Other category totals overlap. Use the distinct cleanup total instead of adding them. Bytes are measured source bytes, not disk space that removal would free. Unknown terminal sizes show `?`. A measured zero-byte source shows `0b`. The drill-in table keeps the byte basis beside each size.
+
+Terminal dates use `MMDD` with one header year when all shown rows share a year. Other rows use `YYMMDD`. Terminal sizes use `b`, `kb`, `mb` and `gb` with a 1024 basis. Summary and drill-in tables align numbers, shorten long descriptions and dim every other row on a TTY. The tool writes no ANSI codes when output is piped or `NO_COLOR` is set. JSON and CSV keep raw integer bytes and ISO dates. `--report-dir` keeps every candidate and every category, even when the terminal command names one category.
+
+The age column helps you compare candidates. Age alone is not a cleanup signal. SDK parent rows use the complete `events.jsonl` size. Separate `mainBytes` and `subagentBytes` fields explain the composition. Sub-agent records stay inside the parent log.
+
+The command never deletes or modifies chat data. It doesn't follow symlinks. Deletion remains a separate feature.
 
 Run `--no-cache` to compare a listing without cache reads or writes. Run `--clear-cache` to rebuild it. The cache lives under the configured `CCE_CACHE_DIR` in `listing-cache/` and contains no prompt, response or title text.
 
@@ -115,7 +129,7 @@ These are known today. Items with a work-item number are tracked for a fix.
 
 | Caveat | What it means for you |
 | --- | --- |
-| ⚠️ Sizes aren't disk usage | Size counts the chat's own log records. It leaves out shared files, editing history and other side data. Don't add sizes together to estimate disk space you could free. |
+| ⚠️ Sizes aren't disk usage | Listing size counts each source log. It can leave out shared files, editing history and other side data. Cleanup review also names recursive SDK folder bytes when it measured them safely. Don't add category totals to estimate space you could free. |
 | ℹ️ Some sizes are partial | If only part of a chat could be measured, its known part is used and the banner counts it as incomplete. |
 | ℹ️ `--group-by` runs after `--limit` | `--limit 50 --group-by workspace` summarizes those 50 chats, not your whole history. Leave out `--limit` to group everything. |
 | ℹ️ A chat found in several places counts once | It's listed under the app of the copy chosen to represent it, for example Agent Host instead of Copilot app. |
@@ -134,7 +148,7 @@ These are known today. Items with a work-item number are tracked for a fix.
 | Caveat | What it means for you |
 | --- | --- |
 | ⚠️ The Copilot app reader expects one database version | If an app update changes its database, app-only chats drop out of the list and the tool prints a warning. Chats with their own event logs still appear. |
-| ℹ️ SDK-folder discovery is bounded | The scan checks only immediate child folders under the resolved Copilot home. It does not follow symlinks. A row requires a matching `session.start` ID and a matching `workspace.yaml` ID when that file records one. Folders without `events.jsonl` are counted, not listed. |
+| ℹ️ SDK-folder discovery is bounded | The scan checks only immediate child folders under the resolved Copilot home. It doesn't follow symlinks. A row requires a matching `session.start` ID and a matching `workspace.yaml` ID when that file records one. Cleanup review lists folders without `events.jsonl`. The normal listing still reports only the count. |
 | ℹ️ Catalogued and uncatalogued are factual states | A folder is uncatalogued when no checked VS Code, Agent Host, CLI or app catalog row supplied that SDK session ID. The local files do not prove that a folder is orphaned or historical. |
 | ℹ️ Agent Host V2 authority is per session | For each session, `session_chat_catalogs.authority_version` picks either `chats_v2` or the legacy `session_chats` projection. The exporter doesn't merge the row sets. Private child chats can lack provider data without a warning. |
 

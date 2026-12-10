@@ -171,6 +171,9 @@ export interface SessionOccurrence {
   cleanupHints?: ListingCleanupHint[];
   /** Exact events.jsonl file bytes measured during a direct SDK-folder scan. */
   sdkEventLogBytes?: number;
+  /** Recursive regular-file bytes in the same SDK folder, when the scan was stable. */
+  sdkFolderBytes?: number | null;
+  sdkFolderFileCount?: number | null;
   sdkFolder?: SdkFolderMetadata;
   /** Compact, redaction-ready values captured during inventory parsing. */
   listingPrompts?: {

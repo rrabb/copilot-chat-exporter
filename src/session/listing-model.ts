@@ -4,6 +4,7 @@ import { isChildScopeKey } from './sources.ts';
 import { formatLocalListingDate } from './listing-preview.ts';
 
 export interface SessionListingOptions {
+  reviewCleanup?: boolean;
   showIgnored?: boolean;
   last25?: boolean;
   fullIds?: boolean;

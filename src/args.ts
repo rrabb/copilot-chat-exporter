@@ -10,6 +10,8 @@ import { parseListingByteSize } from './session/listing-size.ts';
 export interface CliOptions {
   help: boolean;
   list: boolean;
+  reviewCleanup: boolean;
+  reviewCleanupCategory: typeof REVIEW_CLEANUP_CATEGORIES[number] | null;
   info: boolean;
   full: boolean;
   showIgnored: boolean;
@@ -117,15 +119,47 @@ const VALUE_FLAGS: Record<string, string> = {
 
 const ACTION_FLAGS = ['--golden', '--snapshot'] as const;
 const ACTIONS = new Set(['check', 'update']);
+export const REVIEW_CLEANUP_CATEGORIES = [
+  'uncatalogued-sdk-folder',
+  'one-shot-run',
+  'possible-orphaned-chat',
+  'workspace-missing',
+  'duplicate-content',
+  'confirmed-empty',
+  'fix-title',
+  'new-chat-unknown',
+  'deleted-in-client',
+  'ambiguous',
+  'superseded-placeholder',
+  'empty-sdk-folder',
+  'large-review-only',
+] as const;
 
 export function parseArgs (argv: string[]): ParsedArgs {
   const booleans = new Set<string>();
   const values = new Map<string, string>();
   const positionals: string[] = [];
   let uncatalogued: 'include' | 'only' | null = null;
+  let reviewCleanupCategory: typeof REVIEW_CLEANUP_CATEGORIES[number] | null = null;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === '--review-cleanup') {
+      if (booleans.has(arg))
+        return { ok: false, error: `Option '${arg}' was supplied more than once.` };
+      booleans.add(arg);
+      const category = argv[i + 1]?.toLowerCase();
+      if (category && !category.startsWith('--')) {
+        if (!REVIEW_CLEANUP_CATEGORIES.includes(category as typeof REVIEW_CLEANUP_CATEGORIES[number]))
+          return {
+            ok: false,
+            error: `Unknown --review-cleanup category '${category}'. Valid values: ${REVIEW_CLEANUP_CATEGORIES.join(', ')}.`,
+          };
+        reviewCleanupCategory = category as typeof REVIEW_CLEANUP_CATEGORIES[number];
+        i += 1;
+      }
+      continue;
+    }
     if (arg === '--uncatalogued') {
       if (uncatalogued !== null)
         return { ok: false, error: `Option '${arg}' was supplied more than once.` };
@@ -280,12 +314,19 @@ export function parseArgs (argv: string[]): ParsedArgs {
   if (booleans.has('--info') && booleans.has('--current') && positionals.length > 0)
     return { ok: false, error: '--info --current accepts no session positional.' };
   if ((booleans.has('--show-ignored') || booleans.has('--last25') || booleans.has('--full-ids')
+    || booleans.has('--review-cleanup')
     || booleans.has('--subagents') || values.has('--find') || values.has('--limit') || values.has('--since') || values.has('--until')
     || values.has('--past') || values.has('--date-field') || values.has('--sort') || values.has('--format') || values.has('--group-by')
     || booleans.has('--archived') || booleans.has('--active') || values.has('--client') || values.has('--kind') || values.has('--workspace') || values.has('--hint') || booleans.has('--uncatalogued')
     || values.has('--min-size') || values.has('--max-size') || booleans.has('--exportable') || booleans.has('--not-exportable')
     || booleans.has('--open') || booleans.has('--no-cache') || booleans.has('--clear-cache') || values.has('--report-dir') || booleans.has('--no-html') || booleans.has('--detailed') || booleans.has('--compressed') || values.has('--compression') || values.has('--html-output')) && !listRequested)
     return { ok: false, error: 'Listing options are available only when listing sessions.' };
+  if (booleans.has('--review-cleanup') && values.has('--hint'))
+    return { ok: false, error: '--review-cleanup cannot be combined with --hint. Review all categories together.' };
+  if (booleans.has('--review-cleanup') && values.has('--group-by'))
+    return { ok: false, error: '--review-cleanup groups by category and cannot be combined with --group-by.' };
+  if (booleans.has('--review-cleanup') && (booleans.has('--compressed') || values.has('--compression')))
+    return { ok: false, error: '--review-cleanup does not support compressed HTML.' };
   const compression = values.get('--compression');
   if (compression !== undefined && compression !== 'gzip' && compression !== 'brotli')
     return { ok: false, error: 'Usage: --compression gzip|brotli' };
@@ -330,6 +371,8 @@ export function parseArgs (argv: string[]): ParsedArgs {
     options: {
       help: booleans.has('--help'),
       list: listRequested,
+      reviewCleanup: booleans.has('--review-cleanup'),
+      reviewCleanupCategory,
       info: booleans.has('--info'),
       full: booleans.has('--full'),
       showIgnored: booleans.has('--show-ignored'),
@@ -397,6 +440,8 @@ export const CLI_LISTING_HELP = `Usage: copilot-chat-export <options>
 
 Listing:
   --list                         List sessions (the default with no action)
+  --review-cleanup [category]    Summarize cleanup candidates, or list one category
+  Review codes: ${REVIEW_CLEANUP_CATEGORIES.join(', ')}
   --limit N                      Keep the newest N matching conversations
   --last25                       Alias for --limit 25
   --since YYYY-MM-DD             Include from this local calendar day

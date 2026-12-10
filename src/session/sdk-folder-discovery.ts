@@ -23,10 +23,21 @@ export interface SdkFolderDiscoverySummary {
   malformedFolders: number;
   symlinkFolders: number;
 }
+export interface SdkNoEventFolder {
+  sessionId: string;
+  path: string;
+  updatedTimestamp: number;
+  bytes: number | null;
+  files: number;
+  skippedSymlinks: number;
+  changed: boolean;
+  diagnostics: InventoryDiagnostic[];
+}
 export interface SdkFolderDiscovery {
   occurrences: SessionOccurrence[];
   diagnostics: InventoryDiagnostic[];
   summary: SdkFolderDiscoverySummary;
+  noEventFolders: SdkNoEventFolder[];
 }
 
 function missingPath (error: unknown): boolean {
@@ -61,6 +72,73 @@ function yamlValues (raw: string): Map<string, string[]> {
 function one (values: Map<string, string[]>, key: string): string | null {
   const entries = values.get(key) ?? [];
   return entries.length === 1 && entries[0] ? entries[0] : null;
+}
+async function measureFolder (folder: string): Promise<{
+  bytes: number; files: number; skippedSymlinks: number; changed: boolean; diagnostics: InventoryDiagnostic[];
+}> {
+  const diagnostics: InventoryDiagnostic[] = [];
+  const stamps = new Map<string, { size: number; mtime: number; kind: 'file' | 'directory' }>();
+  let bytes = 0;
+  let files = 0;
+  let skippedSymlinks = 0;
+  const walk = async (current: string): Promise<void> => {
+    const before = await fs.lstat(current);
+    stamps.set(current, {
+      size: before.size,
+      mtime: before.mtimeMs,
+      kind: before.isDirectory() ? 'directory' : 'file',
+    });
+    for (const entry of (await fs.readdir(current, { withFileTypes: true }))
+      .sort((left, right) => left.name.localeCompare(right.name))) {
+      const child = path.join(current, entry.name);
+      if (entry.isSymbolicLink()) {
+        skippedSymlinks += 1;
+        diagnostics.push({
+          path: child, category: 'invalid-data', description: 'SDK folder symlink was not followed; recursive bytes are unknown.',
+        });
+      } else if (entry.isDirectory()) {
+        await walk(child);
+      } else if (entry.isFile()) {
+        const stat = await fs.lstat(child);
+        stamps.set(child, { size: stat.size, mtime: stat.mtimeMs, kind: 'file' });
+        bytes += stat.size;
+        files += 1;
+      }
+    }
+  };
+  await walk(folder);
+  let changed = false;
+  for (const [item, stamp] of stamps) {
+    const after = await fs.lstat(item);
+    if (after.isSymbolicLink() || after.size !== stamp.size || after.mtimeMs !== stamp.mtime
+      || (stamp.kind === 'directory' ? !after.isDirectory() : !after.isFile())) {
+      changed = true;
+      break;
+    }
+  }
+  if (changed) {
+    diagnostics.push({
+      path: folder, category: 'invalid-data',
+      description: 'SDK folder changed during recursive measurement; bytes are unknown.',
+    });
+  }
+  return { bytes, files, skippedSymlinks, changed, diagnostics };
+}
+async function safeMeasureFolder (folder: string) {
+  try {
+    return await measureFolder(folder);
+  } catch (error) {
+    return {
+      bytes: 0,
+      files: 0,
+      skippedSymlinks: 0,
+      changed: true,
+      diagnostics: [{
+        path: folder, category: 'unreadable' as const,
+        description: `Cannot measure SDK folder: ${describeError(error)}`,
+      }],
+    };
+  }
 }
 function normalizedClient (value: string | null): SessionClient | null {
   if (value === 'github/cli') return 'copilot-cli';
@@ -209,6 +287,7 @@ export async function discoverUncataloguedSdkFolders (
   const scopeRoot = path.join(home, 'session-state');
   const diagnostics: InventoryDiagnostic[] = [];
   const occurrences: SessionOccurrence[] = [];
+  const noEventFolders: SdkNoEventFolder[] = [];
   const summary: SdkFolderDiscoverySummary = {
     foldersScanned: 0, eventFolders: 0, uncataloguedFolders: 0, uncataloguedOneShotRuns: 0,
     uncataloguedOneShotBytes: 0, uncataloguedVisibleRuns: 0, emptyFolders: 0, malformedFolders: 0, symlinkFolders: 0,
@@ -219,13 +298,13 @@ export async function discoverUncataloguedSdkFolders (
   } catch (error) {
     return { occurrences, diagnostics: missingPath(error) ? diagnostics : [{
       path: scopeRoot, category: 'unreadable', description: describeError(error), affectsCandidateDiscovery: true,
-    }], summary };
+    }], summary, noEventFolders };
   }
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory())
     return { occurrences, diagnostics: [{
       path: scopeRoot, category: 'invalid-data', description: 'session-state is a symbolic link or not a directory; folder scanning refused it.',
       affectsCandidateDiscovery: true,
-    }], summary };
+    }], summary, noEventFolders };
   const represented = new Set(existing.flatMap((row) => row.backing.status === 'verified'
     && row.backing.source.kind === 'sdk-events' && row.backing.source.scope.kind === 'main'
     ? [row.backing.source.sessionId] : []));
@@ -234,7 +313,7 @@ export async function discoverUncataloguedSdkFolders (
     entries = await fs.readdir(scopeRoot, { withFileTypes: true });
   } catch (error) {
     diagnostics.push({ path: scopeRoot, category: 'unreadable', description: describeError(error), affectsCandidateDiscovery: true });
-    return { occurrences, diagnostics, summary };
+    return { occurrences, diagnostics, summary, noEventFolders };
   }
   const resolver = createProviderSourceResolver(options);
   for (const entry of entries.filter((item) => item.isDirectory() || item.isSymbolicLink()).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -256,6 +335,19 @@ export async function discoverUncataloguedSdkFolders (
     } catch (error) {
       if (missingPath(error)) {
         summary.emptyFolders += 1;
+        const folderStat = await fs.lstat(directory);
+        const measured = await safeMeasureFolder(directory);
+        diagnostics.push(...measured.diagnostics);
+        noEventFolders.push({
+          sessionId: entry.name,
+          path: directory,
+          updatedTimestamp: folderStat.mtimeMs,
+          bytes: measured.skippedSymlinks || measured.changed ? null : measured.bytes,
+          files: measured.files,
+          skippedSymlinks: measured.skippedSymlinks,
+          changed: measured.changed,
+          diagnostics: measured.diagnostics,
+        });
         continue;
       }
       summary.malformedFolders += 1;
@@ -346,6 +438,11 @@ export async function discoverUncataloguedSdkFolders (
       lastUsedByClient: normalizedClient(workspace.metadata.lastClientName),
       cleanupHints: hints, sdkEventLogBytes: eventStat.size, sdkFolder: workspace.metadata,
     };
+    const measured = await safeMeasureFolder(directory);
+    diagnostics.push(...measured.diagnostics);
+    row.diagnostics.push(...measured.diagnostics);
+    row.sdkFolderBytes = measured.skippedSymlinks || measured.changed ? null : measured.bytes;
+    row.sdkFolderFileCount = measured.files;
     if (isUncataloguedOneShot(row))
       row.visibility = { status: 'hidden', reason: 'uncatalogued-one-shot' };
     else if (confirmedEmpty && !hasRecordedVscodeClient(workspace.metadata))
@@ -360,5 +457,5 @@ export async function discoverUncataloguedSdkFolders (
     }
   }
   applyCleanupHints(occurrences);
-  return { occurrences, diagnostics, summary };
+  return { occurrences, diagnostics, summary, noEventFolders };
 }

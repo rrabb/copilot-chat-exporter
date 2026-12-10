@@ -8,8 +8,8 @@ import { listingConversationExportability, listingScopeBanner, selectListingSess
 import type { ListingSelection } from './listing-selection.ts';
 import { formatListingByteSize } from './listing-size.ts';
 
-const DIM = '\u001b[2m';
-const UNDIM = '\u001b[22m';
+export const DIM = '\u001b[2m';
+export const UNDIM = '\u001b[22m';
 // Longer selectors (exact paths, qualified SDK keys) move to a numbered note under the table.
 const ID_CAP = 36;
 const TITLE_CAP = 90;
