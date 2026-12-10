@@ -6,7 +6,7 @@ On 261204, the exporter couldn't select one live GitHub Copilot app chat by its 
 
 Research on 261207 found the missing mapping in the app's local `data.db`. The app records this chat as a local `general_chat`, with a workspace linked to a worktree. Its app session ID matches the SDK folder and `session.start` ID.
 
-Work tree progress as of 261208: 4 of 6 accepted (WI-090, WI-091, WI-092, WI-094). The missing app chat lists and exports. WI-095 phases 0-2 are accepted; cleanup fields remain.
+Work tree progress as of 261210: 5 of 6 accepted (WI-090, WI-091, WI-092, WI-093, WI-094). WI-098 (diagnostic report, under WI-076) was also accepted 261210. The missing app chat lists and exports. WI-095 is functionally complete; nice-to-have items remain.
 
 The failure happened **before export**, not while reading tool calls or checking Markdown. The only output was the HTML listing. Start with the [local case file](../temp-tool-output/261204-1255-wi089/case.md) for the exact IDs, Windows paths, commands and error messages. Git ignores that file. The report below also works without it.
 
