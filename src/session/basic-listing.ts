@@ -82,7 +82,10 @@ export function formatSessionListingHtml (
       && ((localCounts.get(session.sessionId) ?? 0) > 1 || suggestedSelector.endsWith('.jsonl'));
     const appOnly = session.route === 'app-catalog'
       && !group.occurrences.some((row) => row.selector);
-    const selector = appOnly ? '-' : session.route === 'sdk-folder-scan' ? session.selector ?? session.sessionId
+    const child = sessionType(session) === 'sub-agent';
+    const selector = appOnly || (child && (session.backing.status !== 'verified'
+      || session.backing.source.kind !== 'sdk-events' || session.backing.source.scope.kind !== 'subagent')) ? '-'
+      : session.route === 'sdk-folder-scan' ? session.selector ?? session.sessionId
       : options.fullIds || !UUID.test(session.sessionId)
       ? session.sessionId : suggestedSelector;
     const sourcePaths = isPathRequired

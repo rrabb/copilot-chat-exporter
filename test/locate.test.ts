@@ -31,6 +31,7 @@ test('looksLikeSessionArgument separates a session from an output path', () => {
   assert.equal(looksLikeSessionArgument(UUID.slice(0, 7)), false);
   assert.equal(looksLikeSessionArgument(`some/dir/${UUID}.jsonl`), true);
   assert.equal(looksLikeSessionArgument(`agent-host-copilotcli:/${UUID}#${UUID}`), true);
+  assert.equal(looksLikeSessionArgument(`agent-host-copilotcli:/${UUID}?subagentChatResource%3Dahp-chat%253A%252Fchild#child`), true);
   assert.equal(looksLikeSessionArgument(`copilotcli:/${UUID}`), true);
 
   assert.equal(looksLikeSessionArgument('C:/chat-exports/out.md'), false);

@@ -36,6 +36,16 @@ test('detailed report contains requested identification sections with static exe
   new Script(script);
   assert.throws(() => formatDetailedSessionListingHtml([], new Map(), {}, 'invalid'), /valid timestamp/);
 });
+test('detailed filters distinguish one workspace value from all project references', () => {
+  const html = formatDetailedSessionListingHtml([detailedOccurrence('one')], new Map(), {}, '2026-10-08T19:00:00Z');
+
+  assert.match(html, /Workspace value <select id="workspace"/u);
+  assert.match(html, /All workspace values/u);
+  assert.match(html, /One normalized workspace value per conversation/u);
+  assert.match(html, /Referenced project <select id="project"/u);
+  assert.match(html, /One chat can match several project references/u);
+  assert.match(html, /Multiple project references/u);
+});
 test('ignored groups retain full evidence, anchors are unique and multi-workspace Local selectors require exact paths', () => {
   const a = detailedOccurrence('11111111-1111-4111-8111-111111111111');
   const duplicate = { ...a, occurrenceId: 'duplicate', provenance: { ...a.provenance, workspaceStoragePath: 'C:\\other' } };

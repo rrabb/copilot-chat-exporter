@@ -96,9 +96,9 @@ The comparison, occurrence view and filtered-out cards are in the HTML but hidde
 
 The TOC uses a bold snapshot number and narrow title text. Its second line carries project/workspace, latest activity (`MMDD-HH:mm`), turns/reference context and an edit chip when available. Entries wrap rather than overlap. Following an internal link reveals the target and resets filters when necessary.
 
-Workspace filtering uses the normalized workspace metadata on each embedded conversation. Options are sorted by count, then name, and include `(no workspace)`. It combines with search, project and every other filter using AND logic.
+The Workspace value filter uses one normalized workspace value on each embedded conversation. Options are sorted by count, then name, and include `(no workspace)`. It combines with search, project references and every other filter using AND logic.
 
-Project filtering is inclusive: a multi-project conversation matches each associated project. Project-chart bars therefore are not additive. Multiple projects and no recorded project have explicit categories. Equal project names are disambiguated with more path context.
+The Referenced project filter is inclusive: a conversation with several references matches each associated project. Project-chart bars therefore are not additive. Multiple project references and no project reference have clear categories. Equal project names are disambiguated with more path context. The two filters serve different needs because one conversation can have one normalized workspace value and several recorded project references.
 
 ### Conversation card
 
