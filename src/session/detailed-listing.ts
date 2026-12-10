@@ -337,8 +337,11 @@ export function formatDetailedSessionListingHtml (
     const local = row.backing.status === 'verified' && row.backing.source.kind === 'local-journal';
     const exact = (workspaceCounts.get(row.sessionId) ?? 0) > 1;
     const sdkMain = row.backing.status === 'verified' && row.backing.source.kind === 'sdk-events' && row.backing.source.scope.kind === 'main';
+    const sdkChild = row.backing.status === 'verified' && row.backing.source.kind === 'sdk-events'
+      && row.backing.source.scope.kind === 'subagent';
     const appOnly = row.route === 'app-catalog' && !group.occurrences.some((item) => item.selector);
-    const selector = appOnly ? '-' : local && exact && row.backing.status === 'verified' ? row.backing.source.path
+    const selector = appOnly || (sdkChild && !row.selector) ? '-' : sdkChild ? row.sessionId
+      : local && exact && row.backing.status === 'verified' ? row.backing.source.path
       : sdkMain ? row.selector ?? row.sessionId : ids.get(group.key) ?? row.sessionId;
     const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
     const command = `copilot-chat-export ${quote(selector)} --user-data-root ${quote(row.provenance.userDataRoot)}`;

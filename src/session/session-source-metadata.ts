@@ -194,7 +194,7 @@ function deriveSessionSourceMetadata (row: SessionOccurrence): SessionSourceMeta
         confidence: 'verified' as const, sourceRoute: 'sdk-event-validation' as const,
         evidence: 'The qualified SDK key resolves to a header-validated backing.',
       }
-      : child && fullSdk
+      : child && fullSdk && row.selector
         ? {
           value: row.sessionId, confidence: 'verified' as const, sourceRoute: 'sdk-event-validation' as const,
           evidence: 'The exact child scope key resolves to its verified SDK backing.',
