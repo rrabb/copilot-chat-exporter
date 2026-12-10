@@ -477,3 +477,7 @@ Phases 1-3 now share one `CleanupReview` model. The model keeps category members
 | Safety | The mode only reads native sources. Existing report-directory guards still reject native-store destinations. No delete path exists. |
 
 Deviation from the phase table: age filters were not added. The approved decision requires age as an output field only. Byte composition is shown in review text, HTML and machine output. A compressed cleanup report was rejected rather than forcing the detailed compression format onto a different HTML report.
+
+## Acceptance 261210
+
+Accepted by the user 261210 and merged into `main`. Phases 4-6 are not built: the chat-editing scan moved to WI-101 and the cleanup script to WI-100. Deletion stays outside this tool.
