@@ -443,3 +443,20 @@ No user chat data was changed.
 - [VS Code chat editing state storage](https://github.com/microsoft/vscode/blob/main/src/vs/workbench/contrib/chat/browser/chatEditing/chatEditingSessionStorage.ts)
 - [Copilot Chat session worktree service](https://github.com/microsoft/vscode-copilot-chat/blob/main/src/extension/chatSessions/vscode-node/chatSessionWorktreeServiceImpl.ts)
 - Scratch evidence is git-ignored under `temp-tool-output\261210-wi099\`.
+
+## Decisions 261210
+
+| Question | Decision |
+| --- | --- |
+| Goal | A tidier listing first. Disk space is secondary. |
+| 1. Large-log threshold | 20 MiB default. An override flag can come later. |
+| 2. Hidden and uncatalogued rows | Include them all automatically. Sub-agents stay behind `--subagents`. |
+| 3. Age | An output column only, not a cleanup signal. |
+| 4. Bytes | Exact file bytes per row, with a stated byte basis. Never mix bases in one total. |
+| 5. Output | Reuse the `--report-dir` bundle. |
+| Sub-agent sizes | Option A. Show a per-chat size breakdown (main chat share and sub-agent share). Never offer to delete single sub-agents, because they live inside the parent's `events.jsonl`. |
+| Parent undercount | Fix it. On real data the parent row showed 16,658,917 bytes while its `events.jsonl` was 68,053,669 bytes; the 22 sub-agent rows held the rest. The default parent row must show the whole log size, with the sub-agent share in its own field. |
+| WI-095 workspace bytes | Moved into this item. |
+| Leftover `chatEditingSessions` (357 folders, 167,142,583 bytes) | Time-boxed spike after Phase 1. Report-only. Drop it if the private format looks risky. |
+
+Build Phases 1-3 now.
