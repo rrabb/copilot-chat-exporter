@@ -11,7 +11,7 @@ Part of WI-089, created because session discovery alone doesn't support finding 
 - Support cleanup decisions through size, availability, archive, duplicate and usage evidence.
 - Depends on [WI-090](WI-090-source-model-and-listing-terms.md).
 - Parent: [WI-089](WI-089-copilot-app-session-discovery.md).
-- Next step: approve the metadata fields and privacy limits, then implement.
+- Status 261210: functionally complete. The core goal is met. Nice-to-have items remain open. See [Status 261210](#status-261210).
 
 ## Original goal
 
@@ -112,6 +112,26 @@ A warm real-data run had 710 hits, 0 misses and 0 writes. Its JSON matched `--no
 - A log that grew since the last run is parsed again in full. Only active chats hit this.
 - Folder sizes and the app `data.db` aren't cached.
 
+## Status 261210
+
+**Functionally complete. Nice-to-have items remain.**
+
+The core goal is met: a user can find a chat, understand what it is and decide whether to keep, export or clean it up, without making a full export. What supports this:
+
+| Goal | Built |
+| --- | --- |
+| Find a chat | One shared metadata record for Local, Agent Host, CLI, app and uncatalogued SDK sources. `--find` searches title, first and last prompts and workspace. Filters for client, kind, dates, size, workspace, archive state and hints. |
+| Understand it | Title, prompt previews, workspace, models, created and updated dates, prompt counts and log bytes, each with a source and confidence. |
+| Decide about cleanup | Cleanup hints: `one-shot-run`, `possible-orphaned-chat`, `workspace-missing`, `forked`, `duplicate-content`. Uncatalogued folders found (WI-094). |
+| Stay fast | One read per log, and a numbers-only cache. A warm basic listing takes ~2-3 s instead of ~21 s. |
+
+**Remaining nice-to-have items** (keep WI-095 open for these; build them only when a real need appears):
+
+- [ ] Richer fields in the shared record: tool counts and tool failures, token usage, issue and pull request references, and file references.
+- [ ] Detailed HTML panel that shows every field with its evidence locator and confidence (Done when 2 and 6).
+- [ ] Caching for detailed mode: per-turn prompt offsets and usage numbers. Detailed mode still takes ~13.7 s warm.
+- [ ] Workspace bytes for cleanup rows, where safely known (Done when 9).
+- [ ] Focused fixtures for every source type: Local, Agent Host, CLI, app and direct file (Done when 13).
 ## References
 
 - [Approved identity model](notes/WI-089/copilot-session-storage-research-261207.md#approved-identity-model-261208)
