@@ -117,7 +117,9 @@ export async function snapshotSdkSelection (selection: SdkSelection): Promise<Sd
     copy.captureDirectory = directory;
     const log = await readSdkEvents(destination, selection.source.sessionId);
     let resolvedSource: SdkEventSource;
-    if (selection.source.provider === 'copilot-app') {
+    if (selection.source.provider === 'direct-path' && selection.occurrence.route === 'sdk-folder-scan') {
+      resolvedSource = selection.source;
+    } else if (selection.source.provider === 'copilot-app') {
       const home = copilotHomeOf(selection.source.path);
       await workspaceClientMetadata(home, selection.source.sessionId, true);
       const identityRows = await selectedMetadata(selection);
@@ -141,7 +143,8 @@ export async function snapshotSdkSelection (selection: SdkSelection): Promise<Sd
         `${problem.reason} Affected child remains unresolved; main scope is independently verified.`) };
     const capturedSelection = { occurrence: { ...selection.occurrence, backing: { status: 'verified' as const, source } }, source };
     const result = { directory, selection: capturedSelection, copy, files: [copy, ...(usage ? [usage] : [])] };
-    const index = readChatIndex(selection.occurrence.provenance.workspaceStoragePath).entries.get(selection.occurrence.sessionId);
+    const index = selection.occurrence.route === 'sdk-folder-scan' ? undefined
+      : readChatIndex(selection.occurrence.provenance.workspaceStoragePath).entries.get(selection.occurrence.sessionId);
     await fs.writeFile(path.join(directory, 'source-snapshot.json'), `${JSON.stringify({
       ...result, selectedIndex: index, identityRows: metadata, usage: usage ? 'selected rows' : 'source database absent',
     }, null, 2)}\n`);

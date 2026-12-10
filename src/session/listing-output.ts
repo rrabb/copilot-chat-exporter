@@ -4,11 +4,14 @@ import { listingConversationArchiveState, listingConversationExportability, list
 import type { ListingSelection } from './listing-selection.ts';
 import { formatListingByteSize } from './listing-size.ts';
 import { sessionSourceMetadata } from './session-source-metadata.ts';
+import { listingMetadataMap } from './listing-metadata.ts';
+import type { ListingCleanupHint } from './sources.ts';
 
 export const LISTING_CSV_COLUMNS = [
   'selector', 'itemId', 'chatId', 'sdkSessionId', 'title', 'client', 'kind', 'storage', 'route',
   'execution', 'workspace', 'created', 'updated', 'dateBasis', 'sizeBytes', 'turns', 'exportable',
-  'unavailableReason', 'archived',
+  'unavailableReason', 'archived', 'sdkEventLogBytes', 'cleanupHints', 'recordedClient',
+  'recordedLastClient', 'stateLabel',
 ] as const;
 
 export interface ListingConversationOutput {
@@ -31,6 +34,11 @@ export interface ListingConversationOutput {
   exportable: boolean;
   unavailableReason: string | null;
   archived: boolean | null;
+  sdkEventLogBytes: number | null;
+  cleanupHints: ListingCleanupHint[];
+  recordedClient: string | null;
+  recordedLastClient: string | null;
+  stateLabel: string | null;
 }
 
 function iso (timestamp: number | null): string | null {
@@ -56,6 +64,8 @@ function selectorFor (group: ConversationGroup, selection: ListingSelection, opt
     && !group.occurrences.some((row) => row.selector);
   if (appOnly)
     return '-';
+  if (group.representative.route === 'sdk-folder-scan')
+    return group.representative.selector ?? group.representative.sessionId;
   return options.fullIds ? group.representative.sessionId
     : selection.ids.get(group.key) ?? group.representative.sessionId;
 }
@@ -64,8 +74,10 @@ export function listingConversationOutputs (
   selection: ListingSelection,
   options: SessionListingOptions = {},
 ): ListingConversationOutput[] {
+  const metadata = listingMetadataMap(selection.selectedGroups, new Map());
   return selection.selectedGroups.map((group) => {
     const availability = listingConversationExportability(group);
+    const rich = metadata.get(group.key)!;
     return {
       selector: selectorFor(group, selection, options),
       itemId: normalized(group, 'itemId'),
@@ -86,6 +98,11 @@ export function listingConversationOutputs (
       exportable: availability.exportable,
       unavailableReason: availability.exportable ? null : redactText(availability.reason).text,
       archived: listingConversationArchiveState(group),
+      sdkEventLogBytes: rich.sdkEventLogBytes.value,
+      cleanupHints: rich.cleanupHints.value ?? [],
+      recordedClient: rich.recordedClient.value,
+      recordedLastClient: rich.recordedLastClient.value,
+      stateLabel: rich.stateLabel.value,
     };
   });
 }
@@ -104,6 +121,8 @@ export function listingScopeObject (selection: ListingSelection, options: Sessio
       clients: options.clients ?? [],
       kinds: options.kinds ?? [],
       workspaces: options.workspaces ?? [],
+      hints: options.hints ?? [],
+      uncatalogued: options.uncatalogued ?? null,
       minSize: options.minSize ?? null,
       maxSize: options.maxSize ?? null,
       exportable: options.exportable ?? null,
@@ -120,6 +139,9 @@ export function listingScopeObject (selection: ListingSelection, options: Sessio
       matchingConversations: selection.matchingConversations,
       selectedConversations: selection.selectedConversations,
       archiveUnknownExcluded: selection.archiveUnknownExcluded,
+      cleanupHintCounts: Object.fromEntries([...new Set(selection.selectedGroups.flatMap((group) => group.occurrences.flatMap((row) => row.cleanupHints?.map((hint) => hint.code) ?? [])))]
+        .map((code) => [code, selection.selectedGroups.filter((group) => group.occurrences.some((row) => row.cleanupHints?.some((hint) => hint.code === code))).length])),
+      sdkFolderDiscovery: options.sdkFolderDiscovery ?? null,
     },
     totals: {
       sizeBytes: selection.selectedSizeBytes,
@@ -140,8 +162,8 @@ export function formatListingJson (
   }, null, 2)}\n`;
 }
 
-function csvCell (value: string | number | boolean | null): string {
-  let text = value === null ? '' : String(value);
+function csvCell (value: unknown): string {
+  let text = value === null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
   if (/^[=+\-@]/u.test(text))
     text = `'${text}`;
   return /[",\r\n]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text;

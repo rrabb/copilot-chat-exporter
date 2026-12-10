@@ -82,6 +82,8 @@ test('no arguments is valid: it means listing, never implicit export', () => {
     clients: [],
     kinds: [],
     workspaces: [],
+    hints: [],
+    uncatalogued: null,
     minSize: null,
     maxSize: null,
     exportable: false,
@@ -399,4 +401,16 @@ test('--sdk-events is a direct-file export source', () => {
   assert.equal(verify.sdkEvents, 'raw-events.jsonl');
   assert.match(err(['--list', '--sdk-events', 'raw-events.jsonl']), /Choose one action/u);
   assert.match(err(['--sdk-events', 'raw-events.jsonl', 'one.md', 'two.md']), /one optional output/u);
+});
+
+
+test('uncatalogued and cleanup-hint listing filters use bounded values', () => {
+  assert.equal(ok(['--uncatalogued']).uncatalogued, 'include');
+  assert.equal(ok(['--uncatalogued', 'include']).uncatalogued, 'include');
+  assert.equal(ok(['--uncatalogued', 'only']).uncatalogued, 'only');
+  assert.deepEqual(ok(['--hint', 'one-shot-run,workspace-missing', '--hint', 'forked,possible-orphaned-chat']).hints,
+    ['one-shot-run', 'workspace-missing', 'forked', 'possible-orphaned-chat']);
+  assert.match(err(['--uncatalogued', 'all']), /--list does not accept a session|only|Listing options/u);
+  assert.match(err(['--hint', 'similar-title']), /Unknown --hint value/u);
+  assert.equal(parseArgs(['synthetic', '--uncatalogued']).ok, false);
 });

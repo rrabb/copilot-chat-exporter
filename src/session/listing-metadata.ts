@@ -1,4 +1,5 @@
 import type { ConversationGroup } from './listing-model.ts';
+import type { ListingCleanupHint } from './sources.ts';
 import type { ListingEvidence } from './listing-evidence-types.ts';
 import { previewListingPrompt, sdkListingPromptOverview } from './listing-preview.ts';
 import { redactText } from '../redaction.ts';
@@ -22,6 +23,11 @@ export interface ListingMetadata {
   lastEvent: ListingMetadataField<number>;
   turns: ListingMetadataField<number>;
   eventLogBytes: ListingMetadataField<number>;
+  sdkEventLogBytes: ListingMetadataField<number>;
+  cleanupHints: ListingMetadataField<ListingCleanupHint[]>;
+  recordedClient: ListingMetadataField<string>;
+  recordedLastClient: ListingMetadataField<string>;
+  stateLabel: ListingMetadataField<string>;
 }
 export type ListingMetadataMap = ReadonlyMap<string, ListingMetadata>;
 
@@ -67,6 +73,11 @@ export function listingMetadata (
   const updatedDate = scopedDates.at(-1);
   const created = creation?.timestamp ?? group.createdTimestamp;
   const updated = scopedDates.length ? Math.max(...scopedDates.map((item) => item.timestamp)) : group.activityTimestamp;
+  const hints = [...new Map(group.occurrences.flatMap((item) => item.cleanupHints ?? [])
+    .map((hint) => [`${hint.code}:${hint.evidence.join('|')}`, {
+      ...hint, text: redactText(hint.text).text, evidence: hint.evidence.map((value) => redactText(value).text),
+    }] as const)).values()];
+  const scanFolder = group.occurrences.find((item) => item.route === 'sdk-folder-scan');
   return {
     title: !title ? unknown() : row.titleSource === 'fallback' ? inferred(title, pathSource) : recorded(title, `listing.${row.titleSource}`),
     firstPrompt: first ? recorded(first, quick?.first?.source ?? pathSource) : unknown(),
@@ -81,6 +92,11 @@ export function listingMetadata (
     turns: data?.state === 'read' && !data.flags.includes('incomplete-prompt-evidence')
       ? recorded(turns.length, pathSource) : group.promptCount == null ? unknown() : inferred(group.promptCount, 'inventory.promptCount'),
     eventLogBytes: data?.bytes == null ? unknown() : recorded(data.bytes, pathSource),
+    sdkEventLogBytes: scanFolder?.sdkEventLogBytes == null ? unknown() : recorded(scanFolder.sdkEventLogBytes, `${scanFolder.route}:${scanFolder.backing.status === 'verified' ? scanFolder.backing.source.path : 'events.jsonl'}`),
+    cleanupHints: recorded(hints, 'listing.cleanup-hints'),
+    recordedClient: scanFolder?.sdkFolder?.clientName ? recorded(scanFolder.sdkFolder.clientName, 'sdk-folder-scan:workspace.yaml:client_name') : unknown(),
+    recordedLastClient: scanFolder?.sdkFolder?.lastClientName ? recorded(scanFolder.sdkFolder.lastClientName, 'sdk-folder-scan:workspace.yaml:last_client_name') : unknown(),
+    stateLabel: scanFolder ? recorded('uncatalogued SDK folder', 'sdk-folder-scan') : unknown(),
   };
 }
 

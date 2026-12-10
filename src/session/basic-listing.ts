@@ -26,6 +26,8 @@ function statusExplanation (group: ConversationGroup): string {
     return `Hidden by the default ${group.visibility.reason} filter.`;
   }
   const backing = session.backing;
+  if (session.route === 'sdk-folder-scan' && backing.status === 'verified')
+    return 'The SDK folder scan verified the events.jsonl session.start ID. No supported catalog row claimed this folder; the recorded client markers are evidence only.';
   if (backing.status !== 'verified') {
     return backing.status === 'unsupported'
       ? 'The index entry uses a provider key this exporter does not currently know how to resolve.'
@@ -51,6 +53,8 @@ export function formatSessionListingHtml (
   const metadata = listingMetadataMap(groups, evidence);
   const eligible = groups.filter((group) => group.visibility.status === 'included');
   const shown = selection.selectedGroups;
+  const mainShown = shown.filter((group) => !(group.visibility.status === 'hidden' && group.visibility.reason === 'uncatalogued-one-shot'));
+  const oneShotShown = shown.filter((group) => group.visibility.status === 'hidden' && group.visibility.reason === 'uncatalogued-one-shot');
   const ids = selection.ids;
   const localCounts = localWorkspaceCounts(groups);
   const statuses = new Map<string, number>();
@@ -76,7 +80,8 @@ export function formatSessionListingHtml (
       && ((localCounts.get(session.sessionId) ?? 0) > 1 || suggestedSelector.endsWith('.jsonl'));
     const appOnly = session.route === 'app-catalog'
       && !group.occurrences.some((row) => row.selector);
-    const selector = appOnly ? '-' : options.fullIds || !UUID.test(session.sessionId)
+    const selector = appOnly ? '-' : session.route === 'sdk-folder-scan' ? session.selector ?? session.sessionId
+      : options.fullIds || !UUID.test(session.sessionId)
       ? session.sessionId : suggestedSelector;
     const sourcePaths = isPathRequired
       ? group.occurrences.flatMap((item) => item.backing.status === 'verified' && item.backing.source.kind === 'local-journal'
@@ -109,7 +114,8 @@ export function formatSessionListingHtml (
     </tr>
     <tr class="source-detail-row" id="${detailsId}"><td colspan="7"><details class="row-details"><summary>Why / source: ${escapeHtml(title)}</summary><div class="source-panel"><div class="source-panel-heading"><h3>${escapeHtml(title)}</h3><button class="source-close" type="button" hidden>Close details</button></div>${details}</div></details></td></tr>`;
   }).join('\n');
-  const tableRows = renderRows(shown, 'sessions');
+  const tableRows = renderRows(mainShown, 'sessions');
+  const oneShotTableRows = renderRows(oneShotShown, 'uncatalogued-one-shot');
   const generated = new Date(generatedAt);
   if (!Number.isFinite(generated.getTime()))
     throw new Error('Listing report generatedAt must be a valid timestamp.');
@@ -152,6 +158,7 @@ export function formatSessionListingHtml (
 </section>
 <section class="panel"><h2>Find a session</h2><div class="controls"><label for="search">Search</label><input id="search" type="search" placeholder="Title, first prompt, workspace, ID, type, status"><label for="type-filter">Type</label><select id="type-filter"><option value="">All types</option>${typeOptions.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(typeLabel(type))}</option>`).join('')}</select><label for="status-filter">Status</label><select id="status-filter"><option value="">All statuses</option>${statusOptions.map((status) => `<option>${escapeHtml(status)}</option>`).join('')}</select><label for="workspace-filter">Workspace</label><select id="workspace-filter"><option value="">All workspaces</option>${workspaceOptions.map(([workspace, count]) => `<option value="${escapeHtml(JSON.stringify(workspace ? redactText(workspace).text : null))}">${escapeHtml(workspace ? redactText(workspace).text : '(no workspace)')} (${count})</option>`).join('')}</select><button id="reset" type="button">Reset filters</button><span id="row-count" aria-live="polite">${shown.length} rows</span></div><p class="caption">Select/copy a verified Local ID prefix for export. Rows marked “path required” show the exact journal path in their details. File links point to recorded or expected local locations; they do not confirm that a path still exists. Your browser may restrict opening local files.</p></section>
 <section class="panel"><h2>Sessions</h2><div class="table-wrap"><table id="sessions"><thead><tr>${[['created','Created'],['updated','Updated'],['prompts','Prompts'],['type','Type'],['selector','ID / selector'],['title','Title'],['status','Backing / visibility']].map(([key,label]) => `<th scope="col"><button type="button" data-sort="${key}">${label} ↕</button></th>`).join('')}</tr></thead><tbody>${tableRows || '<tr><td colspan="7" class="empty">No sessions match the selected listing options.</td></tr>'}</tbody></table></div></section>
+${oneShotShown.length ? `<details class="guide" id="uncatalogued-one-shot"><summary>${oneShotShown.length} uncatalogued one-shot SDK runs (likely automated)</summary><p class="caption">These rows have 0-2 recorded user prompts. That pattern is a cleanup hint, not proof that the run is automated. They are collapsed in HTML but hidden in the terminal by default.</p><div class="table-wrap"><table><thead><tr><th>Created</th><th>Updated</th><th>Prompts</th><th>Type</th><th>ID / selector</th><th>Title</th><th>Backing / visibility</th></tr></thead><tbody>${oneShotTableRows}</tbody></table></div></details>` : ''}
 ${storageGuideHtml}
 <details class="guide" id="ignored-sessions"><summary>Excluded sessions (${excludedCount})</summary><div class="guide-content"><p>Excluded conversations aren't embedded in this report. Use --show-ignored or loosen the requested filters to include them.</p></div></details>
 <footer>Generated locally by copilot-chat-exporter. Self-contained HTML; no external libraries, fonts, images, or network requests. The counters describe this inventory snapshot, not a count of every physical chat file or every chat ever created.</footer>

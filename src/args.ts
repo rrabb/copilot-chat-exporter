@@ -27,6 +27,8 @@ export interface CliOptions {
   clients: string[];
   kinds: string[];
   workspaces: string[];
+  hints: string[];
+  uncatalogued: 'include' | 'only' | null;
   minSize: string | null;
   maxSize: string | null;
   exportable: boolean;
@@ -77,7 +79,7 @@ export type ParsedArgs =
 
 const BOOLEAN_FLAGS = new Set([
   '--help', '--list', '--info', '--full', '--current', '--overwrite', '--verify', '--audit', '--explain', '--strict', '--json',
-  '--show-ignored', '--last25', '--full-ids', '--subagents', '--no-html', '--detailed', '--compressed',
+  '--show-ignored', '--last25', '--uncatalogued', '--full-ids', '--subagents', '--no-html', '--detailed', '--compressed',
   '--exportable', '--not-exportable', '--archived', '--active', '--open', '--no-cache', '--clear-cache',
   '--keep-source', '--keep-source-on-problem', '--cache', '--clean', '--dry-run', '--yes', '--include-corpus',
 ]);
@@ -101,6 +103,7 @@ const VALUE_FLAGS: Record<string, string> = {
   '--client': '--client <value[,value]>',
   '--kind': '--kind <value[,value]>',
   '--workspace': '--workspace <text[,text]>',
+  '--hint': '--hint <code[,code]>',
   '--min-size': '--min-size <size>',
   '--max-size': '--max-size <size>',
   '--find': '--find <text>',
@@ -119,9 +122,22 @@ export function parseArgs (argv: string[]): ParsedArgs {
   const booleans = new Set<string>();
   const values = new Map<string, string>();
   const positionals: string[] = [];
+  let uncatalogued: 'include' | 'only' | null = null;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === '--uncatalogued') {
+      if (uncatalogued !== null)
+        return { ok: false, error: `Option '${arg}' was supplied more than once.` };
+      uncatalogued = 'include';
+      const mode = argv[i + 1]?.toLowerCase();
+      if (mode === 'only' || mode === 'include') {
+        uncatalogued = mode;
+        i += 1;
+      }
+      booleans.add(arg);
+      continue;
+    }
     if (BOOLEAN_FLAGS.has(arg)) {
       booleans.add(arg);
       continue;
@@ -130,7 +146,7 @@ export function parseArgs (argv: string[]): ParsedArgs {
       const value = argv[i + 1];
       if (!value || value.startsWith('--'))
         return { ok: false, error: `Usage: ${VALUE_FLAGS[arg]}` };
-      if (values.has(arg) && arg !== '--workspace')
+      if (values.has(arg) && !['--workspace', '--hint'].includes(arg))
         return { ok: false, error: `Option '${arg}' was supplied more than once.` };
       values.set(arg, values.has(arg) ? `${values.get(arg)},${value}` : value);
       i += 1;
@@ -206,8 +222,15 @@ export function parseArgs (argv: string[]): ParsedArgs {
   const clients = csvValues('--client');
   const kinds = csvValues('--kind');
   const workspaces = csvValues('--workspace');
+  const hints = csvValues('--hint');
   if (values.has('--workspace') && workspaces.some((value) => !value))
     return { ok: false, error: 'Usage: --workspace <text[,text]>' };
+  if (values.has('--hint') && hints.some((value) => !value))
+    return { ok: false, error: 'Usage: --hint <code[,code]>' };
+  const validHints = new Set(['one-shot-run', 'possible-orphaned-chat', 'workspace-missing', 'forked', 'duplicate-content']);
+  if (values.has('--hint') && hints.some((value) => !validHints.has(value)))
+    return { ok: false, error: `Unknown --hint value. Valid values: ${[...validHints].join(', ')}.` };
+
   const minSize = values.get('--min-size');
   const maxSize = values.get('--max-size');
   const minBytes = minSize === undefined ? null : parseListingByteSize(minSize);
@@ -259,7 +282,7 @@ export function parseArgs (argv: string[]): ParsedArgs {
   if ((booleans.has('--show-ignored') || booleans.has('--last25') || booleans.has('--full-ids')
     || booleans.has('--subagents') || values.has('--find') || values.has('--limit') || values.has('--since') || values.has('--until')
     || values.has('--past') || values.has('--date-field') || values.has('--sort') || values.has('--format') || values.has('--group-by')
-    || booleans.has('--archived') || booleans.has('--active') || values.has('--client') || values.has('--kind') || values.has('--workspace')
+    || booleans.has('--archived') || booleans.has('--active') || values.has('--client') || values.has('--kind') || values.has('--workspace') || values.has('--hint') || booleans.has('--uncatalogued')
     || values.has('--min-size') || values.has('--max-size') || booleans.has('--exportable') || booleans.has('--not-exportable')
     || booleans.has('--open') || booleans.has('--no-cache') || booleans.has('--clear-cache') || values.has('--report-dir') || booleans.has('--no-html') || booleans.has('--detailed') || booleans.has('--compressed') || values.has('--compression') || values.has('--html-output')) && !listRequested)
     return { ok: false, error: 'Listing options are available only when listing sessions.' };
@@ -324,6 +347,8 @@ export function parseArgs (argv: string[]): ParsedArgs {
       clients: values.has('--client') ? clients : [],
       kinds: values.has('--kind') ? kinds : [],
       workspaces: values.has('--workspace') ? workspaces : [],
+      hints: values.has('--hint') ? hints : [],
+      uncatalogued,
       minSize: minSize ?? null,
       maxSize: maxSize ?? null,
       exportable: booleans.has('--exportable'),
@@ -385,6 +410,8 @@ Listing:
   --client <value[,value]>       Filter by normalized client
   --kind <value[,value]>         Filter by normalized item kind
   --workspace <text[,text]>      Match workspace, project or branch (repeatable)
+  --hint <code[,code]>           Match cleanup hints (repeatable)
+  --uncatalogued [only]          Include hidden one-shot SDK folders; only limits to folder rows
   --min-size <size>              Match conversation storage at or above this size
   --max-size <size>              Match conversation storage at or below this size
   --exportable / --not-exportable Filter by a verified exact export selector

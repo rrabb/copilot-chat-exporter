@@ -13,6 +13,14 @@ export type SessionRoute =
 export type SessionItemKind = 'chat' | 'agent-session' | 'cli-session' | 'project' | 'sub-agent';
 export type SessionExecution = 'local' | 'remote-host' | 'cloud' | 'unknown';
 export type SessionMetadataConfidence = 'verified' | 'recorded' | 'inferred' | 'unknown';
+
+export type CleanupHintCode = 'one-shot-run' | 'possible-orphaned-chat' | 'workspace-missing' | 'empty-sdk-folder' | 'forked' | 'duplicate-content';
+export interface ListingCleanupHint {
+  code: CleanupHintCode;
+  text: string;
+  evidence: string[];
+  confidence: 'recorded' | 'inferred';
+}
 export type SessionMetadataRoute = SessionRoute
   | 'agent-host-catalog-enrichment'
   | 'sdk-index-resolution'
@@ -128,6 +136,17 @@ export interface AppCatalogWorkspace {
   branch: string | null;
 }
 
+export interface SdkFolderMetadata {
+  id: string | null;
+  cwd: string | null;
+  name: string | null;
+  forkCount: number | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  clientName: string | null;
+  lastClientName: string | null;
+}
+
 export interface AppCatalogMetadata {
   databasePath: string;
   sessionType: string;
@@ -149,6 +168,10 @@ export interface SessionOccurrence {
   activitySource: 'index' | 'journal' | 'events' | 'catalog' | 'filesystem' | 'unknown';
   createdTimestamp?: number | null;
   promptCount?: number | null;
+  cleanupHints?: ListingCleanupHint[];
+  /** Exact events.jsonl file bytes measured during a direct SDK-folder scan. */
+  sdkEventLogBytes?: number;
+  sdkFolder?: SdkFolderMetadata;
   /** Compact, redaction-ready values captured during inventory parsing. */
   listingPrompts?: {
     first: { value: string; source: string; confidence: 'recorded' } | null;
@@ -164,7 +187,7 @@ export interface SessionOccurrence {
     | { status: 'unresolved' | 'unsupported'; reason: string };
   visibility:
     | { status: 'included' }
-    | { status: 'hidden'; reason: 'fix' | 'confirmed-empty' | 'superseded-placeholder' | 'ambiguous' | 'new-chat-unknown' };
+    | { status: 'hidden'; reason: 'fix' | 'confirmed-empty' | 'superseded-placeholder' | 'ambiguous' | 'new-chat-unknown' | 'uncatalogued-one-shot' };
   parentOccurrenceId?: string;
   diagnostics: InventoryDiagnostic[];
   /**

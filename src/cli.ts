@@ -272,7 +272,7 @@ const {
   explain: explainMode,
   showIgnored: showIgnoredMode, last25: last25Mode, limit, since, until, past, dateField, clients, kinds,
   fullIds: fullIdsMode, subagents: subagentsMode, find: findText, noHtml: noHtmlMode, detailed: detailedMode,
-  compression: compressionMode, workspaces, minSize, maxSize, noCache: noCacheMode, clearCache: clearCacheMode,
+  compression: compressionMode, workspaces, hints, uncatalogued, minSize, maxSize, noCache: noCacheMode, clearCache: clearCacheMode,
   exportable: exportableMode, notExportable: notExportableMode, open: openMode,
   sort, archived: archivedMode, active: activeMode, format: listingFormat, groupBy,
   golden: goldenAction, snapshot: snapshotAction,
@@ -429,6 +429,9 @@ try {
       clients,
       kinds,
       workspaces,
+      hints,
+      ...(uncatalogued === null ? {} : { uncatalogued }),
+      sdkFolderDiscovery: inventory.sdkFolderDiscovery,
       fullIds: fullIdsMode,
       subagents: subagentsMode,
       ...(findText === null ? {} : { find: findText }),
@@ -446,9 +449,19 @@ try {
     const selectionStarted = performance.now();
     const selection = selectListingSessions(inventory.occurrences, listingOptions, selectionEvidence);
     const selectionMs = performance.now() - selectionStarted;
+    const needsHtml = reportDirArg !== null || !noHtmlMode;
+    const htmlListingOptions = needsHtml
+      ? { ...listingOptions, uncatalogued: listingOptions.uncatalogued ?? 'include' as const }
+      : listingOptions;
+    const htmlSelection = needsHtml
+      ? selectListingSessions(inventory.occurrences, htmlListingOptions, selectionEvidence)
+      : selection;
     const evidenceStarted = performance.now();
+    const detailedOccurrenceIds = new Set([...selection.occurrences.map((row) => row.occurrenceId),
+      ...htmlSelection.occurrences.map((row) => row.occurrenceId)]);
+    const detailedOccurrences = inventory.occurrences.filter((row) => detailedOccurrenceIds.has(row.occurrenceId));
     const evidence = detailedMode || reportDirArg !== null
-      ? await collectListingEvidence(selection.occurrences, { fileCache: inventory.fileCache, detail: 'detailed', listingCache })
+      ? await collectListingEvidence(detailedOccurrences, { fileCache: inventory.fileCache, detail: 'detailed', listingCache })
       : undefined;
     const evidenceMs = selectionEvidenceMs + performance.now() - evidenceStarted;
     await listingCache.flush();
@@ -461,9 +474,9 @@ try {
       ? formatListingGroups(selection, listingOptions)
       : formatSessionListing(inventory.occurrences, listingOptions, renderEvidence, selection);
     const regularHtml = reportDirArg === null ? null
-      : formatSessionListingHtml(inventory.occurrences, listingOptions, generatedAt.toISOString(), renderEvidence, selection);
+      : formatSessionListingHtml(inventory.occurrences, htmlListingOptions, generatedAt.toISOString(), renderEvidence, htmlSelection);
     const detailedHtml = reportDirArg === null ? null
-      : formatDetailedSessionListingHtml(inventory.occurrences, evidence!, listingOptions, generatedAt.toISOString(), selection);
+      : formatDetailedSessionListingHtml(inventory.occurrences, evidence!, htmlListingOptions, generatedAt.toISOString(), htmlSelection);
     let htmlPath: string | null = null;
     let openPath: string | null = null;
     if (reportDirArg === null && !noHtmlMode) {
@@ -471,8 +484,8 @@ try {
         ? defaultListingHtmlPath(process.cwd(), generatedAt, detailedMode)
         : path.resolve(htmlOutputArg);
       const html = detailedMode
-        ? formatDetailedSessionListingHtml(inventory.occurrences, evidence!, listingOptions, generatedAt.toISOString(), selection)
-        : formatSessionListingHtml(inventory.occurrences, listingOptions, generatedAt.toISOString(), renderEvidence, selection);
+        ? formatDetailedSessionListingHtml(inventory.occurrences, evidence!, htmlListingOptions, generatedAt.toISOString(), htmlSelection)
+        : formatSessionListingHtml(inventory.occurrences, htmlListingOptions, generatedAt.toISOString(), renderEvidence, htmlSelection);
       const output = compressionMode ? compressDetailedListingHtml(html, compressionMode) : html;
       htmlPath = await writeListingHtml(destination, output, overwriteMode);
       openPath = htmlPath;
@@ -499,7 +512,7 @@ try {
         userDataRoot: inventory.userDataRoot,
         flags: {
           limit, since, until, past, dateField, sort, format: listingFormat, groupBy,
-          archived: archivedMode, active: activeMode, clients, kinds, workspaces, minSize, maxSize,
+          archived: archivedMode, active: activeMode, clients, kinds, workspaces, hints, uncatalogued, minSize, maxSize,
           exportable: exportableMode, notExportable: notExportableMode, open: openMode, find: findText,
           last25: last25Mode, showIgnored: showIgnoredMode, subagents: subagentsMode, fullIds: fullIdsMode,
           noCache: noCacheMode, clearCache: clearCacheMode,

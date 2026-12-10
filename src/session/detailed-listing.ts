@@ -243,7 +243,10 @@ export function formatDetailedSessionListingHtml (
     }
   }
   const projectLabel = (key: string) => projectLabels.get(key) ?? key;
-  const mainGroups = groups;
+  const mainGroups = groups.filter((group) => !(group.visibility.status === 'hidden'
+    && group.visibility.reason === 'uncatalogued-one-shot'));
+  const oneShotGroups = groups.filter((group) => group.visibility.status === 'hidden'
+    && group.visibility.reason === 'uncatalogued-one-shot');
   // Inclusive: a conversation counts under every project it is referenced from, so totals are not additive.
   const projectCounts = new Map<string, number>();
   let multiProjectCount = 0;
@@ -371,7 +374,7 @@ export function formatDetailedSessionListingHtml (
       && row.backing.source.kind === 'sdk-events' && row.backing.source.scope.kind === 'main' ? sdkListingPromptOverview(prompt) : prompt;
     const normalizedRows = Object.entries(rich).map(([name, item]) => {
       const value = item.value === null ? unk(1, `no ${name} value was found`) : Array.isArray(item.value)
-        ? item.value.map(safe).join(' · ') : typeof item.value === 'number' ? (name === 'created' || name === 'updated' || name === 'lastEvent'
+        ? item.value.map((value: unknown) => safe(typeof value === 'string' ? value : JSON.stringify(value))).join(' · ') : typeof item.value === 'number' ? (name === 'created' || name === 'updated' || name === 'lastEvent'
           ? date(item.value) : known(item.value)) : safe(String(item.value));
       return [name, value, item.source ? safe(item.source) : unk(1, 'source unknown'), safe(item.confidence)];
     });
@@ -458,7 +461,9 @@ ${disclosure(`🗂️ Why / source · ${group.occurrences.length} ref${group.occ
 ${exportSection}
 </div></details>`;
   };
-  const occurrenceRows = selectedOccurrences.filter((row) => options.showIgnored || row.visibility.status === 'included').map((row, index) => {
+  const occurrenceRows = selectedOccurrences.filter((row) => options.showIgnored
+    || row.visibility.status === 'included'
+    || (row.visibility.status === 'hidden' && row.visibility.reason === 'uncatalogued-one-shot' && options.uncatalogued)).map((row, index) => {
     const group = groupByOccurrence.get(row.occurrenceId)!;
     const data = evidence.get(row.occurrenceId);
     const perOccurrence = { ...group, representative: row, occurrences: [row], createdTimestamp: row.createdTimestamp ?? null,
@@ -536,7 +541,7 @@ ${attentionPanel}
 ${disclosure('Date / numeric ranges', `<div class="controls"><label>Date field <select id="date-kind" data-filter data-default="updated"><option value="updated">Updated</option><option value="created">Created</option></select></label><label>From <input type="date" id="date-from" data-filter></label><label>Through <input type="date" id="date-to" data-filter></label>${numberFilter('prompts', 'Turns/tasks')}${numberFilter('bytes', 'Scoped bytes')}</div><p class="caption">Date ranges use generator-local calendar days, regardless of the browser's timezone. Unknown values sort last and never satisfy a numeric/date range.</p>`)}
 <div class="controls"><label>View <select id="view"><option value="grouped">Conversations</option><option value="occurrences">Workspace occurrences</option></select></label><label>Detail <select id="density"><option value="balanced">Collapsed cards</option><option value="compact">Compact summaries</option><option value="comprehensive">Comprehensive / full prompts</option></select></label><label>Sort <select id="sort"><option value="updated">Updated</option><option value="created">Created</option><option value="prompts">Prompts</option><option value="bytes">Scoped bytes</option><option value="title">Title</option></select></label><button id="sort-direction" title="Reverse sort order; unknown values remain last">⬇️ Descending</button><button id="reset" title="Clear every search, chip and range filter">🔄 Reset filters</button><button id="show-all" hidden>📋 Show all main candidates</button><strong id="row-count" aria-live="polite">${selected.size} of ${mainGroups.length} conversations shown</strong></div><p id="action-status" role="status"></p><noscript><style>.session-card[hidden],#occurrence-view[hidden]{display:block!important}</style><p class="warning">JavaScript is disabled. Selected cards stay available through native disclosures, source links and the index. Interactive filtering, copying and comparison require JavaScript.</p></noscript></section>
 <section class="panel" id="comparison" hidden><h2>Side-by-side comparison</h2><span id="comparison-count">0 of 2 chats pinned</span> <button id="clear-pins" title="Remove both pinned conversations">🧹 Clear pins</button><div id="comparison-cards" class="compare-grid"></div></section>
-<section id="grouped-view">${mainGroups.map((group) => renderCard(group, true)).join('') || '<p>No main conversations in this inventory.</p>'}</section>
+<section id="grouped-view">${mainGroups.map((group) => renderCard(group, true)).join('') || '<p>No main conversations in this inventory.</p>'}${oneShotGroups.length ? `<details class="guide" id="uncatalogued-one-shot"><summary>${oneShotGroups.length} uncatalogued one-shot SDK runs (likely automated)</summary><p class="caption">These rows have 0-2 recorded user prompts. That pattern is evidence for a cleanup inference, not proof of automation. The terminal hides them unless --uncatalogued is used.</p>${oneShotGroups.map((group) => renderCard(group, false)).join('')}</details>` : ''}</section>
 <section class="panel" id="occurrence-view" hidden><h2>Workspace occurrences</h2><p>Separate references remain visible here. Follow the title link to its conversation and use Why / source for full IDs and paths. Matching uses verified identity, never a copy/fork hint.</p><div class="table-wrap"><table id="occurrence-table"><thead><tr><th>Conversation</th><th>Type</th><th>Turns/tasks</th><th>Created</th><th>Updated</th><th>Occurrence / workspace</th><th>Backing</th></tr></thead><tbody>${occurrenceRows}</tbody></table></div></section>
 <details class="guide" id="models-used"><summary>Models used (${allModels.size} raw answering-model IDs)</summary><p>Distinct raw IDs in first-use evidence. Auto is a selection mode, not an answering model. Selected-only models are displayed per turn, not counted as answering evidence. Model aliases are not silently merged.</p>${table(['Model ID', 'Conversations'], [...allModels].sort((a, b) => b[1] - a[1]).map(([model, count]) => [safe(model), String(count)]))}</details>
 ${storageGuideHtml}
