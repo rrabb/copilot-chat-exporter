@@ -237,3 +237,7 @@ The strongest case to drop is the private format and 73 folders with restorable 
 - The five index-only cases weren't treated as orphans.
 - The repo parser proves Local journal liveness. VS Code's private editing format remains versioned and can change.
 - Microsoft source labels above are **inferred from source**, not a documented storage API.
+
+## Decision 261210
+
+Closed as researched, not built. Real leftovers are 265 folders and 4.4 MB; 134 MB belongs to live chats and removing it would lose their edit history. A medium-effort category isn't worth 4.4 MB. Revisit if leftovers pass ~100 MB (Inbox).
