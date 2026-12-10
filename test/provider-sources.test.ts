@@ -10,6 +10,7 @@ import type { SessionOccurrence } from '../src/session/sources.ts';
 import { sessionSourceMetadata } from '../src/session/session-source-metadata.ts';
 import { eventsInScope, readSdkEvents, SdkEventLineError } from '../src/session/sdk-events.ts';
 import { inventorySessions } from '../src/session/inventory.ts';
+import { selectSdkSession } from '../src/session/sdk-export.ts';
 
 async function fixture (context: test.TestContext) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cce-provider-'));
@@ -96,7 +97,7 @@ test('central exact peer backing overrides stale compatibility mirrors, not titl
   assert.match(source.identityEvidence[0], /session_chats/);
 });
 
-test('encoded child resolved to a peer keeps the exact verified parent selector', async (context) => {
+test('encoded child resolved to a peer keeps the exact verified child selector', async (context) => {
   const { root, home, provenance, metadata, events, catalog } = await fixture(context);
   const peer = `ahp-chat://peer-one/${Buffer.from('copilotcli:/owner').toString('base64url')}`;
   await metadata('owner', 'defaultChatProviderData', { sdkSessionId: 'default-backing' });
@@ -125,7 +126,7 @@ test('encoded child resolved to a peer keeps the exact verified parent selector'
   const result = await inventorySessions(root, { copilotHome: home });
   const child = result.occurrences.find((row) => row.sessionId === childKey);
   assert.equal(child?.backing.status, 'verified');
-  assert.equal(child?.selector, 'agent-host-copilotcli:/owner#peer-one');
+  assert.equal(child?.selector, childKey);
   assert.equal(child?.chatId, peer);
 });
 
@@ -138,7 +139,7 @@ test('a qualified key shared by different chats is not an exact selector for eit
     { id: 'bind-one', type: 'subagent.started', agentId: 'child-one', data: { toolCallId: 'call-one' } },
   ]);
   await events('backing-two', [
-    { id: 'bind-two', type: 'subagent.started', agentId: 'child-two', data: { toolCallId: 'call-two' } },
+    { id: 'bind-two', type: 'subagent.started', agentId: 'child-two', data: { toolCallId: 'call-one' } },
   ]);
   const secondRoot = path.join(root, 'second-code');
   const secondDatabase = path.join(secondRoot, 'User', 'globalStorage', 'agent-host.db');
@@ -168,6 +169,7 @@ test('a qualified key shared by different chats is not an exact selector for eit
     && candidate.backing.source.kind === 'sdk-events' && candidate.backing.source.scope.kind === 'subagent');
   assert.equal(children.length, 2);
   assert.deepEqual(children.map((child) => child.selector), [null, null]);
+  assert.ok(Array.isArray(selectSdkSession(occurrences, `${key}#subagent/call-one`)));
 });
 
 test('exact child scope maps toolCallId to agentId and excludes other/main payloads', async (context) => {
@@ -375,7 +377,7 @@ test('inventory expands exact child scopes once and links immediate nested paren
   assert.equal(second.parentOccurrenceId, first.occurrenceId);
   assert.equal(first.parentId, main.sessionId);
   assert.equal(second.parentId, first.sessionId);
-  assert.equal(second.selector, main.sessionId);
+  assert.equal(second.selector, second.sessionId);
   assert.equal(second.activityTimestamp, Date.parse('2026-10-08T15:00:00Z'));
   assert.deepEqual(result.diagnostics, []);
 });

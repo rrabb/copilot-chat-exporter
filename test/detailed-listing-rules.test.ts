@@ -79,9 +79,9 @@ test('project filter lists projects with counts plus multiple and unknown, and t
   const none = at('33333333-3333-4333-8333-333333333333', undefined);
   const html = render([solo, shared, sharedTwo, none]);
   const select = html.match(/<select id="project"[\s\S]*?<\/select>/u)![0];
-  assert.ok(select.includes('<option value="">All projects</option>'));
-  assert.ok(select.includes('<option value="__multi">Multiple projects (1)</option>'));
-  assert.ok(select.includes('<option value="__unknown">No recorded project (1)</option>'));
+  assert.ok(select.includes('<option value="">All referenced projects</option>'));
+  assert.ok(select.includes('<option value="__multi">Multiple project references (1)</option>'));
+  assert.ok(select.includes('<option value="__unknown">No project reference (1)</option>'));
   assert.ok(select.includes('<option value="file:///c%3A/p/alpha">alpha (2)</option>'), 'multi-project chat counts under alpha too');
   assert.ok(select.includes('<option value="file:///c%3A/p/beta">beta (1)</option>'));
   assert.ok(html.includes('data-projects="[&quot;file:///c%3A/p/alpha&quot;,&quot;file:///c%3A/p/beta&quot;]"'));
