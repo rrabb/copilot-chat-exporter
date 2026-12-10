@@ -60,6 +60,18 @@ export interface CleanupCandidate {
   changedDuringReview: boolean;
   scriptSources: CleanupScriptSource[];
   producer: CleanupProducer;
+  oneShotSource: CleanupOneShotSource;
+}
+export interface CleanupOneShotSource {
+  cwd: string | null;
+  firstPromptPrefix: string | null;
+}
+export interface CleanupOneShotSourceGroup {
+  cwd: string | null;
+  firstPromptPrefix: string | null;
+  count: number;
+  bytes: number;
+  unknownBytes: number;
 }
 export interface CleanupScriptSource {
   path: string;
@@ -100,6 +112,50 @@ function iso (value: number | null): string | null {
 }
 function candidateId (value: string): string {
   return `cleanup:${createHash('sha256').update(value).digest('hex').slice(0, 20)}`;
+}
+export function firstPromptPrefix (value: string | null | undefined, limit = 40): string | null {
+  if (!value)
+    return null;
+  const normalized = clean(value).replace(/\s+/gu, ' ').trim();
+  if (!normalized)
+    return null;
+  const characters = Array.from(normalized);
+  return characters.length > limit ? `${characters.slice(0, limit).join('')}…` : normalized;
+}
+function oneShotSource (group: ConversationGroup): CleanupOneShotSource {
+  return {
+    cwd: group.occurrences.find((item) => item.sdkFolder?.cwd)?.sdkFolder?.cwd ?? null,
+    firstPromptPrefix: firstPromptPrefix(group.occurrences
+      .find((item) => item.listingPrompts?.first?.value)?.listingPrompts?.first?.value),
+  };
+}
+export function groupCleanupOneShotSources (
+  candidates: readonly CleanupCandidate[],
+  limit = 8,
+): { groups: CleanupOneShotSourceGroup[]; omitted: number } {
+  const grouped = new Map<string, CleanupOneShotSourceGroup>();
+  for (const candidate of candidates.filter((item) => item.categories.includes('one-shot-run'))) {
+    const source = candidate.oneShotSource;
+    const key = `${source.cwd?.toLowerCase() ?? ''}\u0000${source.firstPromptPrefix ?? ''}`;
+    const group = grouped.get(key) ?? {
+      cwd: source.cwd,
+      firstPromptPrefix: source.firstPromptPrefix,
+      count: 0,
+      bytes: 0,
+      unknownBytes: 0,
+    };
+    group.count += 1;
+    if (candidate.bytes.value === null)
+      group.unknownBytes += 1;
+    else
+      group.bytes += candidate.bytes.value;
+    grouped.set(key, group);
+  }
+  const sorted = [...grouped.values()].sort((left, right) =>
+    right.count - left.count || right.bytes - left.bytes
+    || (left.cwd ?? '').localeCompare(right.cwd ?? '')
+    || (left.firstPromptPrefix ?? '').localeCompare(right.firstPromptPrefix ?? ''));
+  return { groups: sorted.slice(0, limit), omitted: Math.max(0, sorted.length - limit) };
 }
 function producerLabel (value: string): string {
   const normalized = value.trim().toLowerCase();
@@ -313,6 +369,7 @@ function chatCandidate (
     changedDuringReview: measurement.changed,
     scriptSources: scriptSources(group),
     producer: oneShotProducer(group),
+    oneShotSource: oneShotSource(group),
   };
 }
 function emptyFolderCandidate (folder: SdkNoEventFolder, now: number): CleanupCandidate {
@@ -355,6 +412,7 @@ function emptyFolderCandidate (folder: SdkNoEventFolder, now: number): CleanupCa
     changedDuringReview: folder.changed,
     scriptSources: [{ path: folder.path, root: path.dirname(folder.path), kind: 'sdk-folder' }],
     producer: { label: 'unknown', confidence: 'unknown', evidence: 'No event log was available.' },
+    oneShotSource: { cwd: null, firstPromptPrefix: null },
   };
 }
 export function buildCleanupReview (
@@ -645,7 +703,9 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
     }
     if (counts.size) {
       lines.splice(5, 0,
-        'Producer/client groups:',
+        'Top recorded source groups (cwd + first-prompt prefix):',
+        ...formatOneShotSourceGroups(groupCleanupOneShotSources(shown)),
+        'Producer/client detail (secondary):',
         ...[...counts.values()].sort((left, right) => right.count - left.count || left.label.localeCompare(right.label))
           .map((item) => `  ${item.label} (${item.confidence}) · ${item.count}`),
         '');
@@ -672,6 +732,15 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
   });
   lines.push('', 'Details: --review-cleanup <code>. Category codes are listed by --help.');
   return lines.join('\n');
+}
+function formatOneShotSourceGroups (
+  result: ReturnType<typeof groupCleanupOneShotSources>,
+): string[] {
+  const lines = result.groups.map((group) =>
+    `  ${group.cwd ?? '<no recorded cwd>'} | "${group.firstPromptPrefix ?? '<no recorded prompt>'}" · ${group.count} · ${formatCleanupByteSize(group.bytes)}${group.unknownBytes ? ` + ${group.unknownBytes}?` : ''}`);
+  if (result.omitted)
+    lines.push(`  ... ${result.omitted} smaller source group${result.omitted === 1 ? '' : 's'} omitted`);
+  return lines;
 }
 export function formatCleanupJson (review: CleanupReview): string {
   return `${JSON.stringify({

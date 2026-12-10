@@ -153,7 +153,9 @@ powershell -File "$env:USERPROFILE\.copilot\cce-quarantine\261210-1812\restore.p
 
 Restore refuses to replace an occupied original path. Recreate a missing `restore.ps1` with `--restore <quarantine-folder>`.
 
-For one-shot runs, the drill-in table and script comments group recorded producer/client evidence. A `cwd` match below `temp-tool-output` or `.copilot\repos` is labelled as an inferred test sandbox. Unknown source identity stays unknown.
+For one-shot runs, the drill-in header and script header group exact recorded `cwd` values with a 40-character first-prompt prefix. Prompt whitespace is normalized. A longer prompt ends with `…`, so the tool doesn't print the full prompt. Counts and measured bytes appear beside each group. Producer/client evidence appears as secondary detail. A `cwd` match below `temp-tool-output` or `.copilot\repos` is labelled as an inferred test sandbox only for producer grouping. Unknown values stay unknown.
+
+The script keeps the checkout path used to generate it. It stops with a helpful message if that tool entry no longer exists.
 
 Run `--no-cache` to compare a listing without cache reads or writes. Run `--clear-cache` to rebuild it. The cache lives under the configured `CCE_CACHE_DIR` in `listing-cache/` and contains no prompt, response or title text.
 

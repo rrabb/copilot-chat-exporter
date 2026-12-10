@@ -6,6 +6,7 @@ import test from 'node:test';
 import {
   buildCleanupReview, CLEANUP_LARGE_REVIEW_ONLY_BYTES, cleanupTerminalColor, formatCleanupByteSize, formatCleanupCsv,
   formatCleanupJson, formatCleanupReview,
+  firstPromptPrefix, groupCleanupOneShotSources,
 } from '../src/session/cleanup-review.ts';
 import { collectListingEvidence } from '../src/session/listing-evidence.ts';
 import type { ListingEvidence } from '../src/session/listing-evidence-types.ts';
@@ -83,8 +84,68 @@ test('cleanup review merges overlapping evidence and keeps machine rows distinct
           : 'project folder gone'));
   assert.doesNotMatch(text, /UPDATED \| AGE/u);
   assert.equal((text.match(/Not proof a chat is safe to remove/gu) ?? []).length, 1);
-  assert.match(formatCleanupReview(review, 'one-shot-run'), /Producer\/client groups:/u);
+  const oneShot = formatCleanupReview(review, 'one-shot-run');
+  assert.match(oneShot, /Top recorded source groups \(cwd \+ first-prompt prefix\):/u);
+  assert.match(oneShot, /Producer\/client detail \(secondary\):/u);
   assert.doesNotMatch(JSON.stringify(JSON.parse(formatCleanupJson(review))), /scriptSources/u);
+});
+
+test('one-shot source groups normalize prompt whitespace, keep prefixes short and sum counts and bytes', () => {
+  const first = row('source-one', { status: 'hidden', reason: 'uncatalogued-one-shot' }, {
+    route: 'sdk-folder-scan',
+    sdkFolder: {
+      id: 'source-one', cwd: 'C:\\project', name: null, forkCount: null,
+      createdAt: null, updatedAt: null, clientName: 'github/cli', lastClientName: null,
+    },
+    listingPrompts: {
+      first: {
+        value: 'You are an advisory   writing reviewer. Keep all of the private details after forty characters.',
+        source: 'events', confidence: 'recorded',
+      },
+      last: null,
+    },
+  });
+  const second = row('source-two', { status: 'hidden', reason: 'uncatalogued-one-shot' }, {
+    route: 'sdk-folder-scan',
+    sdkFolder: {
+      id: 'source-two', cwd: 'C:\\project', name: null, forkCount: null,
+      createdAt: null, updatedAt: null, clientName: 'github/cli', lastClientName: null,
+    },
+    listingPrompts: {
+      first: {
+        value: 'You are an advisory writing reviewer. Keep all of the private details after forty characters.',
+        source: 'events', confidence: 'recorded',
+      },
+      last: null,
+    },
+  });
+  const third = row('source-other', { status: 'hidden', reason: 'uncatalogued-one-shot' }, {
+    route: 'sdk-folder-scan',
+    sdkFolder: {
+      id: 'source-other', cwd: 'C:\\other', name: null, forkCount: null,
+      createdAt: null, updatedAt: null, clientName: 'github/cli', lastClientName: null,
+    },
+    listingPrompts: {
+      first: { value: 'Reply with the single word OK.', source: 'events', confidence: 'recorded' },
+      last: null,
+    },
+  });
+  const data = new Map([
+    [first.occurrenceId, evidence(100)],
+    [second.occurrenceId, evidence(150)],
+    [third.occurrenceId, evidence(50)],
+  ]);
+  const review = buildCleanupReview(
+    selectListingSessions([first, second, third], { showIgnored: true }, data), {}, data);
+  const grouped = groupCleanupOneShotSources(review.candidates);
+  assert.equal(grouped.groups[0]!.count, 2);
+  assert.equal(grouped.groups[0]!.bytes, 250);
+  assert.equal(grouped.groups[0]!.cwd, 'C:\\project');
+  assert.equal(grouped.groups[0]!.firstPromptPrefix, 'You are an advisory writing reviewer. Ke…');
+  assert.equal(Array.from(grouped.groups[0]!.firstPromptPrefix!).length, 41);
+  assert.equal(firstPromptPrefix(' a\n\t b '), 'a b');
+  const text = formatCleanupReview(review, 'one-shot-run');
+  assert.match(text, /C:\\project \| "You are an advisory writing reviewer\. Ke…" · 2 · 250b/u);
 });
 
 test('cleanup review keeps hidden candidates and unknown bytes, including exact threshold', () => {

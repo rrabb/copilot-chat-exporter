@@ -160,13 +160,25 @@ Drill-in and generated action comments group counts by producer/client. The tool
 | Quarantine | Applied runs use one timestamped folder, write `manifest.json` after each move and keep exports beside moved paths |
 | Export | A candidate with recorded prompts exports before its move. Export failure skips that move |
 | Restore | Restore has the same dry-run default, checks the manifest paths and refuses occupied original paths |
-| Producer/client | One-shot drill-in and static script comments group recorded evidence. Cwd-based test-sandbox labels are inferred |
+| Source groups | One-shot drill-in and script headers group recorded cwd plus a normalized 40-character first-prompt prefix, count and measured bytes. Producer/client stays secondary |
 | Limits | Index-only, `large-review-only`, incomplete, changed and link-containing targets are refused |
 | Tests | Focused fixtures cover containment, link refusal, category refusal, locks, changed state, export failure, command absence and apply/restore round trips |
 
 Real 261210 dry runs generated 45 empty-folder actions and 139 one-shot actions. The empty-folder script planned 40 and skipped 5 active-lock folders. The one-shot script planned 139 and skipped 0. No script received `-Apply`.
 
 One-shot producer grouping was 138 `producer copilot-agent; client copilot CLI (recorded)` and 1 `producer copilot-agent (recorded)`.
+
+Review follow-up 261210: source groups now lead with recorded cwd and truncated first-prompt prefixes. The generated script also fails clearly when its recorded checkout tool entry disappears.
+
+The final dry runs planned 139 one-shot moves with 0 skips and 40 empty-folder moves with 5 active-lock skips. No script received `-Apply`.
+
+Top regenerated source groups:
+
+| Recorded cwd and first-prompt prefix | Count | Bytes |
+| --- | ---: | ---: |
+| `C:\_DEV\copilot-chat-exporter` + `You are an advisory writing reviewer. Re…` | 58 | 14.50mb |
+| `C:\_DEV\copilot-chat-exporter` + `CORE WRITING RULES (.github/instructions…` | 45 | 11.73mb |
+| `C:\_DEV\copilot-chat-exporter` + `You are a strict writing-style reviewer.…` | 19 | 3.17mb |
 
 ## References
 

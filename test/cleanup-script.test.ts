@@ -50,6 +50,10 @@ function reviewFor (
       changedDuringReview: false,
       scriptSources: [{ path: target, root, kind: 'sdk-folder' }],
       producer: { label: 'fixture producer', confidence: 'recorded', evidence: 'fixture' },
+      oneShotSource: {
+        cwd: category === 'one-shot-run' ? 'C:\\fixture\\project' : null,
+        firstPromptPrefix: category === 'one-shot-run' ? 'Review this fixture…' : null,
+      },
     }],
     categories: [{
       category, count: 1, knownBytes: 1, unknownBytes: 0,
@@ -140,6 +144,25 @@ test('generated cleanup script has no item-removal commands and skips changed or
   assert.ok(await fs.stat(target));
 });
 
+test('generated script fails helpfully when its tool entry is missing', async (t) => {
+  const root = await fixtureRoot('missing-tool');
+  t.after(() => removeFixture(root));
+  const store = path.join(root, 'session-state');
+  const target = path.join(store, 'fixture');
+  await fs.mkdir(target, { recursive: true });
+  await fs.writeFile(path.join(target, 'events.jsonl'), '{}\n');
+  const actions = await buildCleanupScriptActions(
+    reviewFor('one-shot-run', target, store, 1), 'one-shot-run');
+  const script = path.join(root, 'cleanup.ps1');
+  const missingTool = path.join(root, 'missing-checkout', 'src', 'cli.ts');
+  await fs.writeFile(script, formatCleanupPowerShellScript(actions, missingTool));
+  await assert.rejects(runScript(script), (error: unknown) => {
+    assert.match(String(error), /Cleanup script tool entry is missing:/u);
+    assert.match(String(error), /Recreate this script from the current checkout/u);
+    return true;
+  });
+});
+
 test('generated scripts apply and restore a temporary fixture', async (t) => {
   const root = await fixtureRoot('roundtrip');
   t.after(() => removeFixture(root));
@@ -193,6 +216,8 @@ test('a failed export skips the move', async (t) => {
   const script = path.join(root, 'cleanup.ps1');
   await fs.writeFile(script,
     formatCleanupPowerShellScript(actions, failingTool, { quarantineBase: quarantine }));
+  assert.match(await fs.readFile(script, 'utf8'),
+    /C:\\fixture\\project \| "Review this fixture…": 1, \d[\d,]* bytes/u);
   const result = await runScript(script, ['-Apply']);
   assert.match(result.stdout, /export failed/u);
   assert.ok(await fs.stat(target));
