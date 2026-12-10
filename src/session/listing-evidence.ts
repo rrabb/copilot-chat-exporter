@@ -417,8 +417,18 @@ async function cachedCoreEvidence (evidence: ListingEvidence, occurrence: Sessio
     evidence.state = 'read';
     evidence.turns = placeholderTurns(scoped.promptCount ?? 0);
     evidence.models = scoped.models;
-    evidence.bytes = scoped.bytes;
-    evidence.byteScope = 'Exact scoped SDK record text, UTF-8 bytes excluding separators; not whole-file disk usage.';
+    if (source.scope.kind === 'main') {
+      const subagentBytes = summary.scopes.filter((item) => item.agentId !== null)
+        .reduce((sum, item) => sum + item.bytes, 0);
+      evidence.bytes = lookup.stat.size;
+      evidence.mainBytes = lookup.stat.size - subagentBytes;
+      evidence.subagentBytes = subagentBytes;
+      evidence.subagentScopes = summary.scopes.filter((item) => item.agentId !== null).length;
+      evidence.byteScope = 'Whole SDK event log. Main and separator bytes are separated from scoped sub-agent record text.';
+    } else {
+      evidence.bytes = scoped.bytes;
+      evidence.byteScope = 'Exact scoped SDK record text, UTF-8 bytes excluding separators; not whole-file disk usage.';
+    }
     evidence.errors = scoped.errors;
     evidence.canceled = scoped.canceled;
     evidence.injectedPrompts = scoped.injectedPrompts;
@@ -612,8 +622,19 @@ export async function collectListingEvidence (
         }
         source.scope.kind === 'subagent' && !evidence.turns.some((turn) => turn.role === 'delegated')
           && evidence.flags.push('delegated-task-unavailable');
-        evidence.bytes = scoped.reduce((sum, event) => sum + Buffer.byteLength(event.recordedLine, 'utf8'), 0);
-        evidence.byteScope = 'Exact scoped SDK record text, UTF-8 bytes excluding separators; not whole-file disk usage.';
+        const scopedBytes = scoped.reduce((sum, event) => sum + Buffer.byteLength(event.recordedLine, 'utf8'), 0);
+        if (source.scope.kind === 'main') {
+          const childScopes = log.events.filter((event) => event.agentId !== undefined);
+          const subagentBytes = childScopes.reduce((sum, event) => sum + Buffer.byteLength(event.recordedLine, 'utf8'), 0);
+          evidence.bytes = cached.size;
+          evidence.mainBytes = cached.size - subagentBytes;
+          evidence.subagentBytes = subagentBytes;
+          evidence.subagentScopes = new Set(childScopes.flatMap((event) => event.agentId ? [event.agentId] : [])).size;
+          evidence.byteScope = 'Whole SDK event log. Main and separator bytes are separated from scoped sub-agent record text.';
+        } else {
+          evidence.bytes = scopedBytes;
+          evidence.byteScope = 'Exact scoped SDK record text, UTF-8 bytes excluding separators; not whole-file disk usage.';
+        }
         evidence.errors = scoped.filter((event) => event.type === 'session.error').length;
         evidence.canceled = scoped.filter((event) => event.type === 'abort' || event.type === 'session.abort').length;
         evidence.injectedPrompts = scoped.filter((event) => event.type === 'user.message' && typeof event.data.source === 'string'

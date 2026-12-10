@@ -10,6 +10,7 @@ import { parseListingByteSize } from './session/listing-size.ts';
 export interface CliOptions {
   help: boolean;
   list: boolean;
+  reviewCleanup: boolean;
   info: boolean;
   full: boolean;
   showIgnored: boolean;
@@ -79,7 +80,7 @@ export type ParsedArgs =
 
 const BOOLEAN_FLAGS = new Set([
   '--help', '--list', '--info', '--full', '--current', '--overwrite', '--verify', '--audit', '--explain', '--strict', '--json',
-  '--show-ignored', '--last25', '--uncatalogued', '--full-ids', '--subagents', '--no-html', '--detailed', '--compressed',
+  '--show-ignored', '--last25', '--review-cleanup', '--uncatalogued', '--full-ids', '--subagents', '--no-html', '--detailed', '--compressed',
   '--exportable', '--not-exportable', '--archived', '--active', '--open', '--no-cache', '--clear-cache',
   '--keep-source', '--keep-source-on-problem', '--cache', '--clean', '--dry-run', '--yes', '--include-corpus',
 ]);
@@ -280,12 +281,19 @@ export function parseArgs (argv: string[]): ParsedArgs {
   if (booleans.has('--info') && booleans.has('--current') && positionals.length > 0)
     return { ok: false, error: '--info --current accepts no session positional.' };
   if ((booleans.has('--show-ignored') || booleans.has('--last25') || booleans.has('--full-ids')
+    || booleans.has('--review-cleanup')
     || booleans.has('--subagents') || values.has('--find') || values.has('--limit') || values.has('--since') || values.has('--until')
     || values.has('--past') || values.has('--date-field') || values.has('--sort') || values.has('--format') || values.has('--group-by')
     || booleans.has('--archived') || booleans.has('--active') || values.has('--client') || values.has('--kind') || values.has('--workspace') || values.has('--hint') || booleans.has('--uncatalogued')
     || values.has('--min-size') || values.has('--max-size') || booleans.has('--exportable') || booleans.has('--not-exportable')
     || booleans.has('--open') || booleans.has('--no-cache') || booleans.has('--clear-cache') || values.has('--report-dir') || booleans.has('--no-html') || booleans.has('--detailed') || booleans.has('--compressed') || values.has('--compression') || values.has('--html-output')) && !listRequested)
     return { ok: false, error: 'Listing options are available only when listing sessions.' };
+  if (booleans.has('--review-cleanup') && values.has('--hint'))
+    return { ok: false, error: '--review-cleanup cannot be combined with --hint. Review all categories together.' };
+  if (booleans.has('--review-cleanup') && values.has('--group-by'))
+    return { ok: false, error: '--review-cleanup groups by category and cannot be combined with --group-by.' };
+  if (booleans.has('--review-cleanup') && (booleans.has('--compressed') || values.has('--compression')))
+    return { ok: false, error: '--review-cleanup does not support compressed HTML.' };
   const compression = values.get('--compression');
   if (compression !== undefined && compression !== 'gzip' && compression !== 'brotli')
     return { ok: false, error: 'Usage: --compression gzip|brotli' };
@@ -330,6 +338,7 @@ export function parseArgs (argv: string[]): ParsedArgs {
     options: {
       help: booleans.has('--help'),
       list: listRequested,
+      reviewCleanup: booleans.has('--review-cleanup'),
       info: booleans.has('--info'),
       full: booleans.has('--full'),
       showIgnored: booleans.has('--show-ignored'),
@@ -397,6 +406,7 @@ export const CLI_LISTING_HELP = `Usage: copilot-chat-export <options>
 
 Listing:
   --list                         List sessions (the default with no action)
+  --review-cleanup               List cleanup candidates by category without changing chat data
   --limit N                      Keep the newest N matching conversations
   --last25                       Alias for --limit 25
   --since YYYY-MM-DD             Include from this local calendar day

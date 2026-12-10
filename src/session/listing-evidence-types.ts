@@ -97,6 +97,9 @@ export interface ListingEvidence {
   models: string[];
   bytes: number | null;
   byteScope: string;
+  mainBytes?: number | null;
+  subagentBytes?: number | null;
+  subagentScopes?: number;
   files: ListingFileChange[];
   editTurns: number | null;
   errors: number | null;

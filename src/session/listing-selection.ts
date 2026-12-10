@@ -21,6 +21,9 @@ export interface ListingConversationSize {
   complete: boolean;
   backings: number;
   measuredBackings: number;
+  mainBytes: number | null;
+  subagentBytes: number | null;
+  subagentScopes: number;
 }
 export interface ListingSelection {
   groups: ConversationGroup[];
@@ -243,6 +246,7 @@ function conversationSize (
   evidence: ReadonlyMap<string, ListingEvidence>,
 ): ListingConversationSize {
   const values = new Map<string, number | null>();
+  const compositions = new Map<string, { main: number; subagents: number; scopes: number }>();
   for (const row of group.occurrences) {
     if (row.backing.status !== 'verified')
       continue;
@@ -252,6 +256,10 @@ function conversationSize (
     const bytes = evidence.get(row.occurrenceId)?.bytes ?? null;
     if (!values.has(key) || values.get(key) === null)
       values.set(key, bytes);
+    const data = evidence.get(row.occurrenceId);
+    if (data?.mainBytes !== null && data?.mainBytes !== undefined
+      && data.subagentBytes !== null && data.subagentBytes !== undefined)
+      compositions.set(key, { main: data.mainBytes, subagents: data.subagentBytes, scopes: data.subagentScopes ?? 0 });
   }
   const measured = [...values.values()].filter((value): value is number => value !== null && Number.isSafeInteger(value));
   return {
@@ -259,6 +267,11 @@ function conversationSize (
     complete: values.size > 0 && measured.length === values.size,
     backings: values.size,
     measuredBackings: measured.length,
+    mainBytes: compositions.size
+      ? [...compositions.values()].reduce((sum, value) => sum + value.main, 0) : null,
+    subagentBytes: compositions.size
+      ? [...compositions.values()].reduce((sum, value) => sum + value.subagents, 0) : null,
+    subagentScopes: [...compositions.values()].reduce((sum, value) => sum + value.scopes, 0),
   };
 }
 

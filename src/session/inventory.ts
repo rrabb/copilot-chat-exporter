@@ -17,7 +17,7 @@ import { listJournalFiles } from './journal-files.ts';
 import { setSessionSourceFields } from './session-source-metadata.ts';
 import { discoverCopilotAppCatalog } from './app-catalog.ts';
 import { applyCleanupHints, discoverUncataloguedSdkFolders } from './sdk-folder-discovery.ts';
-import type { SdkFolderDiscoverySummary } from './sdk-folder-discovery.ts';
+import type { SdkFolderDiscovery, SdkFolderDiscoverySummary } from './sdk-folder-discovery.ts';
 import type {
   InventoryDiagnostic, SessionOccurrence, SessionProvider,
 } from './sources.ts';
@@ -122,6 +122,7 @@ export interface SessionInventory {
   /** Raw file bytes shared by listing stages in this run. */
   fileCache?: ListingFileCache;
   sdkFolderDiscovery?: SdkFolderDiscoverySummary;
+  sdkFolderDetails?: SdkFolderDiscovery;
 }
 
 /** Index-only and unknown/provider rows remain visible even without a readable backing. */
@@ -415,5 +416,8 @@ export async function inventorySessions (userDataRoot: string, options: Provider
   occurrences.forEach(setSessionSourceFields);
   occurrences.sort((a, b) => (b.activityTimestamp ?? -Infinity) - (a.activityTimestamp ?? -Infinity)
     || a.occurrenceId.localeCompare(b.occurrenceId));
-  return { userDataRoot: root, occurrences, diagnostics, fileCache, sdkFolderDiscovery: sdkFolders.summary };
+  return {
+    userDataRoot: root, occurrences, diagnostics, fileCache,
+    sdkFolderDiscovery: sdkFolders.summary, sdkFolderDetails: sdkFolders,
+  };
 }

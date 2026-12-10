@@ -30,6 +30,10 @@ import { selectListingSessions } from './session/listing-selection.ts';
 import { ListingMetadataCache } from './session/listing-metadata-cache.ts';
 import { formatListingCsv, formatListingJson, listingScopeObject } from './session/listing-output.ts';
 import { formatListingGroups, formatListingGroupsCsv, formatListingGroupsJson } from './session/listing-groups.ts';
+import {
+  buildCleanupReview, formatCleanupCsv, formatCleanupGroupsCsv, formatCleanupGroupsJson,
+  formatCleanupJson, formatCleanupReview, formatCleanupReviewHtml,
+} from './session/cleanup-review.ts';
 import { writeArchive } from './archive-writer.ts';
 import type { CompanionArtifact } from './export-policy.ts';
 import {
@@ -303,7 +307,7 @@ if (!parsed.ok) {
 }
 const {
   help: helpMode,
-  list: listMode, info: infoMode, full: fullMode, current: currentMode, verify: verifyMode, strict: strictMode, json: jsonMode,
+  list: listMode, reviewCleanup: reviewCleanupMode, info: infoMode, full: fullMode, current: currentMode, verify: verifyMode, strict: strictMode, json: jsonMode,
   explain: explainMode,
   showIgnored: showIgnoredMode, last25: last25Mode, limit, since, until, past, dateField, clients, kinds,
   fullIds: fullIdsMode, subagents: subagentsMode, find: findText, noHtml: noHtmlMode, detailed: detailedMode,
@@ -448,9 +452,9 @@ try {
     const inventoryMs = performance.now() - inventoryStarted;
     const generatedAt = new Date();
     const listingOptions = {
-      showIgnored: showIgnoredMode,
-      last25: last25Mode,
-      ...(limit === null ? {} : { limit }),
+      showIgnored: reviewCleanupMode || showIgnoredMode,
+      last25: reviewCleanupMode ? false : last25Mode,
+      ...(limit === null || reviewCleanupMode ? {} : { limit }),
       ...(since === null ? {} : { since }),
       ...(until === null ? {} : { until }),
       ...(past === null ? {} : { past }),
@@ -465,7 +469,7 @@ try {
       kinds,
       workspaces,
       hints,
-      ...(uncatalogued === null ? {} : { uncatalogued }),
+      ...(reviewCleanupMode ? { uncatalogued: 'include' as const } : uncatalogued === null ? {} : { uncatalogued }),
       sdkFolderDiscovery: inventory.sdkFolderDiscovery,
       fullIds: fullIdsMode,
       subagents: subagentsMode,
@@ -475,6 +479,7 @@ try {
       terminalWidth: process.stdout.columns,
       referenceYear: generatedAt.getFullYear(),
       diagnostics: inventory.diagnostics,
+      reviewCleanup: reviewCleanupMode,
     };
     const selectionEvidenceStarted = performance.now();
     const selectionEvidence = await collectListingEvidence(inventory.occurrences, {
@@ -505,13 +510,23 @@ try {
     const cacheStats = listingCache.snapshot();
     const renderEvidence = evidence ?? selectionEvidence;
     const renderStarted = performance.now();
-    const terminal = groupBy === 'workspace'
-      ? formatListingGroups(selection, listingOptions)
-      : formatSessionListing(inventory.occurrences, listingOptions, renderEvidence, selection);
+    const cleanupReview = reviewCleanupMode
+      ? buildCleanupReview(selection, {
+        ...listingOptions,
+        ...(limit === null && !last25Mode ? {} : { limit: limit ?? 25 }),
+      },
+        renderEvidence, inventory.sdkFolderDetails?.noEventFolders ?? [], generatedAt.getTime())
+      : null;
+    const terminal = cleanupReview ? formatCleanupReview(cleanupReview)
+      : groupBy === 'workspace'
+        ? formatListingGroups(selection, listingOptions)
+        : formatSessionListing(inventory.occurrences, listingOptions, renderEvidence, selection);
     const regularHtml = reportDirArg === null ? null
-      : formatSessionListingHtml(inventory.occurrences, htmlListingOptions, generatedAt.toISOString(), renderEvidence, htmlSelection);
+      : cleanupReview ? formatCleanupReviewHtml(cleanupReview)
+        : formatSessionListingHtml(inventory.occurrences, htmlListingOptions, generatedAt.toISOString(), renderEvidence, htmlSelection);
     const detailedHtml = reportDirArg === null ? null
-      : formatDetailedSessionListingHtml(inventory.occurrences, evidence!, htmlListingOptions, generatedAt.toISOString(), htmlSelection);
+      : cleanupReview ? formatCleanupReviewHtml(cleanupReview)
+        : formatDetailedSessionListingHtml(inventory.occurrences, evidence!, htmlListingOptions, generatedAt.toISOString(), htmlSelection);
     let htmlPath: string | null = null;
     let openPath: string | null = null;
     if (reportDirArg === null && !noHtmlMode) {
@@ -519,8 +534,10 @@ try {
         ? defaultListingHtmlPath(process.cwd(), generatedAt, detailedMode)
         : path.resolve(htmlOutputArg);
       const html = detailedMode
-        ? formatDetailedSessionListingHtml(inventory.occurrences, evidence!, htmlListingOptions, generatedAt.toISOString(), htmlSelection)
-        : formatSessionListingHtml(inventory.occurrences, htmlListingOptions, generatedAt.toISOString(), renderEvidence, htmlSelection);
+        ? cleanupReview ? formatCleanupReviewHtml(cleanupReview)
+          : formatDetailedSessionListingHtml(inventory.occurrences, evidence!, htmlListingOptions, generatedAt.toISOString(), htmlSelection)
+        : cleanupReview ? formatCleanupReviewHtml(cleanupReview)
+          : formatSessionListingHtml(inventory.occurrences, htmlListingOptions, generatedAt.toISOString(), renderEvidence, htmlSelection);
       const output = compressionMode ? compressDetailedListingHtml(html, compressionMode) : html;
       htmlPath = await writeListingHtml(destination, output, overwriteMode);
       openPath = htmlPath;
@@ -531,10 +548,12 @@ try {
       }
     }
     const renderMs = performance.now() - renderStarted;
-    const conversationsJson = formatListingJson(selection, listingOptions);
-    const conversationsCsv = formatListingCsv(selection, listingOptions);
-    const groupsJson = groupBy === null ? undefined : formatListingGroupsJson(selection, listingOptions);
-    const groupsCsv = groupBy === null ? undefined : formatListingGroupsCsv(selection);
+    const conversationsJson = cleanupReview ? formatCleanupJson(cleanupReview) : formatListingJson(selection, listingOptions);
+    const conversationsCsv = cleanupReview ? formatCleanupCsv(cleanupReview) : formatListingCsv(selection, listingOptions);
+    const groupsJson = cleanupReview ? formatCleanupGroupsJson(cleanupReview)
+      : groupBy === null ? undefined : formatListingGroupsJson(selection, listingOptions);
+    const groupsCsv = cleanupReview ? formatCleanupGroupsCsv(cleanupReview)
+      : groupBy === null ? undefined : formatListingGroupsCsv(selection);
     if (reportDirArg !== null) {
       const writeStarted = performance.now();
       const basis = Object.fromEntries(selection.selectedGroups.map((group) => [group.key,
@@ -551,6 +570,7 @@ try {
           exportable: exportableMode, notExportable: notExportableMode, open: openMode, find: findText,
           last25: last25Mode, showIgnored: showIgnoredMode, subagents: subagentsMode, fullIds: fullIdsMode,
           noCache: noCacheMode, clearCache: clearCacheMode,
+          reviewCleanup: reviewCleanupMode,
         },
         scope,
         scopeBanner: scope.banner,
@@ -560,6 +580,14 @@ try {
         selectionSizes,
         timingsMs: { inventory: inventoryMs, selection: selectionMs, evidence: evidenceMs, render: renderMs },
         listingCache: cacheStats,
+        ...(cleanupReview ? { cleanupReview: {
+          distinctCandidates: cleanupReview.distinctCandidates,
+          knownBytes: cleanupReview.knownBytes,
+          unknownByteCandidates: cleanupReview.unknownByteCandidates,
+          changedDuringReview: cleanupReview.changedDuringReview,
+          categories: cleanupReview.categories,
+          largeLogBytes: cleanupReview.largeLogBytes,
+        } } : {}),
       }, null, 2)}\n`;
       const result = await writeListingReportDirectory(reportDirArg, {
         terminal: `VS Code user-data root: ${inventory.userDataRoot}\n\n${terminal}\n`,
@@ -579,9 +607,9 @@ try {
     const log = machine ? console.error : console.log;
     log(`VS Code user-data root: ${inventory.userDataRoot}\n`);
     if (listingFormat === 'json')
-      console.log((groupsJson ?? conversationsJson).trimEnd());
+      console.log((cleanupReview ? conversationsJson : groupsJson ?? conversationsJson).trimEnd());
     else if (listingFormat === 'csv')
-      console.log((groupsCsv ?? conversationsCsv).trimEnd());
+      console.log((cleanupReview ? conversationsCsv : groupsCsv ?? conversationsCsv).trimEnd());
     else
       console.log(terminal);
     detailedMode && noHtmlMode && console.warn('Invalid flag combination: --detailed requests an HTML report but --no-html suppresses it. Only the compact console listing was produced.');
