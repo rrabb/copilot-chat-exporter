@@ -123,6 +123,7 @@ test('terminal sub-agent rows print an exact child selector instead of a parent 
     occurrenceId: 'child',
     title: 'Child row',
     sessionId: `${parent.sessionId}#subagent/call_one`,
+    selector: parent.sessionId,
     parentOccurrenceId: parent.occurrenceId,
     backing: { status: 'verified', source: {
       kind: 'sdk-events', provider: 'agent-host', sessionId: id, path: 'C:\\sdk\\events.jsonl',

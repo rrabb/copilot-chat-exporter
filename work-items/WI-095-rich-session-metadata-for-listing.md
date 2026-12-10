@@ -11,7 +11,7 @@ Part of WI-089, created because session discovery alone doesn't support finding 
 - Support cleanup decisions through size, availability, archive, duplicate and usage evidence.
 - Depends on [WI-090](WI-090-source-model-and-listing-terms.md).
 - Parent: [WI-089](WI-089-copilot-app-session-discovery.md).
-- Status 261210: functionally complete. The core goal is met. Nice-to-have items remain open. See [Status 261210](#status-261210).
+- Status 261210: ✅ Done. Workspace bytes moved to WI-099; other nice-to-have items went to the Inbox. See [Status 261210](#status-261210).
 
 ## Original goal
 

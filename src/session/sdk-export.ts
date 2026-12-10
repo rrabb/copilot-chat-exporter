@@ -173,17 +173,17 @@ export function selectSdkSession (occurrences: readonly SessionOccurrence[], sel
   const wanted = selector.toLowerCase().replaceAll('-', '');
   const prefix = wanted.length >= 8 && /^[0-9a-f]+$/u.test(wanted);
   const matches = new Map<string, SdkSelection>();
-  const selectedChild = occurrences.find((occurrence) => occurrence.sessionId.toLowerCase() === selector.toLowerCase()
+  const selectedChildren = occurrences.filter((occurrence) => occurrence.sessionId.toLowerCase() === selector.toLowerCase()
     && occurrence.backing.status === 'verified' && occurrence.backing.source.kind === 'sdk-events'
     && occurrence.backing.source.scope.kind === 'subagent');
   for (const occurrence of occurrences) {
     const backing = occurrence.backing;
     if (backing.status !== 'verified' || backing.source.kind !== 'sdk-events' || backing.source.scope.kind !== 'main')
       continue;
-    const parentOfSelectedChild = selectedChild?.backing.status === 'verified'
-      && selectedChild.backing.source.kind === 'sdk-events'
-      && selectedChild.backing.source.path === backing.source.path
-      && selectedChild.backing.source.sessionId === backing.source.sessionId;
+    const parentOfSelectedChild = selectedChildren.some((child) => child.backing.status === 'verified'
+      && child.backing.source.kind === 'sdk-events'
+      && child.backing.source.path === backing.source.path
+      && child.backing.source.sessionId === backing.source.sessionId);
     const native = occurrence.sessionId.replace(/^.*?:\//u, '').split('#')[0]!.toLowerCase().replaceAll('-', '');
     const sdk = backing.source.sessionId.toLowerCase().replaceAll('-', '');
     const exact = occurrence.sessionId.toLowerCase() === selector.toLowerCase()
@@ -191,10 +191,16 @@ export function selectSdkSession (occurrences: readonly SessionOccurrence[], sel
     if (parentOfSelectedChild || exact || (prefix && (native.startsWith(wanted) || sdk.startsWith(wanted))))
       matches.set(`${backing.source.path}|${backing.source.chatIdentity}`, { occurrence, source: backing.source });
   }
-  if (selectedChild && matches.size === 0 && selectedChild.backing.status === 'verified'
-    && selectedChild.backing.source.kind === 'sdk-events')
-    matches.set(`${selectedChild.backing.source.path}|${selectedChild.backing.source.chatIdentity}`,
-      { occurrence: selectedChild, source: selectedChild.backing.source });
+  for (const child of selectedChildren) {
+    const childBacking = child.backing;
+    if (childBacking.status !== 'verified' || childBacking.source.kind !== 'sdk-events')
+      continue;
+    if ([...matches.values()].some((candidate) => candidate.source.path === childBacking.source.path
+      && candidate.source.sessionId === childBacking.source.sessionId))
+      continue;
+    matches.set(`${childBacking.source.path}|${childBacking.source.chatIdentity}`,
+      { occurrence: child, source: childBacking.source });
+  }
   const found = [...matches.values()];
   return found.length === 0 ? null : found.length === 1 ? found[0]! : found;
 }
