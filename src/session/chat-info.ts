@@ -136,9 +136,10 @@ export function selectChatInfoOccurrence (inventory: SessionInventory, selector?
   const exactChildren = inventory.occurrences.filter((row) => row.backing.status === 'verified'
     && row.backing.source.kind === 'sdk-events' && row.backing.source.scope.kind === 'subagent'
     && row.sessionId.toLowerCase() === wanted!.toLowerCase());
-  if (exactChildren.length === 1) return exactChildren[0]!;
-  if (exactChildren.length > 1)
-    throw new ChatInfoSelectionError(`The selector matches ${exactChildren.length} SDK child conversations. Pass a verified qualified SDK key.`);
+  const exactChildGroups = groupOccurrences(exactChildren);
+  if (exactChildGroups.length === 1) return exactChildGroups[0]!.representative;
+  if (exactChildGroups.length > 1)
+    throw new ChatInfoSelectionError(`The selector matches ${exactChildGroups.length} SDK child conversations. Pass a verified qualified SDK key.`);
   const checked = inspectSdkSelection(inventory.occurrences, inventory.diagnostics, wanted);
   if (checked.blockingDiagnostics.length)
     throw new ChatInfoSelectionError('The selector could hide a chat and cannot be resolved safely. Exact Local paths and verified SDK keys are available in --list.');

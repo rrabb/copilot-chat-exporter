@@ -105,6 +105,39 @@ test('duplicate Local IDs show the exact path for each conversation group', () =
   ]));
 });
 
+test('terminal sub-agent rows print an exact child selector instead of a parent prefix', () => {
+  const id = '11111111-2222-4333-8444-555555555555';
+  const parent = localOccurrence(id, {
+    provider: 'agent-host',
+    localJournalPath: undefined,
+    sessionId: `agent-host-copilotcli:/${id}`,
+    backing: { status: 'verified', source: {
+      kind: 'sdk-events', provider: 'agent-host', sessionId: id, path: 'C:\\sdk\\events.jsonl',
+      schemaVersion: 1, producer: 'test', scope: { kind: 'main' }, chatIdentity: `agent-host-copilotcli:/${id}`,
+      provenance: { userDataRoot: 'C:\\Code', workspaceStoragePath: 'C:\\Code\\w' },
+      identityEvidence: [], identityWarnings: [], scopeWarnings: [], sha256: 'sdk',
+    } },
+  });
+  const child: SessionOccurrence = {
+    ...parent,
+    occurrenceId: 'child',
+    title: 'Child row',
+    sessionId: `${parent.sessionId}#subagent/call_one`,
+    parentOccurrenceId: parent.occurrenceId,
+    backing: { status: 'verified', source: {
+      kind: 'sdk-events', provider: 'agent-host', sessionId: id, path: 'C:\\sdk\\events.jsonl',
+      schemaVersion: 1, producer: 'test', scope: {
+        kind: 'subagent', agentId: 'child-agent', parentToolCallId: 'call_one', evidenceRecordIds: ['binding'],
+      }, chatIdentity: parent.sessionId, provenance: parent.provenance,
+      identityEvidence: [], identityWarnings: [], scopeWarnings: [], sha256: 'sdk',
+    } },
+  };
+  const listing = formatSessionListing([parent, child], { subagents: true });
+
+  assert.ok(listing.includes(child.sessionId));
+  assert.match(listing, /\[\d+\] agent-host-copilotcli:\/11111111-2222-4333-8444-555555555555#subagent\/call_one/u);
+});
+
 test('listing filters ignored entries, groups exact duplicate journals, and summarizes counts', () => {
   const first = localOccurrence('duplicate', {
     occurrenceId: 'duplicate-a',

@@ -194,10 +194,10 @@ function deriveSessionSourceMetadata (row: SessionOccurrence): SessionSourceMeta
         confidence: 'verified' as const, sourceRoute: 'sdk-event-validation' as const,
         evidence: 'The qualified SDK key resolves to a header-validated backing.',
       }
-      : child && fullSdk && row.selector
+      : child && fullSdk
         ? {
-          value: row.selector, confidence: 'verified' as const, sourceRoute: 'sdk-event-validation' as const,
-          evidence: 'The child resolved to an indexed and verified parent export key.',
+          value: row.sessionId, confidence: 'verified' as const, sourceRoute: 'sdk-event-validation' as const,
+          evidence: 'The exact child scope key resolves to its verified SDK backing.',
         }
         : unknown<string>('No unique, verified export selector is available for this reference.');
   const itemId = child

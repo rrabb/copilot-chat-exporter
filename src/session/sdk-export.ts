@@ -101,7 +101,7 @@ export async function exportSdkScope (source: SdkEventSource, options: SdkExport
 
 export interface SdkSelection { occurrence: SessionOccurrence; source: SdkEventSource }
 
-const SDK_SESSION_KEY_PATTERN = /^(?:agent-host-copilotcli|copilotcli|copilot-app|sdk-folder):\/[a-z0-9._~-]+(?:[/#][a-z0-9._~-]+)*$/i;
+const SDK_SESSION_KEY_PATTERN = /^(?:agent-host-copilotcli|copilotcli|copilot-app|sdk-folder):\/[a-z0-9._~-]+(?:(?:[/#?])[a-z0-9._~%=-]+)*$/i;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface SdkSelectionCheck {
@@ -128,7 +128,10 @@ export function inspectSdkSelection (
   diagnostics: readonly InventoryDiagnostic[],
   selector: string,
 ): SdkSelectionCheck {
-  const qualified = SDK_SESSION_KEY_PATTERN.test(selector);
+  const exactChild = occurrences.some((occurrence) => occurrence.sessionId.toLowerCase() === selector.toLowerCase()
+    && isChildScopeKey(occurrence.sessionId) && occurrence.backing.status === 'verified'
+    && occurrence.backing.source.kind === 'sdk-events' && occurrence.backing.source.scope.kind === 'subagent');
+  const qualified = exactChild || SDK_SESSION_KEY_PATTERN.test(selector);
   const local = occurrences.filter((occurrence) =>
     occurrence.provider === 'local' && UUID.test(occurrence.sessionId)
     && occurrence.localJournalPath !== undefined
@@ -163,25 +166,35 @@ export function inspectSdkSelection (
 }
 
 /**
- * A verified main-scope Agent Host or Copilot CLI chat selected by its exact qualified chat key,
- * its native chat UUID, or the SDK backing session ID (the folder name under `session-state`), or
- * a unique prefix of at least 8 hex characters of either. Several workspace references to one backing are one chat.
+ * A verified Agent Host or Copilot CLI chat selected by an exact key, its native chat UUID, its
+ * backing ID, or a unique ID prefix. An exact child key uses its verified parent backing.
  */
 export function selectSdkSession (occurrences: readonly SessionOccurrence[], selector: string): SdkSelection | SdkSelection[] | null {
   const wanted = selector.toLowerCase().replaceAll('-', '');
   const prefix = wanted.length >= 8 && /^[0-9a-f]+$/u.test(wanted);
   const matches = new Map<string, SdkSelection>();
+  const selectedChild = occurrences.find((occurrence) => occurrence.sessionId.toLowerCase() === selector.toLowerCase()
+    && occurrence.backing.status === 'verified' && occurrence.backing.source.kind === 'sdk-events'
+    && occurrence.backing.source.scope.kind === 'subagent');
   for (const occurrence of occurrences) {
     const backing = occurrence.backing;
     if (backing.status !== 'verified' || backing.source.kind !== 'sdk-events' || backing.source.scope.kind !== 'main')
       continue;
+    const parentOfSelectedChild = selectedChild?.backing.status === 'verified'
+      && selectedChild.backing.source.kind === 'sdk-events'
+      && selectedChild.backing.source.path === backing.source.path
+      && selectedChild.backing.source.sessionId === backing.source.sessionId;
     const native = occurrence.sessionId.replace(/^.*?:\//u, '').split('#')[0]!.toLowerCase().replaceAll('-', '');
     const sdk = backing.source.sessionId.toLowerCase().replaceAll('-', '');
     const exact = occurrence.sessionId.toLowerCase() === selector.toLowerCase()
       || occurrence.selector?.toLowerCase() === selector.toLowerCase();
-    if (exact || (prefix && (native.startsWith(wanted) || sdk.startsWith(wanted))))
+    if (parentOfSelectedChild || exact || (prefix && (native.startsWith(wanted) || sdk.startsWith(wanted))))
       matches.set(`${backing.source.path}|${backing.source.chatIdentity}`, { occurrence, source: backing.source });
   }
+  if (selectedChild && matches.size === 0 && selectedChild.backing.status === 'verified'
+    && selectedChild.backing.source.kind === 'sdk-events')
+    matches.set(`${selectedChild.backing.source.path}|${selectedChild.backing.source.chatIdentity}`,
+      { occurrence: selectedChild, source: selectedChild.backing.source });
   const found = [...matches.values()];
   return found.length === 0 ? null : found.length === 1 ? found[0]! : found;
 }

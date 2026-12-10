@@ -5,6 +5,7 @@ import { writeArchive } from './archive-writer.ts';
 import { createHostContext, resolveOutputPath, setWorkspaceRoot, workspacePath } from './host.ts';
 import { buildExportSummary, formatExportSummary } from './export-summary.ts';
 import { inventorySessions } from './session/inventory.ts';
+import { isChildScopeKey } from './session/sources.ts';
 import { questionWarningLines } from './session/questions.ts';
 import { inspectSdkSelection, readSdkScope, readUsageForSource, renderSdkExport } from './session/sdk-export.ts';
 import type { SdkExport, SdkSelection, SdkSelectionCheck } from './session/sdk-export.ts';
@@ -215,7 +216,10 @@ async function runSdkCommandFromCopy (options: SdkCommandOptions): Promise<numbe
   }
   const root = receipt?.root ?? options.root;
   const existing = await existingUserDataSnapshot(root);
-  const inventory = await inventorySessions(root, { copilotHome: existing?.copilotHome, identityOnly: true });
+  const inventory = await inventorySessions(root, {
+    copilotHome: existing?.copilotHome,
+    identityOnly: !isChildScopeKey(options.selector),
+  });
   const checked = inspectSdkSelection(inventory.occurrences, inventory.diagnostics, options.selector);
   const { sdk: selection } = checked;
   if (checked.qualified) {

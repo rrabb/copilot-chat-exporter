@@ -35,6 +35,11 @@ export function formatSessionListing (
       && !group.occurrences.some((row) => row.selector);
     if (appOnly)
       return '-';
+    if (isChild(group))
+      return group.representative.backing.status === 'verified'
+        && group.representative.backing.source.kind === 'sdk-events'
+        && group.representative.backing.source.scope.kind === 'subagent'
+        ? group.representative.sessionId : '-';
     if (group.representative.route === 'sdk-folder-scan')
       return group.representative.selector ?? group.representative.sessionId;
     return options.fullIds ? group.representative.sessionId : ids.get(group.key) ?? group.representative.sessionId;
