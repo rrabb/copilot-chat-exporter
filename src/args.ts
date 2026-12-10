@@ -11,6 +11,7 @@ export interface CliOptions {
   help: boolean;
   list: boolean;
   reviewCleanup: boolean;
+  reviewCleanupCategory: typeof REVIEW_CLEANUP_CATEGORIES[number] | null;
   info: boolean;
   full: boolean;
   showIgnored: boolean;
@@ -80,7 +81,7 @@ export type ParsedArgs =
 
 const BOOLEAN_FLAGS = new Set([
   '--help', '--list', '--info', '--full', '--current', '--overwrite', '--verify', '--audit', '--explain', '--strict', '--json',
-  '--show-ignored', '--last25', '--review-cleanup', '--uncatalogued', '--full-ids', '--subagents', '--no-html', '--detailed', '--compressed',
+  '--show-ignored', '--last25', '--uncatalogued', '--full-ids', '--subagents', '--no-html', '--detailed', '--compressed',
   '--exportable', '--not-exportable', '--archived', '--active', '--open', '--no-cache', '--clear-cache',
   '--keep-source', '--keep-source-on-problem', '--cache', '--clean', '--dry-run', '--yes', '--include-corpus',
 ]);
@@ -118,15 +119,47 @@ const VALUE_FLAGS: Record<string, string> = {
 
 const ACTION_FLAGS = ['--golden', '--snapshot'] as const;
 const ACTIONS = new Set(['check', 'update']);
+export const REVIEW_CLEANUP_CATEGORIES = [
+  'uncatalogued-sdk-folder',
+  'one-shot-run',
+  'possible-orphaned-chat',
+  'workspace-missing',
+  'duplicate-content',
+  'confirmed-empty',
+  'fix-title',
+  'new-chat-unknown',
+  'deleted-in-client',
+  'ambiguous',
+  'superseded-placeholder',
+  'empty-sdk-folder',
+  'large-review-only',
+] as const;
 
 export function parseArgs (argv: string[]): ParsedArgs {
   const booleans = new Set<string>();
   const values = new Map<string, string>();
   const positionals: string[] = [];
   let uncatalogued: 'include' | 'only' | null = null;
+  let reviewCleanupCategory: typeof REVIEW_CLEANUP_CATEGORIES[number] | null = null;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === '--review-cleanup') {
+      if (booleans.has(arg))
+        return { ok: false, error: `Option '${arg}' was supplied more than once.` };
+      booleans.add(arg);
+      const category = argv[i + 1]?.toLowerCase();
+      if (category && !category.startsWith('--')) {
+        if (!REVIEW_CLEANUP_CATEGORIES.includes(category as typeof REVIEW_CLEANUP_CATEGORIES[number]))
+          return {
+            ok: false,
+            error: `Unknown --review-cleanup category '${category}'. Valid values: ${REVIEW_CLEANUP_CATEGORIES.join(', ')}.`,
+          };
+        reviewCleanupCategory = category as typeof REVIEW_CLEANUP_CATEGORIES[number];
+        i += 1;
+      }
+      continue;
+    }
     if (arg === '--uncatalogued') {
       if (uncatalogued !== null)
         return { ok: false, error: `Option '${arg}' was supplied more than once.` };
@@ -339,6 +372,7 @@ export function parseArgs (argv: string[]): ParsedArgs {
       help: booleans.has('--help'),
       list: listRequested,
       reviewCleanup: booleans.has('--review-cleanup'),
+      reviewCleanupCategory,
       info: booleans.has('--info'),
       full: booleans.has('--full'),
       showIgnored: booleans.has('--show-ignored'),
@@ -406,7 +440,7 @@ export const CLI_LISTING_HELP = `Usage: copilot-chat-export <options>
 
 Listing:
   --list                         List sessions (the default with no action)
-  --review-cleanup               List cleanup candidates by category without changing chat data
+  --review-cleanup [category]    Summarize cleanup candidates, or list one category
   --limit N                      Keep the newest N matching conversations
   --last25                       Alias for --limit 25
   --since YYYY-MM-DD             Include from this local calendar day

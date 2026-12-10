@@ -67,7 +67,7 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 | Recovery | `--uncatalogued` | Includes hidden uncatalogued SDK folders with 0-2 recorded user prompts. A folder with a recorded VS Code client marker stays visible by default. Add `only` to limit the whole list to uncatalogued folders. |
 | | `--show-ignored` | Shows all rows hidden by default, including chats tombstoned in the Agent Host V2 catalog. |
 | Cleanup | `--hint <code>` | Repeat the flag or use commas. Codes: `deleted-in-client`, `one-shot-run`, `possible-orphaned-chat`, `workspace-missing`, `forked`, `duplicate-content`. |
-| | `--review-cleanup` | Lists all cleanup categories together. It includes hidden and uncatalogued rows. It doesn't delete anything. |
+| | `--review-cleanup [category]` | Summarizes all cleanup categories, or lists rows for one category code. It includes hidden and uncatalogued rows. It doesn't delete anything. |
 | Size | `--min-size`, `--max-size` | Plain bytes or `KB`, `MB`, `GB` (all 1024-based, so `1MB` is 1,048,576 bytes). |
 | State | `--exportable`, `--not-exportable` | Whether the tool can export the chat today. |
 | | `--archived`, `--active` | Only chats with a recorded archive state. See the limitations. |
@@ -94,9 +94,11 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 
 ## Review cleanup candidates
 
-Run `node src/cli.ts --review-cleanup --no-html` for one read-only review. It groups candidates by reason and lists each candidate once in JSON or CSV.
+Run `node src/cli.ts --review-cleanup --no-html` for a short summary table. Add a category code, for example `--review-cleanup one-shot-run`, to see that category's rows. Invalid codes print the accepted list.
 
-The report uses a 20 MiB threshold for `large-log`. Category totals overlap. Use the distinct total instead of adding category totals. Bytes are measured source bytes, not disk space that removal would free. Unknown bytes stay `null` or `unknown`. The report names the byte basis for every row.
+The `large-review-only` category uses a 20 MiB threshold and appears as "large (review only)". It has a separate total because size alone isn't a cleanup signal. Other category totals overlap. Use the distinct cleanup total instead of adding them. Bytes are measured source bytes, not disk space that removal would free. Unknown bytes stay `null` or `unknown`. The report names the byte basis for every row.
+
+Terminal dates use `MMDD` with one header year when all shown rows share a year. Other rows use `YYMMDD`. Terminal sizes use `b`, `kb`, `mb` and `gb` with a 1024 basis. JSON and CSV keep raw integer bytes and ISO dates. `--report-dir` keeps every candidate and every category, even when the terminal command names one category.
 
 The age column helps you compare candidates. Age alone is not a cleanup signal. SDK parent rows use the complete `events.jsonl` size. Separate `mainBytes` and `subagentBytes` fields explain the composition. Sub-agent records stay inside the parent log.
 

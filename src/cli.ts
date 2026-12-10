@@ -307,7 +307,7 @@ if (!parsed.ok) {
 }
 const {
   help: helpMode,
-  list: listMode, reviewCleanup: reviewCleanupMode, info: infoMode, full: fullMode, current: currentMode, verify: verifyMode, strict: strictMode, json: jsonMode,
+  list: listMode, reviewCleanup: reviewCleanupMode, reviewCleanupCategory, info: infoMode, full: fullMode, current: currentMode, verify: verifyMode, strict: strictMode, json: jsonMode,
   explain: explainMode,
   showIgnored: showIgnoredMode, last25: last25Mode, limit, since, until, past, dateField, clients, kinds,
   fullIds: fullIdsMode, subagents: subagentsMode, find: findText, noHtml: noHtmlMode, detailed: detailedMode,
@@ -517,7 +517,8 @@ try {
       },
         renderEvidence, inventory.sdkFolderDetails?.noEventFolders ?? [], generatedAt.getTime())
       : null;
-    const terminal = cleanupReview ? formatCleanupReview(cleanupReview)
+    const terminal = cleanupReview
+      ? formatCleanupReview(cleanupReview, reviewCleanupCategory)
       : groupBy === 'workspace'
         ? formatListingGroups(selection, listingOptions)
         : formatSessionListing(inventory.occurrences, listingOptions, renderEvidence, selection);
@@ -571,6 +572,7 @@ try {
           last25: last25Mode, showIgnored: showIgnoredMode, subagents: subagentsMode, fullIds: fullIdsMode,
           noCache: noCacheMode, clearCache: clearCacheMode,
           reviewCleanup: reviewCleanupMode,
+          reviewCleanupCategory,
         },
         scope,
         scopeBanner: scope.banner,
@@ -586,7 +588,10 @@ try {
           unknownByteCandidates: cleanupReview.unknownByteCandidates,
           changedDuringReview: cleanupReview.changedDuringReview,
           categories: cleanupReview.categories,
-          largeLogBytes: cleanupReview.largeLogBytes,
+          largeReviewOnlyBytes: cleanupReview.largeReviewOnlyBytes,
+          largeReviewOnlyCandidates: cleanupReview.largeReviewOnlyCandidates,
+          largeReviewOnlyKnownBytes: cleanupReview.largeReviewOnlyKnownBytes,
+          largeReviewOnlyUnknownBytes: cleanupReview.largeReviewOnlyUnknownBytes,
         } } : {}),
       }, null, 2)}\n`;
       const result = await writeListingReportDirectory(reportDirArg, {

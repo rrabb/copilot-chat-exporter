@@ -7,9 +7,8 @@ import { listingConversationOutputs } from './listing-output.ts';
 import { listingSourceLabel } from './listing-source-metadata.ts';
 import type { SdkNoEventFolder } from './sdk-folder-discovery.ts';
 import type { ListingCleanupHint, SessionOccurrence } from './sources.ts';
-import { formatListingByteSize } from './listing-size.ts';
 
-export const CLEANUP_LARGE_LOG_BYTES = 20 * 1024 * 1024;
+export const CLEANUP_LARGE_REVIEW_ONLY_BYTES = 20 * 1024 * 1024;
 export type CleanupCategory =
   | 'uncatalogued-sdk-folder'
   | 'one-shot-run'
@@ -23,7 +22,7 @@ export type CleanupCategory =
   | 'ambiguous'
   | 'superseded-placeholder'
   | 'empty-sdk-folder'
-  | 'large-log';
+  | 'large-review-only';
 export interface CleanupEvidence {
   code: string;
   confidence: 'recorded' | 'inferred';
@@ -66,13 +65,16 @@ export interface CleanupCategoryTotal {
 }
 export interface CleanupReview {
   generatedAt: string;
-  largeLogBytes: number;
+  largeReviewOnlyBytes: number;
   candidates: CleanupCandidate[];
   categories: CleanupCategoryTotal[];
   distinctCandidates: number;
   knownBytes: number;
   unknownByteCandidates: number;
   changedDuringReview: number;
+  largeReviewOnlyCandidates: number;
+  largeReviewOnlyKnownBytes: number;
+  largeReviewOnlyUnknownBytes: number;
 }
 
 function clean (value: string): string {
@@ -93,6 +95,22 @@ const HIDDEN_CATEGORIES: Record<Exclude<SessionOccurrence['visibility'], { statu
   'uncatalogued-one-shot': 'one-shot-run',
   'superseded-placeholder': 'superseded-placeholder',
 };
+const CATEGORY_MEANINGS: Record<CleanupCategory, string> = {
+  'uncatalogued-sdk-folder': "Verified SDK folder isn't claimed by a supported catalog.",
+  'one-shot-run': 'Uncatalogued run has 0-2 prompts and no VS Code client marker.',
+  'possible-orphaned-chat': 'Uncatalogued folder records a VS Code client marker.',
+  'workspace-missing': "The recorded absolute workspace path doesn't exist.",
+  'duplicate-content': 'A different source log has the same exact hash.',
+  'confirmed-empty': 'The parser found no prompts, pending requests or pending edits.',
+  'fix-title': 'The hidden title starts with /fix.',
+  'new-chat-unknown': 'New Chat has unknown creation and prompt count.',
+  'deleted-in-client': 'The client catalog records a deleted chat.',
+  ambiguous: 'Identity or child scope evidence is ambiguous.',
+  'superseded-placeholder': 'The inventory marks this row as superseded.',
+  'empty-sdk-folder': 'The SDK folder has no events.jsonl.',
+  'large-review-only': "The source is at least 20.00mb. Size alone isn't a cleanup signal.",
+};
+const CLEANUP_CATEGORY_ORDER = Object.keys(CATEGORY_MEANINGS) as CleanupCategory[];
 
 function evidenceFor (hint: ListingCleanupHint): CleanupEvidence {
   return {
@@ -170,8 +188,8 @@ function chatCandidate (
   if (group.visibility.status === 'hidden' && HIDDEN_CATEGORIES[group.visibility.reason])
     categories.add(HIDDEN_CATEGORIES[group.visibility.reason]);
   const measurement = pathValues(group, evidence);
-  if (measurement.bytes !== null && measurement.bytes >= CLEANUP_LARGE_LOG_BYTES)
-    categories.add('large-log');
+  if (measurement.bytes !== null && measurement.bytes >= CLEANUP_LARGE_REVIEW_ONLY_BYTES)
+    categories.add('large-review-only');
   if (!categories.size)
     return null;
   const sourceEvidence = group.occurrences.flatMap((row) => {
@@ -189,16 +207,15 @@ function chatCandidate (
       text: 'No supported client catalog claims this verified SDK folder.',
       source: 'route=sdk-folder-scan',
     });
-  if (categories.has('large-log'))
+  if (categories.has('large-review-only'))
     categoryEvidence.push({
-      code: 'large-log', confidence: 'recorded',
-      text: `The measured source is at least ${CLEANUP_LARGE_LOG_BYTES.toLocaleString('en-US')} bytes.`,
+      code: 'large-review-only', confidence: 'recorded',
+      text: `The measured source is at least ${CLEANUP_LARGE_REVIEW_ONLY_BYTES.toLocaleString('en-US')} bytes.`,
       source: '20 MiB cleanup review threshold',
     });
   const notes = [
     !measurement.complete ? 'At least one source byte measurement is unknown. Unknown is not zero.' : '',
     measurement.changed ? 'The source changed during review. Byte measurements are unapproved.' : '',
-    'A cleanup category does not prove the chat is safe to remove.',
   ].filter(Boolean);
   return {
     candidateId: candidateId(group.key),
@@ -232,7 +249,6 @@ function chatCandidate (
 function emptyFolderCandidate (folder: SdkNoEventFolder, now: number): CleanupCandidate {
   const notes = [
     'This folder has no events.jsonl. It is not necessarily file-empty.',
-    'A cleanup category does not prove the folder is safe to remove.',
     ...(folder.skippedSymlinks ? [`${folder.skippedSymlinks} symlink(s) were not followed.`] : []),
     ...(folder.changed ? ['The folder changed during review. Byte measurements are unknown.'] : []),
   ];
@@ -306,23 +322,7 @@ export function buildCleanupReview (
   const limit = options.limit;
   const limitedRows = limit === undefined ? all : all.slice(0, limit);
   const limited = limitedRows.map((item) => item.candidate);
-  const knownPaths = new Map<string, number>();
-  for (const { candidate, group } of limitedRows) {
-    if (candidate.bytes.value === null)
-      continue;
-    if (candidate.bytes.basis === 'empty-folder-files') {
-      knownPaths.set(`folder:${candidate.candidateId}`, candidate.bytes.value);
-      continue;
-    }
-    if (!group) {
-      knownPaths.set(`candidate:${candidate.candidateId}`, candidate.bytes.value);
-      continue;
-    }
-    const paths = pathValues(group, evidence).values;
-    for (const [sourcePath, value] of paths)
-      knownPaths.set(sourcePath, value.bytes);
-  }
-  const categories = [...new Set(limited.flatMap((candidate) => candidate.categories))].sort().map((category) => {
+  const categories = CLEANUP_CATEGORY_ORDER.map((category) => {
     const members = limited.filter((candidate) => candidate.categories.includes(category));
     return {
       category,
@@ -331,49 +331,126 @@ export function buildCleanupReview (
       unknownBytes: members.filter((candidate) => candidate.bytes.value === null).length,
     };
   });
+  const cleanupRows = limitedRows.filter(({ candidate }) =>
+    candidate.categories.some((category) => category !== 'large-review-only'));
+  const cleanupPaths = new Map<string, number>();
+  for (const { candidate, group } of cleanupRows) {
+    if (candidate.bytes.value === null)
+      continue;
+    if (candidate.bytes.basis === 'empty-folder-files') {
+      cleanupPaths.set(`folder:${candidate.candidateId}`, candidate.bytes.value);
+      continue;
+    }
+    if (!group) {
+      cleanupPaths.set(`candidate:${candidate.candidateId}`, candidate.bytes.value);
+      continue;
+    }
+    for (const [sourcePath, value] of pathValues(group, evidence).values)
+      cleanupPaths.set(sourcePath, value.bytes);
+  }
+  const largeReviewOnly = limited.filter((candidate) => candidate.categories.includes('large-review-only'));
   return {
     generatedAt: new Date(now).toISOString(),
-    largeLogBytes: CLEANUP_LARGE_LOG_BYTES,
+    largeReviewOnlyBytes: CLEANUP_LARGE_REVIEW_ONLY_BYTES,
     candidates: limited,
     categories,
-    distinctCandidates: limited.length,
-    knownBytes: [...knownPaths.values()].reduce((sum, bytes) => sum + bytes, 0),
-    unknownByteCandidates: limited.filter((candidate) => candidate.bytes.value === null).length,
-    changedDuringReview: limited.filter((candidate) => candidate.changedDuringReview).length,
+    distinctCandidates: cleanupRows.length,
+    knownBytes: [...cleanupPaths.values()].reduce((sum, bytes) => sum + bytes, 0),
+    unknownByteCandidates: cleanupRows.filter(({ candidate }) => candidate.bytes.value === null).length,
+    changedDuringReview: cleanupRows.filter(({ candidate }) => candidate.changedDuringReview).length,
+    largeReviewOnlyCandidates: largeReviewOnly.length,
+    largeReviewOnlyKnownBytes: largeReviewOnly.reduce((sum, candidate) => sum + (candidate.bytes.value ?? 0), 0),
+    largeReviewOnlyUnknownBytes: largeReviewOnly.filter((candidate) => candidate.bytes.value === null).length,
   };
 }
-export function formatCleanupReview (review: CleanupReview): string {
+export function formatCleanupByteSize (bytes: number): string {
+  if (bytes < 1024)
+    return `${bytes}b`;
+  if (bytes < 1024 ** 2)
+    return `${(bytes / 1024).toFixed(1)}kb`;
+  if (bytes < 1024 ** 3)
+    return `${(bytes / 1024 ** 2).toFixed(2)}mb`;
+  return `${(bytes / 1024 ** 3).toFixed(2)}gb`;
+}
+function categoryLabel (category: CleanupCategory): string {
+  return category === 'large-review-only' ? 'large (review only)' : category;
+}
+function candidateCount (count: number): string {
+  return `${count} candidate${count === 1 ? '' : 's'}`;
+}
+function shortDate (isoValue: string | null, compactYear: number | null): string {
+  if (!isoValue)
+    return 'unknown';
+  const date = new Date(isoValue);
+  const two = (value: number) => String(value).padStart(2, '0');
+  const year = date.getFullYear() % 100;
+  const monthDay = `${two(date.getMonth() + 1)}${two(date.getDate())}`;
+  return compactYear !== null && date.getFullYear() === compactYear ? monthDay : `${two(year)}${monthDay}`;
+}
+function cleanupDateYear (candidates: readonly CleanupCandidate[]): number | null {
+  const years = new Set(candidates.flatMap((candidate) =>
+    candidate.updated ? [new Date(candidate.updated).getFullYear()] : []));
+  return years.size === 1 ? [...years][0]! : null;
+}
+export function formatCleanupReview (review: CleanupReview, category: CleanupCategory | null = null): string {
+  const warning = 'A cleanup category does not prove the chat is safe to remove.';
+  if (!category) {
+    const summaryRows = review.categories
+      .map((total) => [
+        categoryLabel(total.category),
+        total.count,
+        formatCleanupByteSize(total.knownBytes),
+        total.unknownBytes,
+        CATEGORY_MEANINGS[total.category],
+      ].join(' | '));
+    return [
+      'Cleanup review - read only. No source data was changed.',
+      warning,
+      'Sizes use 1024-based units. Age is context only, not a cleanup signal.',
+      'Category totals overlap. Bytes are measured source bytes, not reclaimable disk space.',
+      '',
+      'CATEGORY | COUNT | KNOWN | UNKNOWN SIZES | MEANING',
+      ...summaryRows.slice(0, -1),
+      '',
+      'Review-only size signal',
+      ...summaryRows.slice(-1),
+      '',
+      `Distinct cleanup total: ${candidateCount(review.distinctCandidates)} | ${formatCleanupByteSize(review.knownBytes)} known | ${review.unknownByteCandidates} unknown sizes`,
+      `Large review-only total: ${candidateCount(review.largeReviewOnlyCandidates)} | ${formatCleanupByteSize(review.largeReviewOnlyKnownBytes)} known | ${review.largeReviewOnlyUnknownBytes} unknown sizes`,
+      'The large review-only category is excluded from the distinct cleanup total.',
+    ].join('\n');
+  }
+  const shown = review.candidates.filter((candidate) => candidate.categories.includes(category));
+  const year = cleanupDateYear(shown);
   const lines = [
     'Cleanup review - read only. No source data was changed.',
-    `${review.distinctCandidates} distinct candidates, ${formatListingByteSize(review.knownBytes)} known source bytes, ${review.unknownByteCandidates} unknown-byte candidates.`,
-    `Large logs are at least ${formatListingByteSize(review.largeLogBytes)}. Age is context only, not a cleanup signal.`,
-    'Category totals overlap. Use the distinct total above. Bytes are measured source bytes, not reclaimable disk space.',
+    warning,
+    year === null ? 'Dates use YYMMDD.' : `Dates use MMDD. Year: ${year}.`,
+    'Sizes use 1024-based units. Age is context only, not a cleanup signal.',
+    'Category totals overlap. Bytes are measured source bytes, not reclaimable disk space.',
     '',
   ];
-  for (const total of review.categories) {
-    lines.push(`${total.category}: ${total.count} candidate(s), ${formatListingByteSize(total.knownBytes)} known bytes, ${total.unknownBytes} unknown`);
-    lines.push('CANDIDATE | UPDATED | AGE | PROMPTS | BYTES | BYTE BASIS | TITLE | SELECTOR | STATE | EVIDENCE');
-    for (const candidate of review.candidates.filter((item) => item.categories.includes(total.category))) {
-      lines.push([
-        candidate.candidateId,
-        candidate.updated ?? 'unknown',
-        candidate.ageDays === null ? 'unknown' : `${candidate.ageDays}d`,
-        candidate.prompts ?? 'unknown',
-        candidate.bytes.value === null ? 'unknown' : candidate.bytes.value,
-        candidate.bytes.basis,
-        candidate.title.replaceAll('|', '¦'),
-        candidate.selector,
-        candidate.state ?? 'visible',
-        candidate.evidence.filter((item) => item.code === total.category || candidate.categories.includes(item.code as CleanupCategory))
-          .map((item) => item.text).join(' '),
-      ].join(' | '));
-      const composition = candidate.byteComposition;
-      if (composition.mainBytes !== null || composition.workspaceBytes !== null) {
-        lines.push(`  composition: main=${composition.mainBytes ?? 'unknown'}, subagents=${composition.subagentBytes ?? 'unknown'}, scopes=${composition.subagentScopes}, workspace=${composition.workspaceBytes ?? 'unknown'}, workspace files=${composition.workspaceFiles ?? 'unknown'}`);
-      }
-      candidate.notes.forEach((note) => lines.push(`  note: ${note}`));
+  const total = review.categories.find((item) => item.category === category)!;
+  lines.push(`${categoryLabel(total.category)}: ${candidateCount(total.count)}, ${formatCleanupByteSize(total.knownBytes)} known, ${total.unknownBytes} unknown sizes`);
+  lines.push('UPDATED | AGE | PROMPTS | BYTES | BYTE BASIS | TITLE | SELECTOR | STATE | EVIDENCE');
+  for (const candidate of shown) {
+    lines.push([
+      shortDate(candidate.updated, year),
+      candidate.ageDays === null ? 'unknown' : `${candidate.ageDays}d`,
+      candidate.prompts ?? 'unknown',
+      candidate.bytes.value === null ? 'unknown' : formatCleanupByteSize(candidate.bytes.value),
+      candidate.bytes.basis,
+      candidate.title.replaceAll('|', '¦'),
+      candidate.selector,
+      candidate.state ?? 'visible',
+      candidate.evidence.filter((item) => item.code === total.category || candidate.categories.includes(item.code as CleanupCategory))
+        .map((item) => item.text).join(' '),
+    ].join(' | '));
+    const composition = candidate.byteComposition;
+    if (composition.mainBytes !== null || composition.workspaceBytes !== null) {
+      lines.push(`  composition: main=${composition.mainBytes === null ? 'unknown' : formatCleanupByteSize(composition.mainBytes)}, subagents=${composition.subagentBytes === null ? 'unknown' : formatCleanupByteSize(composition.subagentBytes)}, scopes=${composition.subagentScopes}, workspace=${composition.workspaceBytes === null ? 'unknown' : formatCleanupByteSize(composition.workspaceBytes)}, workspace files=${composition.workspaceFiles ?? 'unknown'}`);
     }
-    lines.push('Category totals overlap. Use the distinct total above.', '');
+    candidate.notes.forEach((note) => lines.push(`  note: ${note}`));
   }
   return lines.join('\n');
 }
@@ -386,7 +463,10 @@ export function formatCleanupJson (review: CleanupReview): string {
       knownBytes: review.knownBytes,
       unknownByteCandidates: review.unknownByteCandidates,
       changedDuringReview: review.changedDuringReview,
-      largeLogBytes: review.largeLogBytes,
+      largeReviewOnlyBytes: review.largeReviewOnlyBytes,
+      largeReviewOnlyCandidates: review.largeReviewOnlyCandidates,
+      largeReviewOnlyKnownBytes: review.largeReviewOnlyKnownBytes,
+      largeReviewOnlyUnknownBytes: review.largeReviewOnlyUnknownBytes,
       categoryTotals: review.categories,
       reclaimableBytes: null,
     },
@@ -455,12 +535,13 @@ export function formatCleanupReviewHtml (review: CleanupReview): string {
 <td>${html(candidate.bytes.value ?? 'unknown')}</td><td>${html(candidate.bytes.basis)}</td>
 <td>${html(candidate.title)}</td><td><code>${html(candidate.selector)}</code></td><td>${html(candidate.state ?? 'visible')}</td>
 <td>${html(candidate.evidence.map((item) => item.text).join(' '))}<br>Main ${html(candidate.byteComposition.mainBytes ?? 'unknown')}; sub-agents ${html(candidate.byteComposition.subagentBytes ?? 'unknown')} across ${candidate.byteComposition.subagentScopes} scope(s); workspace ${html(candidate.byteComposition.workspaceBytes ?? 'unknown')} in ${html(candidate.byteComposition.workspaceFiles ?? 'unknown')} file(s).</td></tr>`).join('');
-    return `<section><h2>${html(total.category)}</h2><p>${total.count} candidate(s), ${html(total.knownBytes)} known bytes, ${total.unknownBytes} unknown-byte candidate(s).</p>
+    return `<section><h2>${html(categoryLabel(total.category))}</h2><p>${total.count} candidate(s), ${html(total.knownBytes)} known bytes, ${total.unknownBytes} unknown-byte candidate(s).</p>
 <p><strong>Category totals overlap. Use the distinct total above.</strong></p>
 <table><thead><tr><th>Candidate</th><th>Updated</th><th>Age days</th><th>Prompts</th><th>Bytes</th><th>Byte basis</th><th>Title</th><th>Selector</th><th>State</th><th>Evidence</th></tr></thead><tbody>${rows}</tbody></table></section>`;
   }).join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Copilot cleanup review</title><style>body{font:16px system-ui;margin:2rem}table{border-collapse:collapse;width:100%;font-size:.85rem}th,td{border:1px solid #ccc;padding:.4rem;text-align:left;vertical-align:top}th{background:#eef3f8}.metric{font-size:1.2rem}</style></head>
-<body><h1>Cleanup review</h1><p class="metric">${review.distinctCandidates} distinct candidates, ${html(review.knownBytes)} known source bytes, ${review.unknownByteCandidates} unknown-byte candidates.</p>
+<body><h1>Cleanup review</h1><p class="metric">${review.distinctCandidates} distinct cleanup candidates, ${html(review.knownBytes)} known source bytes, ${review.unknownByteCandidates} unknown-byte candidates.</p>
+<p class="metric">Large review-only total: ${review.largeReviewOnlyCandidates} candidates, ${html(review.largeReviewOnlyKnownBytes)} known bytes, ${review.largeReviewOnlyUnknownBytes} unknown-byte candidates. It is excluded from the distinct cleanup total.</p>
 <p><strong>Read only.</strong> A category is not evidence that a source is safe to remove. Bytes aren't reclaimable disk space. Unknown bytes aren't zero. Age is context only.</p>${categories}</body></html>`;
 }

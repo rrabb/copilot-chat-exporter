@@ -467,13 +467,13 @@ Phases 1-3 now share one `CleanupReview` model. The model keeps category members
 
 | Area | Implementation |
 | --- | --- |
-| CLI | `--review-cleanup` is a listing mode. It includes hidden and uncatalogued rows automatically. It rejects `--hint`, `--group-by` and compressed HTML. |
-| Categories | The review includes uncatalogued, one-shot, possible orphan, missing workspace, duplicate content, hidden reasons, empty SDK folders and logs at least 20 MiB. |
-| Totals | Category counts and bytes overlap. The distinct summary removes repeated physical paths. Reclaimable bytes are never reported. |
+| CLI | `--review-cleanup` prints a category summary. `--review-cleanup <category>` prints one category's rows. It rejects unknown codes, `--hint`, `--group-by` and compressed HTML. |
+| Categories | The review includes uncatalogued, one-shot, possible orphan, missing workspace, duplicate content, hidden reasons and empty SDK folders. `large-review-only` is displayed as "large (review only)" in its own section because size alone isn't a cleanup signal. |
+| Totals | Category counts and bytes overlap. The distinct cleanup summary removes repeated physical paths and excludes rows that match only `large-review-only`. Large review-only bytes have a separate total. Reclaimable bytes are never reported. |
 | Empty SDK folders | A folder without `events.jsonl` becomes a candidate with recursive regular-file count and bytes. Symlinks aren't followed. A changed or unreadable folder keeps bytes unknown. |
 | Parent bytes | A main SDK row now uses the complete event-log length for listing size and `--min-size`. Separate fields report the main remainder and scoped sub-agent record bytes. |
 | Workspace bytes | Uncatalogued SDK candidates report recursive folder bytes and file count when the scan was stable. Other candidate types keep this field unknown instead of guessing. |
-| Output | Text and HTML group by category. JSON and CSV emit one row per candidate. `--report-dir` writes the existing bundle plus category membership files. |
+| Output | Default terminal text is a summary table. Category drill-in uses short local dates and lowercase 1024-based sizes. JSON, CSV and `--report-dir` keep all rows with raw ISO dates and integer bytes. Text and HTML state the deletion warning once at the top. `--report-dir` writes the existing bundle plus category membership files. |
 | Safety | The mode only reads native sources. Existing report-directory guards still reject native-store destinations. No delete path exists. |
 
 Deviation from the phase table: age filters were not added. The approved decision requires age as an output field only. Byte composition is shown in review text, HTML and machine output. A compressed cleanup report was rejected rather than forcing the detailed compression format onto a different HTML report.

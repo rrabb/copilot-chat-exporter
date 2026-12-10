@@ -4,7 +4,8 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import {
-  buildCleanupReview, CLEANUP_LARGE_LOG_BYTES, formatCleanupCsv, formatCleanupJson, formatCleanupReview,
+  buildCleanupReview, CLEANUP_LARGE_REVIEW_ONLY_BYTES, formatCleanupByteSize, formatCleanupCsv,
+  formatCleanupJson, formatCleanupReview,
 } from '../src/session/cleanup-review.ts';
 import { collectListingEvidence } from '../src/session/listing-evidence.ts';
 import type { ListingEvidence } from '../src/session/listing-evidence-types.ts';
@@ -76,7 +77,9 @@ test('cleanup review merges overlapping evidence and keeps machine rows distinct
   assert.match(csv, /'=2\+2/u);
   const text = formatCleanupReview(review);
   for (const category of review.candidates[0]!.categories)
-    assert.match(text, new RegExp(`${category}: 1 candidate`, 'u'));
+    assert.match(text, new RegExp(`${category} \\\\| 1 \\\\|`, 'u'));
+  assert.doesNotMatch(text, /UPDATED \| AGE/u);
+  assert.equal((text.match(/A cleanup category does not prove the chat is safe to remove/gu) ?? []).length, 1);
 });
 
 test('cleanup review keeps hidden candidates and unknown bytes, including exact threshold', () => {
@@ -91,8 +94,8 @@ test('cleanup review keeps hidden candidates and unknown bytes, including exact 
   const data = new Map([
     [fix.occurrenceId, evidence(null)],
     [tombstone.occurrenceId, evidence(42)],
-    [boundary.occurrenceId, evidence(CLEANUP_LARGE_LOG_BYTES)],
-    [below.occurrenceId, evidence(CLEANUP_LARGE_LOG_BYTES - 1)],
+    [boundary.occurrenceId, evidence(CLEANUP_LARGE_REVIEW_ONLY_BYTES)],
+    [below.occurrenceId, evidence(CLEANUP_LARGE_REVIEW_ONLY_BYTES - 1)],
   ]);
   const selection = selectListingSessions([fix, tombstone, boundary, below], { showIgnored: true }, data);
   const review = buildCleanupReview(selection, {}, data, [], Date.UTC(2026, 11, 10));
@@ -100,9 +103,16 @@ test('cleanup review keeps hidden candidates and unknown bytes, including exact 
   assert.equal(rows.get('/fix investigate')!.bytes.value, null);
   assert.match(rows.get('/fix investigate')!.bytes.basis, /unmeasured/u);
   assert.match(JSON.stringify(rows.get('Chat deleted')), /chats_v2:entry-42:tombstoned/u);
-  assert.ok(rows.get('Chat boundary')!.categories.includes('large-log'));
-  assert.ok(!rows.get('Chat below')!.categories.includes('large-log'));
-  assert.match(formatCleanupReview(review), /Unknown is not zero/u);
+  assert.ok(rows.get('Chat boundary')!.categories.includes('large-review-only'));
+  assert.ok(!rows.get('Chat below')!.categories.includes('large-review-only'));
+  assert.equal(review.largeReviewOnlyCandidates, 1);
+  const machine = JSON.parse(formatCleanupJson(review));
+  const machineBoundary = machine.candidates.find((candidate: { title: string }) => candidate.title === 'Chat boundary');
+  assert.equal(machineBoundary.bytes.value, CLEANUP_LARGE_REVIEW_ONLY_BYTES);
+  assert.match(machineBoundary.updated, /^2026-12-01T/u);
+  assert.ok(machineBoundary.categories.includes('large-review-only'));
+  assert.match(formatCleanupReview(review, 'fix-title'), /Unknown is not zero/u);
+  assert.match(formatCleanupReview(review), /large \(review only\)/u);
 });
 
 test('cleanup totals deduplicate physical paths and parent bytes show composition', () => {
@@ -122,6 +132,80 @@ test('cleanup totals deduplicate physical paths and parent bytes show compositio
   assert.equal(review.candidates[0]!.byteComposition.subagentBytes, 30);
   assert.equal(selection.selectedGroups[0]!.promptCount, 2);
   assert.equal(selection.sizes.get(selection.selectedGroups[0]!.key)!.bytes, 100);
+});
+
+test('default terminal review is a summary and category drill-in prints only category rows', () => {
+  const one = row('one', { status: 'hidden', reason: 'confirmed-empty' });
+  const two = row('two', { status: 'hidden', reason: 'fix' });
+  const data = new Map([
+    [one.occurrenceId, evidence(1536)],
+    [two.occurrenceId, evidence(null)],
+  ]);
+  const selection = selectListingSessions([one, two], { showIgnored: true }, data);
+  const review = buildCleanupReview(selection, {}, data);
+  const summary = formatCleanupReview(review);
+  assert.match(summary, /CATEGORY \| COUNT \| KNOWN \| UNKNOWN SIZES \| MEANING/u);
+  assert.match(summary, /Distinct cleanup total: 2 candidates \| 1.5kb known \| 1 unknown sizes/u);
+  assert.doesNotMatch(summary, /Chat one/u);
+  assert.doesNotMatch(summary, /UPDATED \| AGE/u);
+  const detail = formatCleanupReview(review, 'confirmed-empty');
+  assert.match(detail, /Chat one/u);
+  assert.doesNotMatch(detail, /Chat two/u);
+  assert.match(detail, /1.5kb/u);
+});
+
+test('large review-only rows stay outside the distinct cleanup total', () => {
+  const cleanup = row('cleanup', { status: 'hidden', reason: 'confirmed-empty' });
+  const largeOnly = row('large-only');
+  const data = new Map([
+    [cleanup.occurrenceId, evidence(CLEANUP_LARGE_REVIEW_ONLY_BYTES - 1)],
+    [largeOnly.occurrenceId, evidence(CLEANUP_LARGE_REVIEW_ONLY_BYTES)],
+  ]);
+  const selection = selectListingSessions([cleanup, largeOnly], { showIgnored: true }, data);
+  const review = buildCleanupReview(selection, {}, data);
+  assert.equal(review.distinctCandidates, 1);
+  assert.equal(review.knownBytes, CLEANUP_LARGE_REVIEW_ONLY_BYTES - 1);
+  assert.equal(review.largeReviewOnlyCandidates, 1);
+  assert.equal(review.largeReviewOnlyKnownBytes, CLEANUP_LARGE_REVIEW_ONLY_BYTES);
+  assert.match(formatCleanupReview(review), /Large review-only total: 1 candidate/u);
+});
+
+test('cleanup terminal dates compact within one year and use YYMMDD across years', () => {
+  const first = row('date-one', { status: 'hidden', reason: 'confirmed-empty' }, {
+    activityTimestamp: new Date(2026, 0, 2).getTime(),
+  });
+  const second = row('date-two', { status: 'hidden', reason: 'confirmed-empty' }, {
+    activityTimestamp: new Date(2026, 11, 9).getTime(),
+  });
+  const old = row('date-old', { status: 'hidden', reason: 'confirmed-empty' }, {
+    activityTimestamp: new Date(2025, 4, 6).getTime(),
+  });
+  const data = new Map([
+    [first.occurrenceId, evidence(10)],
+    [second.occurrenceId, evidence(10)],
+  ]);
+  const sameYear = buildCleanupReview(
+    selectListingSessions([first, second], { showIgnored: true }, data), {}, data,
+  );
+  const compact = formatCleanupReview(sameYear, 'confirmed-empty');
+  assert.match(compact, /Dates use MMDD\. Year: 2026\./u);
+  assert.match(compact, /0102 \\|/u);
+  assert.match(compact, /1209 \\|/u);
+  data.set(old.occurrenceId, evidence(10));
+  const mixedYears = buildCleanupReview(
+    selectListingSessions([first, old], { showIgnored: true }, data), {}, data,
+  );
+  const full = formatCleanupReview(mixedYears, 'confirmed-empty');
+  assert.match(full, /Dates use YYMMDD/u);
+  assert.match(full, /260102 \\|/u);
+  assert.match(full, /250506 \\|/u);
+});
+
+test('cleanup terminal byte sizes use fixed 1024-based units', () => {
+  assert.equal(formatCleanupByteSize(512), '512b');
+  assert.equal(formatCleanupByteSize(2253), '2.2kb');
+  assert.equal(formatCleanupByteSize(2.25 * 1024 ** 2), '2.25mb');
+  assert.equal(formatCleanupByteSize(1.99 * 1024 ** 3), '1.99gb');
 });
 
 test('a changed or unreadable source invalidates candidate bytes', () => {
