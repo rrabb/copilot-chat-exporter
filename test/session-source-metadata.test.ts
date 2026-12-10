@@ -134,7 +134,7 @@ test('derived child metadata keeps its immediate parent and exact child selector
   assert.equal(sessionSourceLabel(child), 'Sub-agent');
 });
 
-test('standalone children do not invent an exact selector or verified parent binding', () => {
+test('standalone children use their exact scope without inventing a verified parent binding', () => {
   const child = sdkRow();
   if (child.backing.status !== 'verified' || child.backing.source.kind !== 'sdk-events')
     throw new Error('Expected SDK fixture.');
@@ -155,8 +155,8 @@ test('standalone children do not invent an exact selector or verified parent bin
   assert.equal(metadata.route.value, 'vscode-index');
   assert.equal(metadata.parentId.value, 'agent-host-copilotcli:/owner#peer');
   assert.notEqual(metadata.parentId.confidence, 'verified');
-  assert.equal(metadata.selector.value, null);
-  assert.equal(metadata.selector.confidence, 'unknown');
+  assert.equal(metadata.selector.value, child.sessionId);
+  assert.equal(metadata.selector.confidence, 'verified');
 });
 
 test('legacy indexed child keys keep the index route before child fallback', () => {
