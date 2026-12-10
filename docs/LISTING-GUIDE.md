@@ -94,11 +94,11 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 
 ## Review cleanup candidates
 
-Run `node src/cli.ts --review-cleanup --no-html` for a short summary table. Add a category code, for example `--review-cleanup one-shot-run`, to see that category's rows. Invalid codes print the accepted list.
+Run `node src/cli.ts --review-cleanup --no-html` for a compact summary in three groups: files on disk, index entries only and review-only large chats. Zero-count categories appear once in `Nothing found:`. Add a category code, for example `--review-cleanup one-shot-run`, to see that category's rows. Invalid codes print the accepted list. `--help` lists every category code.
 
-The `large-review-only` category uses a 20 MiB threshold and appears as "large (review only)". It has a separate total because size alone isn't a cleanup signal. Other category totals overlap. Use the distinct cleanup total instead of adding them. Bytes are measured source bytes, not disk space that removal would free. Unknown bytes stay `null` or `unknown`. The report names the byte basis for every row.
+The `large-review-only` category uses a 20 MiB threshold and appears as `Large chats (20mb or more)`. It sits in the review-only group because size alone isn't a cleanup signal. Other category totals overlap. Use the distinct cleanup total instead of adding them. Bytes are measured source bytes, not disk space that removal would free. Unknown terminal sizes show `?`. A measured zero-byte source shows `0b`. The drill-in table keeps the byte basis beside each size.
 
-Terminal dates use `MMDD` with one header year when all shown rows share a year. Other rows use `YYMMDD`. Terminal sizes use `b`, `kb`, `mb` and `gb` with a 1024 basis. JSON and CSV keep raw integer bytes and ISO dates. `--report-dir` keeps every candidate and every category, even when the terminal command names one category.
+Terminal dates use `MMDD` with one header year when all shown rows share a year. Other rows use `YYMMDD`. Terminal sizes use `b`, `kb`, `mb` and `gb` with a 1024 basis. Summary and drill-in tables align numbers, shorten long descriptions and dim every other row on a TTY. The tool writes no ANSI codes when output is piped or `NO_COLOR` is set. JSON and CSV keep raw integer bytes and ISO dates. `--report-dir` keeps every candidate and every category, even when the terminal command names one category.
 
 The age column helps you compare candidates. Age alone is not a cleanup signal. SDK parent rows use the complete `events.jsonl` size. Separate `mainBytes` and `subagentBytes` fields explain the composition. Sub-agent records stay inside the parent log.
 

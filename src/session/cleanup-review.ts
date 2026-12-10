@@ -7,6 +7,7 @@ import { listingConversationOutputs } from './listing-output.ts';
 import { listingSourceLabel } from './listing-source-metadata.ts';
 import type { SdkNoEventFolder } from './sdk-folder-discovery.ts';
 import type { ListingCleanupHint, SessionOccurrence } from './sources.ts';
+import { DIM, UNDIM } from './console-listing.ts';
 
 export const CLEANUP_LARGE_REVIEW_ONLY_BYTES = 20 * 1024 * 1024;
 export type CleanupCategory =
@@ -75,6 +76,7 @@ export interface CleanupReview {
   largeReviewOnlyCandidates: number;
   largeReviewOnlyKnownBytes: number;
   largeReviewOnlyUnknownBytes: number;
+  categoryStorageGroups: ReadonlyMap<CleanupCategory, 'files-on-disk' | 'index-only'>;
 }
 
 function clean (value: string): string {
@@ -331,6 +333,14 @@ export function buildCleanupReview (
       unknownBytes: members.filter((candidate) => candidate.bytes.value === null).length,
     };
   });
+  const categoryStorageGroups = new Map<CleanupCategory, 'files-on-disk' | 'index-only'>(
+    CLEANUP_CATEGORY_ORDER.map((category) => {
+      const rows = limitedRows.filter(({ candidate }) => candidate.categories.includes(category));
+      const indexOnly = rows.length > 0 && rows.every(({ group }) =>
+        group === null ? false : !group.occurrences.some((row) => row.backing.status === 'verified'));
+      return [category, indexOnly ? 'index-only' as const : 'files-on-disk' as const];
+    }),
+  );
   const cleanupRows = limitedRows.filter(({ candidate }) =>
     candidate.categories.some((category) => category !== 'large-review-only'));
   const cleanupPaths = new Map<string, number>();
@@ -361,6 +371,7 @@ export function buildCleanupReview (
     largeReviewOnlyCandidates: largeReviewOnly.length,
     largeReviewOnlyKnownBytes: largeReviewOnly.reduce((sum, candidate) => sum + (candidate.bytes.value ?? 0), 0),
     largeReviewOnlyUnknownBytes: largeReviewOnly.filter((candidate) => candidate.bytes.value === null).length,
+    categoryStorageGroups,
   };
 }
 export function formatCleanupByteSize (bytes: number): string {
@@ -372,6 +383,36 @@ export function formatCleanupByteSize (bytes: number): string {
     return `${(bytes / 1024 ** 2).toFixed(2)}mb`;
   return `${(bytes / 1024 ** 3).toFixed(2)}gb`;
 }
+const CATEGORY_LABELS: Record<CleanupCategory, string> = {
+  'uncatalogued-sdk-folder': 'Uncatalogued SDK folders',
+  'one-shot-run': '└ one-shot runs (0-2 prompts)',
+  'possible-orphaned-chat': '└ possible orphaned VS Code chats',
+  'workspace-missing': '└ project folder gone',
+  'duplicate-content': 'Duplicate content',
+  'confirmed-empty': 'Confirmed empty chats',
+  'fix-title': '/fix chats',
+  'new-chat-unknown': '"New Chat" with no date or prompts',
+  'deleted-in-client': 'Deleted in VS Code, log still on disk',
+  ambiguous: 'Ambiguous records',
+  'superseded-placeholder': 'Superseded placeholders',
+  'empty-sdk-folder': 'Empty SDK folders',
+  'large-review-only': 'Large chats (20mb or more)',
+};
+const CATEGORY_GROUP_MEANINGS: Record<CleanupCategory, string> = {
+  'uncatalogued-sdk-folder': 'No app or VS Code catalog lists it',
+  'one-shot-run': 'Mostly scripted or CLI runs',
+  'possible-orphaned-chat': 'VS Code made it, then lost track',
+  'workspace-missing': 'Its workspace path no longer exists',
+  'duplicate-content': 'Another file has the same exact hash',
+  'confirmed-empty': 'No prompts at all',
+  'fix-title': 'Inline /fix chats, already hidden',
+  'new-chat-unknown': 'Old VS Code index leftovers',
+  'deleted-in-client': 'You deleted it; the log stayed',
+  ambiguous: 'Identity or scope needs review',
+  'superseded-placeholder': 'The index row was replaced',
+  'empty-sdk-folder': 'No chat log inside',
+  'large-review-only': 'Likely your most valuable chats',
+};
 function categoryLabel (category: CleanupCategory): string {
   return category === 'large-review-only' ? 'large (review only)' : category;
 }
@@ -392,66 +433,157 @@ function cleanupDateYear (candidates: readonly CleanupCandidate[]): number | nul
     candidate.updated ? [new Date(candidate.updated).getFullYear()] : []));
   return years.size === 1 ? [...years][0]! : null;
 }
-export function formatCleanupReview (review: CleanupReview, category: CleanupCategory | null = null): string {
-  const warning = 'A cleanup category does not prove the chat is safe to remove.';
+export function formatCleanupReview (
+  review: CleanupReview,
+  category: CleanupCategory | null = null,
+  options: CleanupFormatOptions = {},
+): string {
+  const warning = 'Not proof a chat is safe to remove. Totals overlap; see the bottom line.';
   if (!category) {
-    const summaryRows = review.categories
-      .map((total) => [
-        categoryLabel(total.category),
-        total.count,
-        formatCleanupByteSize(total.knownBytes),
-        total.unknownBytes,
-        CATEGORY_MEANINGS[total.category],
-      ].join(' | '));
-    return [
-      'Cleanup review - read only. No source data was changed.',
-      warning,
-      'Sizes use 1024-based units. Age is context only, not a cleanup signal.',
-      'Category totals overlap. Bytes are measured source bytes, not reclaimable disk space.',
-      '',
-      'CATEGORY | COUNT | KNOWN | UNKNOWN SIZES | MEANING',
-      ...summaryRows.slice(0, -1),
-      '',
-      'Review-only size signal',
-      ...summaryRows.slice(-1),
-      '',
-      `Distinct cleanup total: ${candidateCount(review.distinctCandidates)} | ${formatCleanupByteSize(review.knownBytes)} known | ${review.unknownByteCandidates} unknown sizes`,
-      `Large review-only total: ${candidateCount(review.largeReviewOnlyCandidates)} | ${formatCleanupByteSize(review.largeReviewOnlyKnownBytes)} known | ${review.largeReviewOnlyUnknownBytes} unknown sizes`,
-      'The large review-only category is excluded from the distinct cleanup total.',
-    ].join('\n');
+    return formatCleanupSummary(review, warning, options);
   }
-  const shown = review.candidates.filter((candidate) => candidate.categories.includes(category));
-  const year = cleanupDateYear(shown);
+  return formatCleanupCategoryRows(review, category, warning, options);
+}
+export function cleanupTerminalColor (isTty: boolean | undefined, noColor: string | undefined): boolean {
+  return Boolean(isTty) && noColor === undefined;
+}
+interface CleanupFormatOptions {
+  color?: boolean;
+  terminalWidth?: number;
+}
+function colored (value: string, color: boolean, code = DIM): string {
+  return color ? `${code}${value}${UNDIM}` : value;
+}
+function clipped (value: string, width: number): string {
+  const characters = Array.from(value);
+  if (characters.length <= width)
+    return value;
+  return `${characters.slice(0, Math.max(0, width - 1)).join('')}…`;
+}
+function cleanSize (knownBytes: number, unknownBytes: number): string {
+  if (unknownBytes > 0 && knownBytes === 0)
+    return '?';
+  if (unknownBytes > 0)
+    return `${formatCleanupByteSize(knownBytes)} + ?`;
+  return formatCleanupByteSize(knownBytes);
+}
+function formatCleanupSummary (review: CleanupReview, warning: string, options: CleanupFormatOptions = {}): string {
+  const width = Math.max(90, Math.min(120, options.terminalWidth ?? 120));
+  const countWidth = 5;
+  const sizeWidth = 10;
+  const labelWidth = 50;
+  const meaningWidth = Math.max(20, width - labelWidth - countWidth - sizeWidth - 8);
+  const bold = '\u001b[1m';
+  const strictUncataloguedSubset = (category: CleanupCategory) => {
+    if (!['one-shot-run', 'possible-orphaned-chat', 'workspace-missing'].includes(category))
+      return true;
+    const parentIds = new Set(review.candidates.filter((candidate) =>
+      candidate.categories.includes('uncatalogued-sdk-folder')).map((candidate) => candidate.candidateId));
+    return review.candidates.filter((candidate) => candidate.categories.includes(category))
+      .every((candidate) => parentIds.has(candidate.candidateId));
+  };
+  const summaryLabel = (category: CleanupCategory) => strictUncataloguedSubset(category)
+    ? CATEGORY_LABELS[category] : CATEGORY_LABELS[category].replace(/^└ /u, '');
+  const tableRow = (total: CleanupCategoryTotal, stripe: number) => {
+    const line = ` ${summaryLabel(total.category).padEnd(labelWidth)}  ${String(total.count).padStart(countWidth)}  ${cleanSize(total.knownBytes, total.unknownBytes).padStart(sizeWidth)}  ${clipped(CATEGORY_GROUP_MEANINGS[total.category], meaningWidth)}`;
+    return stripe % 2 ? colored(line, options.color === true) : line;
+  };
+  const heading = (label: string) => colored(` ${label}`, options.color === true, bold);
+  const columns = ` ${'NAME'.padEnd(labelWidth)}  ${'COUNT'.padStart(countWidth)}  ${'SIZE'.padStart(sizeWidth)}  WHAT IT IS`;
+  const rule = ` ${'─'.repeat(labelWidth)}  ${'─'.repeat(countWidth)}  ${'─'.repeat(sizeWidth)}  ${'─'.repeat(meaningWidth)}`;
   const lines = [
-    'Cleanup review - read only. No source data was changed.',
+    colored('Cleanup review · read only · nothing was changed', options.color === true, bold),
     warning,
-    year === null ? 'Dates use YYMMDD.' : `Dates use MMDD. Year: ${year}.`,
-    'Sizes use 1024-based units. Age is context only, not a cleanup signal.',
-    'Category totals overlap. Bytes are measured source bytes, not reclaimable disk space.',
     '',
   ];
+  const zeros = review.categories.filter((item) => item.count === 0).map((item) => item.category);
+  let stripe = 0;
+  const renderGroup = (title: string, categorySet: readonly CleanupCategory[]) => {
+    const present = categorySet.flatMap((category) => {
+      const total = review.categories.find((item) => item.category === category);
+      if (!total || total.count === 0) {
+        return [];
+      }
+      return [total];
+    });
+    if (!present.length)
+      return;
+    lines.push(heading(title), colored(columns, options.color === true, bold), rule);
+    present.forEach((total) => lines.push(tableRow(total, stripe++)));
+    lines.push('');
+  };
+  renderGroup('FILES ON DISK (deleting frees space)', ([
+    'uncatalogued-sdk-folder', 'one-shot-run', 'possible-orphaned-chat', 'workspace-missing',
+    'deleted-in-client', 'duplicate-content', 'empty-sdk-folder', 'confirmed-empty',
+    'ambiguous', 'superseded-placeholder',
+  ] satisfies CleanupCategory[]).filter((category) => review.categories.find((item) =>
+    item.category === category && review.categoryStorageGroups.get(item.category) === 'files-on-disk')));
+  renderGroup('INDEX ENTRIES ONLY (no file of their own)', ([
+    'new-chat-unknown', 'fix-title', 'ambiguous', 'superseded-placeholder',
+  ] satisfies CleanupCategory[]).filter((category) => review.categories.find((item) =>
+    item.category === category && review.categoryStorageGroups.get(item.category) === 'index-only')));
+  renderGroup('REVIEW ONLY (big ≠ junk)', ['large-review-only']);
+  const ZERO_LABELS: Partial<Record<CleanupCategory, string>> = {
+    'duplicate-content': 'duplicates',
+    ambiguous: 'ambiguous',
+    'superseded-placeholder': 'superseded',
+    'empty-sdk-folder': 'empty SDK folders',
+    'large-review-only': 'large chats',
+  };
+  const zeroLabels = [...new Set(zeros)].map((category) =>
+    ZERO_LABELS[category] ?? CATEGORY_LABELS[category].replace(/^└ /u, '').toLocaleLowerCase());
+  lines.push(`Cleanup total: ${candidateCount(review.distinctCandidates)} · ${formatCleanupByteSize(review.knownBytes)} · ${review.unknownByteCandidates} sizes unknown`);
+  if (zeroLabels.length)
+    lines.push(`Nothing found: ${zeroLabels.join(', ')}. Details: --review-cleanup <code>`);
+  else
+    lines.push('Details: --review-cleanup <code>');
+  return lines.join('\n');
+}
+function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCategory, warning: string,
+  options: CleanupFormatOptions = {}): string {
+  const shown = review.candidates.filter((candidate) => candidate.categories.includes(category));
+  const year = cleanupDateYear(shown);
   const total = review.categories.find((item) => item.category === category)!;
-  lines.push(`${categoryLabel(total.category)}: ${candidateCount(total.count)}, ${formatCleanupByteSize(total.knownBytes)} known, ${total.unknownBytes} unknown sizes`);
-  lines.push('UPDATED | AGE | PROMPTS | BYTES | BYTE BASIS | TITLE | SELECTOR | STATE | EVIDENCE');
-  for (const candidate of shown) {
-    lines.push([
-      shortDate(candidate.updated, year),
-      candidate.ageDays === null ? 'unknown' : `${candidate.ageDays}d`,
-      candidate.prompts ?? 'unknown',
-      candidate.bytes.value === null ? 'unknown' : formatCleanupByteSize(candidate.bytes.value),
-      candidate.bytes.basis,
-      candidate.title.replaceAll('|', '¦'),
-      candidate.selector,
-      candidate.state ?? 'visible',
-      candidate.evidence.filter((item) => item.code === total.category || candidate.categories.includes(item.code as CleanupCategory))
-        .map((item) => item.text).join(' '),
-    ].join(' | '));
+  const width = Math.max(90, Math.min(120, options.terminalWidth ?? 120));
+  const widths = width >= 115 ? [6, 5, 7, 22, 20, 20, 22] : [6, 5, 7, 20, 18, 18, 16];
+  const headings = ['DATE', 'AGE', 'PROMPTS', 'SIZE / BASIS', 'TITLE', 'SELECTOR', 'EVIDENCE'];
+  const rowLine = (cells: readonly string[], stripe: number) => {
+    const line = cells.map((cell, index) =>
+      (index === 0 || index === 3 ? clipped(cell, widths[index]!)
+        : index >= 1 && index <= 2 ? clipped(cell, widths[index]!).padStart(widths[index]!)
+          : clipped(cell, widths[index]!).padEnd(widths[index]!))).join('   ');
+    return stripe % 2 ? colored(line, options.color === true) : line;
+  };
+  const lines = [
+    colored('Cleanup review · read only · nothing was changed', options.color === true, '\u001b[1m'),
+    warning,
+    colored(`Category: ${category} · ${CATEGORY_LABELS[category].replace(/^└ /u, '')}`, options.color === true, '\u001b[1m'),
+    year === null ? 'Dates use YYMMDD.' : `Dates use MMDD. Year: ${year}.`,
+    `${candidateCount(total.count)} · size: ${cleanSize(total.knownBytes, total.unknownBytes)} · ${total.unknownBytes} sizes unknown`,
+    '',
+    colored(rowLine(headings, 0), options.color === true, '\u001b[1m'),
+    widths.map((item) => '─'.repeat(item)).join('   '),
+  ];
+  shown.forEach((candidate, index) => {
     const composition = candidate.byteComposition;
-    if (composition.mainBytes !== null || composition.workspaceBytes !== null) {
-      lines.push(`  composition: main=${composition.mainBytes === null ? 'unknown' : formatCleanupByteSize(composition.mainBytes)}, subagents=${composition.subagentBytes === null ? 'unknown' : formatCleanupByteSize(composition.subagentBytes)}, scopes=${composition.subagentScopes}, workspace=${composition.workspaceBytes === null ? 'unknown' : formatCleanupByteSize(composition.workspaceBytes)}, workspace files=${composition.workspaceFiles ?? 'unknown'}`);
-    }
-    candidate.notes.forEach((note) => lines.push(`  note: ${note}`));
-  }
+    const evidence = candidate.evidence.filter((item) =>
+      item.code === category || candidate.categories.includes(item.code as CleanupCategory))
+      .map((item) => item.text).join(' ');
+    lines.push(rowLine([
+      shortDate(candidate.updated, year),
+      candidate.ageDays === null ? '?' : `${candidate.ageDays}d`,
+      candidate.prompts ?? '?',
+      `${candidate.bytes.value === null ? '?' : formatCleanupByteSize(candidate.bytes.value)} · ${candidate.bytes.basis}`,
+      candidate.title,
+      candidate.selector,
+      evidence,
+    ].map(String), index));
+    if (composition.mainBytes !== null || composition.workspaceBytes !== null)
+      lines.push(colored(`  composition: main=${composition.mainBytes === null ? '?' : formatCleanupByteSize(composition.mainBytes)}, subagents=${composition.subagentBytes === null ? '?' : formatCleanupByteSize(composition.subagentBytes)}, workspace=${composition.workspaceBytes === null ? '?' : formatCleanupByteSize(composition.workspaceBytes)}`, options.color === true && index % 2 === 1));
+    candidate.notes.filter((note) => note.includes('changed during') || note.includes('unknown'))
+      .forEach((note) => lines.push(colored(`  note: ${note}`, options.color === true && index % 2 === 1)));
+  });
+  lines.push('', 'Details: --review-cleanup <code>. Category codes are listed by --help.');
   return lines.join('\n');
 }
 export function formatCleanupJson (review: CleanupReview): string {

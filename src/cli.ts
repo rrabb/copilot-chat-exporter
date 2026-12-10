@@ -31,7 +31,7 @@ import { ListingMetadataCache } from './session/listing-metadata-cache.ts';
 import { formatListingCsv, formatListingJson, listingScopeObject } from './session/listing-output.ts';
 import { formatListingGroups, formatListingGroupsCsv, formatListingGroupsJson } from './session/listing-groups.ts';
 import {
-  buildCleanupReview, formatCleanupCsv, formatCleanupGroupsCsv, formatCleanupGroupsJson,
+  buildCleanupReview, cleanupTerminalColor, formatCleanupCsv, formatCleanupGroupsCsv, formatCleanupGroupsJson,
   formatCleanupJson, formatCleanupReview, formatCleanupReviewHtml,
 } from './session/cleanup-review.ts';
 import { writeArchive } from './archive-writer.ts';
@@ -474,7 +474,7 @@ try {
       fullIds: fullIdsMode,
       subagents: subagentsMode,
       ...(findText === null ? {} : { find: findText }),
-      color: Boolean(process.stdout.isTTY) && !process.env.NO_COLOR,
+      color: cleanupTerminalColor(process.stdout.isTTY, process.env.NO_COLOR),
       now: generatedAt.getTime(),
       terminalWidth: process.stdout.columns,
       referenceYear: generatedAt.getFullYear(),
@@ -518,7 +518,10 @@ try {
         renderEvidence, inventory.sdkFolderDetails?.noEventFolders ?? [], generatedAt.getTime())
       : null;
     const terminal = cleanupReview
-      ? formatCleanupReview(cleanupReview, reviewCleanupCategory)
+      ? formatCleanupReview(cleanupReview, reviewCleanupCategory, {
+        color: listingOptions.color,
+        terminalWidth: listingOptions.terminalWidth,
+      })
       : groupBy === 'workspace'
         ? formatListingGroups(selection, listingOptions)
         : formatSessionListing(inventory.occurrences, listingOptions, renderEvidence, selection);

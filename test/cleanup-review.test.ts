@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import {
-  buildCleanupReview, CLEANUP_LARGE_REVIEW_ONLY_BYTES, formatCleanupByteSize, formatCleanupCsv,
+  buildCleanupReview, CLEANUP_LARGE_REVIEW_ONLY_BYTES, cleanupTerminalColor, formatCleanupByteSize, formatCleanupCsv,
   formatCleanupJson, formatCleanupReview,
 } from '../src/session/cleanup-review.ts';
 import { collectListingEvidence } from '../src/session/listing-evidence.ts';
@@ -77,9 +77,12 @@ test('cleanup review merges overlapping evidence and keeps machine rows distinct
   assert.match(csv, /'=2\+2/u);
   const text = formatCleanupReview(review);
   for (const category of review.candidates[0]!.categories)
-    assert.match(text, new RegExp(`${category} \\\\| 1 \\\\|`, 'u'));
+    assert.ok(text.includes(category === 'uncatalogued-sdk-folder' ? 'Uncatalogued SDK folders'
+      : category === 'one-shot-run' ? 'one-shot runs'
+        : category === 'possible-orphaned-chat' ? 'possible orphaned VS Code chats'
+          : 'project folder gone'));
   assert.doesNotMatch(text, /UPDATED \| AGE/u);
-  assert.equal((text.match(/A cleanup category does not prove the chat is safe to remove/gu) ?? []).length, 1);
+  assert.equal((text.match(/Not proof a chat is safe to remove/gu) ?? []).length, 1);
 });
 
 test('cleanup review keeps hidden candidates and unknown bytes, including exact threshold', () => {
@@ -111,8 +114,13 @@ test('cleanup review keeps hidden candidates and unknown bytes, including exact 
   assert.equal(machineBoundary.bytes.value, CLEANUP_LARGE_REVIEW_ONLY_BYTES);
   assert.match(machineBoundary.updated, /^2026-12-01T/u);
   assert.ok(machineBoundary.categories.includes('large-review-only'));
-  assert.match(formatCleanupReview(review, 'fix-title'), /Unknown is not zero/u);
-  assert.match(formatCleanupReview(review), /large \(review only\)/u);
+  assert.ok(!Object.hasOwn(machineBoundary, 'storageGroup'));
+  assert.ok(!Object.hasOwn(machineBoundary, 'categoryStorageGroups'));
+  assert.deepEqual(Object.keys(machine.summary.categoryTotals[0]), [
+    'category', 'count', 'knownBytes', 'unknownBytes',
+  ]);
+  assert.match(formatCleanupReview(review, 'fix-title'), /\? · unmeasured/u);
+  assert.match(formatCleanupReview(review), /Large chats \(20mb or more\)/u);
 });
 
 test('cleanup totals deduplicate physical paths and parent bytes show composition', () => {
@@ -144,14 +152,90 @@ test('default terminal review is a summary and category drill-in prints only cat
   const selection = selectListingSessions([one, two], { showIgnored: true }, data);
   const review = buildCleanupReview(selection, {}, data);
   const summary = formatCleanupReview(review);
-  assert.match(summary, /CATEGORY \| COUNT \| KNOWN \| UNKNOWN SIZES \| MEANING/u);
-  assert.match(summary, /Distinct cleanup total: 2 candidates \| 1.5kb known \| 1 unknown sizes/u);
+  assert.match(summary, /NAME\s+COUNT\s+SIZE\s+WHAT IT IS/u);
+  assert.match(summary, /Cleanup total: 2 candidates · 1.5kb · 1 sizes unknown/u);
   assert.doesNotMatch(summary, /Chat one/u);
   assert.doesNotMatch(summary, /UPDATED \| AGE/u);
   const detail = formatCleanupReview(review, 'confirmed-empty');
   assert.match(detail, /Chat one/u);
   assert.doesNotMatch(detail, /Chat two/u);
   assert.match(detail, /1.5kb/u);
+});
+
+test('cleanup summary groups verified files, index-only rows and review-only rows', () => {
+  const file = row('file', { status: 'hidden', reason: 'confirmed-empty' });
+  const index = row('index', { status: 'hidden', reason: 'fix' }, {
+    backing: { status: 'unresolved', reason: 'index only' },
+  });
+  const large = row('large');
+  const data = new Map([
+    [file.occurrenceId, evidence(100)],
+    [index.occurrenceId, evidence(null)],
+    [large.occurrenceId, evidence(CLEANUP_LARGE_REVIEW_ONLY_BYTES)],
+  ]);
+  const review = buildCleanupReview(selectListingSessions([file, index, large], { showIgnored: true }, data), {}, data);
+  const text = formatCleanupReview(review);
+  assert.ok(text.indexOf('FILES ON DISK') < text.indexOf('Confirmed empty chats'));
+  assert.ok(text.indexOf('INDEX ENTRIES ONLY') < text.indexOf('/fix chats'));
+  assert.ok(text.indexOf('REVIEW ONLY') < text.indexOf('Large chats'));
+  assert.equal(review.categoryStorageGroups.get('fix-title'), 'index-only');
+  assert.equal(review.categoryStorageGroups.get('confirmed-empty'), 'files-on-disk');
+  assert.equal(review.categoryStorageGroups.get('large-review-only'), 'files-on-disk');
+});
+
+test('cleanup summary indents only verified uncatalogued subsets', () => {
+  const independent = row('missing-workspace', { status: 'hidden', reason: 'confirmed-empty' }, {
+    cleanupHints: [{
+      code: 'workspace-missing', text: 'Missing', evidence: ['recorded cwd'], confidence: 'recorded',
+    }],
+  });
+  const data = new Map([[independent.occurrenceId, evidence(100)]]);
+  const review = buildCleanupReview(
+    selectListingSessions([independent], { showIgnored: true }, data), {}, data,
+  );
+  const line = formatCleanupReview(review).split('\n')
+    .find((item) => item.includes('project folder gone'))!;
+  assert.doesNotMatch(line, /└/u);
+});
+
+test('cleanup summary aligns columns and collapses zero categories', () => {
+  const file = row('align', { status: 'hidden', reason: 'confirmed-empty' });
+  const data = new Map([[file.occurrenceId, evidence(1234)]]);
+  const review = buildCleanupReview(selectListingSessions([file], { showIgnored: true }, data), {}, data);
+  const lines = formatCleanupReview(review, null, { terminalWidth: 120 }).split('\n');
+  const header = lines.find((line) => line.startsWith(' NAME'))!;
+  const dataRow = lines.find((line) => line.includes('Confirmed empty chats'))!;
+  const countColumn = header.indexOf('COUNT');
+  const sizeColumn = header.indexOf('WHAT IT IS') - 12;
+  assert.equal(dataRow.slice(countColumn, countColumn + 5).trim(), '1');
+  assert.equal(dataRow.slice(sizeColumn, sizeColumn + 10).trim(), '1.2kb');
+  assert.ok(!lines.some((line) => line.includes('Uncatalogued SDK folders')));
+  assert.match(lines.at(-1)!, /Nothing found:.*duplicates/u);
+});
+
+test('cleanup terminal ANSI follows TTY and NO_COLOR conventions', () => {
+  const one = row('one', { status: 'hidden', reason: 'confirmed-empty' });
+  const two = row('two', { status: 'hidden', reason: 'confirmed-empty' });
+  const deleted = row('deleted', { status: 'hidden', reason: 'deleted-in-client' });
+  const data = new Map([
+    [one.occurrenceId, evidence(10)],
+    [two.occurrenceId, evidence(20)],
+    [deleted.occurrenceId, evidence(30)],
+  ]);
+  const review = buildCleanupReview(selectListingSessions([one, two, deleted], { showIgnored: true }, data), {}, data);
+  assert.equal(cleanupTerminalColor(false, undefined), false);
+  assert.equal(cleanupTerminalColor(true, '1'), false);
+  assert.equal(cleanupTerminalColor(true, undefined), true);
+  assert.doesNotMatch(formatCleanupReview(review, null, { color: false }), /\u001b\[/u);
+  assert.doesNotMatch(formatCleanupReview(review, null, {
+    color: cleanupTerminalColor(false, undefined),
+  }), /\u001b\[/u);
+  assert.match(formatCleanupReview(review, null, {
+    color: cleanupTerminalColor(true, undefined),
+  }), /\u001b\[2m/u);
+  assert.match(formatCleanupReview(review, 'confirmed-empty', {
+    color: cleanupTerminalColor(true, undefined),
+  }), /\u001b\[[12]m/u);
 });
 
 test('large review-only rows stay outside the distinct cleanup total', () => {
@@ -167,7 +251,7 @@ test('large review-only rows stay outside the distinct cleanup total', () => {
   assert.equal(review.knownBytes, CLEANUP_LARGE_REVIEW_ONLY_BYTES - 1);
   assert.equal(review.largeReviewOnlyCandidates, 1);
   assert.equal(review.largeReviewOnlyKnownBytes, CLEANUP_LARGE_REVIEW_ONLY_BYTES);
-  assert.match(formatCleanupReview(review), /Large review-only total: 1 candidate/u);
+  assert.match(formatCleanupReview(review), /Large chats \(20mb or more\)/u);
 });
 
 test('cleanup terminal dates compact within one year and use YYMMDD across years', () => {

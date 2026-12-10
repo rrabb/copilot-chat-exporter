@@ -441,6 +441,7 @@ export const CLI_LISTING_HELP = `Usage: copilot-chat-export <options>
 Listing:
   --list                         List sessions (the default with no action)
   --review-cleanup [category]    Summarize cleanup candidates, or list one category
+  Review codes: ${REVIEW_CLEANUP_CATEGORIES.join(', ')}
   --limit N                      Keep the newest N matching conversations
   --last25                       Alias for --limit 25
   --since YYYY-MM-DD             Include from this local calendar day
