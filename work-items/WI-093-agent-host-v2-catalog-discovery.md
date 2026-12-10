@@ -115,3 +115,38 @@ Reproducing this would be large and fragile, and it tracks a design that is stil
 - [VS Code V2 catalog design](https://github.com/microsoft/vscode/blob/main/src/vs/platform/agentHost/node/agentHostChatCatalogV2.md)
 - [WI-090](WI-090-source-model-and-listing-terms.md)
 - [WI-095](WI-095-rich-session-metadata-for-listing.md)
+
+## Implementation 261210
+
+Built the approved slim reader in prototype mode.
+
+- Each session now checks `session_chat_catalogs.authority_version`. Authority 2 uses `chats_v2`. All other supported cases keep `session_chats`.
+- V2 mappings use `provider_data.sdkSessionId` and a `chats_v2.provider_data` evidence locator. Capture-time checks re-read that locator.
+- V2 `metadata.data.summary` supplies a title only when the indexed occurrence has no title.
+- Tombstoned V2 chats get the recorded `deleted-in-client` cleanup hint and are hidden by default. `--show-ignored` restores all hidden rows. `--hint deleted-in-client` selects only matching cleanup rows.
+- Live public V2 chats with missing or malformed `provider_data` produce diagnostics. Private child rows with `parent_chat` don't produce that warning.
+- The storage guide names V2 authority and the legacy fallback. The listing cache version did not change because catalog fields are re-read and aren't stored in cached SDK summaries.
+
+### Validation and real-data results
+
+Focused tests cover V1-only, V2 authority over stale legacy rows, tombstones, provider-data diagnostics, mixed authority, deleted-hint selection and V2 capture-time identity checks.
+
+On stable VS Code at 261210, the main-branch listing selected 215 conversations. The implementation selected 214. There is one tombstoned chat still represented in the current VS Code indexes, not the two recorded earlier in the scope decision. The listing prints `1 chat deleted in VS Code is hidden. Add --show-ignored to show it.` Both runs found 1,058 source occurrences across 870 conversations, with 188 duplicates merged.
+
+The real run added no occurrence rows, no title changes and no SDK backing changes. It reported 35 missing `provider_data` values and 0 malformed values across live public V2 chats. Those 35 diagnostics increased listing source warnings from 10 to 45. This is measurable noise to reconsider if future catalog rows commonly represent metadata-only chats.
+
+A real Agent Host export completed with exit 0. Command: `node src/cli.ts 1a34dfae temp-tool-output\261210-wi093\agent-host-export-small.md --user-data-root "$env:APPDATA\Code"`. It exported 1 turn, 0 tool calls, 3 reasoning thoughts and 1 resource. The Markdown is 93,871 bytes. The run warned about one unsupported `session.usage_record` payload variant.
+
+Three warm `--no-html` listing runs measured:
+
+| Source | Run 1 | Run 2 | Run 3 |
+| --- | ---: | ---: | ---: |
+| Main `7887295` | 2,618 ms | 2,289 ms | 2,283 ms |
+| WI-093 | 2,064 ms | 2,083 ms | 2,079 ms |
+
+### Decisions, limits and deferred ideas
+
+- Kept `--show-ignored` as the broad reveal flag instead of adding `--show-deleted`. The new hint provides a narrow path.
+- Kept moved chats, old-build edit imports, drafts and title publication outside this slim implementation.
+- Private V2 rows remain part of existing event-log child-scope handling. They don't become independent catalog discoveries.
+- The 35 missing-provider diagnostics are a risk. A later item could summarize them by catalog session instead of retaining one warning per public chat.

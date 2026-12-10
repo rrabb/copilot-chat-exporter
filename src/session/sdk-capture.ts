@@ -61,22 +61,26 @@ async function selectedMetadata (selection: SdkSelection) {
   const rows: Array<{ evidence: string; key: string; value: string | null }> = [];
   for (const evidence of selection.source.identityEvidence) {
     const metadata = evidence.indexOf(':session_metadata.');
-    const catalog = evidence.indexOf(':session_chats.provider_data:');
+    const legacyCatalog = evidence.indexOf(':session_chats.provider_data:');
+    const v2Catalog = evidence.indexOf(':chats_v2.provider_data:');
     const app = evidence.indexOf(':sessions.id=');
-    if (metadata < 0 && catalog < 0 && app < 0)
+    if (metadata < 0 && legacyCatalog < 0 && v2Catalog < 0 && app < 0)
       continue;
-    const marker = app >= 0 ? app : metadata >= 0 ? metadata : catalog;
+    const marker = app >= 0 ? app : metadata >= 0 ? metadata : legacyCatalog >= 0 ? legacyCatalog : v2Catalog;
     const file = evidence.slice(0, marker);
     const database = new DatabaseSync(file, { readOnly: true });
     try {
       const key = app >= 0 ? evidence.slice(app + ':sessions.id='.length)
         : metadata >= 0 ? evidence.slice(metadata + ':session_metadata.'.length)
-          : evidence.slice(catalog + ':session_chats.provider_data:'.length);
+          : legacyCatalog >= 0 ? evidence.slice(legacyCatalog + ':session_chats.provider_data:'.length)
+            : evidence.slice(v2Catalog + ':chats_v2.provider_data:'.length);
       const values = app >= 0
         ? database.prepare('SELECT id AS value FROM sessions WHERE id = ?').all(key)
         : metadata >= 0
           ? database.prepare('SELECT value FROM session_metadata WHERE key = ?').all(key)
-          : database.prepare('SELECT provider_data AS value FROM session_chats WHERE chat_uri = ?').all(key);
+          : legacyCatalog >= 0
+            ? database.prepare('SELECT provider_data AS value FROM session_chats WHERE chat_uri = ?').all(key)
+            : database.prepare('SELECT provider_data AS value FROM chats_v2 WHERE chat_uri = ?').all(key);
       if (values.length !== 1 || (values[0]!.value !== null && typeof values[0]!.value !== 'string'))
         throw new Error(app >= 0
           ? 'Selected Copilot app mapping changed during capture. Retry with a fresh selector.'

@@ -408,8 +408,8 @@ test('uncatalogued and cleanup-hint listing filters use bounded values', () => {
   assert.equal(ok(['--uncatalogued']).uncatalogued, 'include');
   assert.equal(ok(['--uncatalogued', 'include']).uncatalogued, 'include');
   assert.equal(ok(['--uncatalogued', 'only']).uncatalogued, 'only');
-  assert.deepEqual(ok(['--hint', 'one-shot-run,workspace-missing', '--hint', 'forked,possible-orphaned-chat']).hints,
-    ['one-shot-run', 'workspace-missing', 'forked', 'possible-orphaned-chat']);
+  assert.deepEqual(ok(['--hint', 'deleted-in-client,one-shot-run,workspace-missing', '--hint', 'forked,possible-orphaned-chat']).hints,
+    ['deleted-in-client', 'one-shot-run', 'workspace-missing', 'forked', 'possible-orphaned-chat']);
   assert.match(err(['--uncatalogued', 'all']), /--list does not accept a session|only|Listing options/u);
   assert.match(err(['--hint', 'similar-title']), /Unknown --hint value/u);
   assert.equal(parseArgs(['synthetic', '--uncatalogued']).ok, false);

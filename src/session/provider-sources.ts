@@ -52,27 +52,106 @@ async function metadata (file: string, key: string) {
   }
 }
 
-interface CatalogEntry { chat: string; value: string | null }
+interface CatalogEntry {
+  chat: string;
+  value: string | null;
+  locator: string;
+  title: string | null;
+  tombstoned: boolean;
+  parentChat: string | null;
+}
+interface CatalogRead {
+  authority: 'legacy' | 'v2';
+  entries: CatalogEntry[];
+  diagnostics: InventoryDiagnostic[];
+}
 
-async function catalog (root: string, session: string): Promise<CatalogEntry[]> {
+function metadataTitle (value: unknown): string | null {
+  if (!isRecord(value))
+    return null;
+  const data = isRecord(value.data) ? value.data : value;
+  for (const candidate of [data.title, data.summary]) {
+    if (typeof candidate === 'string' && candidate.trim())
+      return candidate.trim();
+  }
+  return null;
+}
+
+async function catalog (root: string, session: string): Promise<CatalogRead> {
   const file = path.join(root, 'User', 'globalStorage', 'agent-host.db');
   try {
     await fs.stat(file);
   } catch (error) {
     if (missing(error))
-      return [];
+      return { authority: 'legacy', entries: [], diagnostics: [] };
     throw error;
   }
   const database = new DatabaseSync(file, { readOnly: true });
   try {
-    const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_chats'").all();
-    if (!tables.length)
-      return [];
-    return database.prepare('SELECT chat_uri, provider_data FROM session_chats WHERE session_uri = ?').all(session).map((row) => {
-      if (typeof row.chat_uri !== 'string' || (row.provider_data !== null && typeof row.provider_data !== 'string'))
-        throw new Error('Unsupported central chat catalog entry.');
-      return { chat: row.chat_uri, value: row.provider_data };
-    });
+    const table = (name: string) => database.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+    ).get(name) !== undefined;
+    const column = (tableName: string, name: string) => database.prepare(`PRAGMA table_info(${tableName})`).all()
+      .some((row) => row.name === name);
+    let authority: CatalogRead['authority'] = 'legacy';
+    if (table('session_chat_catalogs') && table('chats_v2') && column('session_chat_catalogs', 'authority_version')) {
+      const header = database.prepare(
+        'SELECT authority_version FROM session_chat_catalogs WHERE session_uri = ?',
+      ).get(session);
+      if (header?.authority_version === 2)
+        authority = 'v2';
+    }
+    if (authority === 'v2') {
+      const diagnostics: InventoryDiagnostic[] = [];
+      const entries = database.prepare(`SELECT chat_uri, provider_data, metadata, parent_chat, tombstoned
+        FROM chats_v2 WHERE owner_session_uri = ?`).all(session).map((row): CatalogEntry => {
+        if (typeof row.chat_uri !== 'string'
+          || (row.provider_data !== null && typeof row.provider_data !== 'string')
+          || (row.metadata !== null && typeof row.metadata !== 'string')
+          || (row.parent_chat !== null && typeof row.parent_chat !== 'string')
+          || (row.tombstoned !== 0 && row.tombstoned !== 1))
+          throw new Error('Unsupported Agent Host V2 chat catalog entry.');
+        let title: string | null = null;
+        if (row.metadata !== null) {
+          try { title = metadataTitle(JSON.parse(row.metadata)); } catch { /* The index title remains usable. */ }
+        }
+        const tombstoned = row.tombstoned === 1;
+        const locator = `${file}:chats_v2.provider_data:${row.chat_uri}`;
+        if (!tombstoned && row.parent_chat === null) {
+          const problem = catalogProviderProblem(row.provider_data);
+          if (problem)
+            diagnostics.push({
+              path: locator,
+              category: 'invalid-data',
+              description: `Agent Host V2 live public chat ${row.chat_uri} ${problem}.`,
+            });
+        }
+        return {
+          chat: row.chat_uri,
+          value: row.provider_data,
+          locator,
+          title,
+          tombstoned,
+          parentChat: row.parent_chat,
+        };
+      });
+      return { authority, entries, diagnostics };
+    }
+    if (!table('session_chats'))
+      return { authority, entries: [], diagnostics: [] };
+    return {
+      authority,
+      entries: database.prepare('SELECT chat_uri, provider_data FROM session_chats WHERE session_uri = ?').all(session).map((row) => {
+        if (typeof row.chat_uri !== 'string' || (row.provider_data !== null && typeof row.provider_data !== 'string'))
+          throw new Error('Unsupported central chat catalog entry.');
+        return {
+          chat: row.chat_uri, value: row.provider_data,
+          locator: `${file}:session_chats.provider_data:${row.chat_uri}`,
+          title: null, tombstoned: false, parentChat: null,
+        };
+      }),
+      diagnostics: [],
+    };
   } finally {
     database.close();
   }
@@ -88,6 +167,54 @@ function backingId (value: string) {
   if (!isRecord(backing) || typeof backing.sdkSessionId !== 'string' || !validStorageId(backing.sdkSessionId))
     throw new Error('Unsupported persisted SDK backing identity.');
   return backing.sdkSessionId;
+}
+
+function catalogProviderProblem (value: unknown): string | null {
+  if (value === null)
+    return 'has no provider_data mapping';
+  if (typeof value !== 'string')
+    return 'has malformed provider_data';
+  try {
+    backingId(value);
+    return null;
+  } catch {
+    return 'has malformed provider_data';
+  }
+}
+
+export async function readAgentHostV2CatalogDiagnostics (root: string): Promise<InventoryDiagnostic[]> {
+  const file = path.join(root, 'User', 'globalStorage', 'agent-host.db');
+  try {
+    await fs.stat(file);
+  } catch (error) {
+    if (missing(error))
+      return [];
+    throw error;
+  }
+  const database = new DatabaseSync(file, { readOnly: true });
+  try {
+    const tables = new Set(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()
+      .map((row) => row.name).filter((name): name is string => typeof name === 'string'));
+    if (!tables.has('session_chat_catalogs') || !tables.has('chats_v2')
+      || !database.prepare('PRAGMA table_info(session_chat_catalogs)').all().some((row) => row.name === 'authority_version'))
+      return [];
+    const rows = database.prepare(`SELECT chat_uri, provider_data FROM chats_v2 chats
+      JOIN session_chat_catalogs catalogs ON catalogs.session_uri = chats.owner_session_uri
+      WHERE catalogs.authority_version = 2 AND chats.tombstoned = 0 AND chats.parent_chat IS NULL`).all();
+    return rows.flatMap((row) => {
+      const problem = catalogProviderProblem(row.provider_data);
+      if (!problem)
+        return [];
+      const chat = typeof row.chat_uri === 'string' ? row.chat_uri : '(unsupported chat_uri)';
+      return [{
+        path: `${file}:chats_v2.provider_data:${chat}`,
+        category: 'invalid-data' as const,
+        description: `Agent Host V2 live public chat ${chat} ${problem}.`,
+      }];
+    });
+  } finally {
+    database.close();
+  }
 }
 
 interface Backing { id: string; evidence: string[]; warnings: string[] }
@@ -186,7 +313,7 @@ async function resolveBacking (root: string, identity: AgentHostIdentity, entrie
       throw new Error('Exact central chat entry has no persisted provider backing.');
     return {
       id: backingId(exact[0].value), warnings: [],
-      evidence: [`${path.join(root, 'User', 'globalStorage', 'agent-host.db')}:session_chats.provider_data:${identity.chat}`],
+      evidence: [exact[0].locator],
     };
   }
   const chatFile = path.join(root, 'agentSessionData', chatDataKey(identity.chat), 'session.db');
@@ -435,6 +562,25 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
       throw new Error('SDK backing changed since cached scope verification; retry with a fresh resolver.');
     return summary;
   }
+  const catalogs = new Map<string, Promise<CatalogRead>>();
+  function catalogFor (root: string, session: string): Promise<CatalogRead> {
+    const key = `${root.toLowerCase()}\0${session}`;
+    let read = catalogs.get(key);
+    if (!read) {
+      read = catalog(root, session);
+      catalogs.set(key, read);
+    }
+    return read;
+  }
+  async function inspectCatalog (key: string, provenance: SourceProvenance): Promise<{
+    read: CatalogRead; exact: CatalogEntry | undefined;
+  } | null> {
+    if (!key.startsWith('agent-host-copilotcli:'))
+      return null;
+    const identity = parseAgentHostIdentity(key);
+    const read = await catalogFor(provenance.userDataRoot, identity.session);
+    return { read, exact: read.entries.find((entry) => entry.chat === identity.chat) };
+  }
   async function resolve (key: string, provenance: SourceProvenance): Promise<ResolvedProviderSource> {
     if (options.identityOnly && key.includes('#subagent/'))
       throw new Error('Child selectors require event-scope verification, not metadata-only discovery.');
@@ -456,10 +602,16 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
     } else {
       provider = 'agent-host';
       const identity = parseAgentHostIdentity(key);
-      const entries = await catalog(provenance.userDataRoot, identity.session);
+      const entries = (await catalogFor(provenance.userDataRoot, identity.session)).entries;
       tool = identity.toolCallId;
+      const peersWithBacking = entries.filter((entry) => {
+        if (entry.value === null)
+          return false;
+        try { backingId(entry.value); return true; }
+        catch { return false; }
+      }).map((entry) => entry.chat);
       const candidates = tool === undefined ? [identity.chat]
-        : [...new Set([identity.chat, ...entries.map((entry) => entry.chat)])];
+        : [...new Set([identity.chat, ...peersWithBacking])];
       const matches: { backing: Backing; chat: string }[] = [];
       const failures: string[] = [];
       let ambiguousChild = false;
@@ -546,7 +698,7 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
       size: current.size, mtimeMs: current.mtimeMs,
     };
   }
-  return { resolve, readFolder: log, readFolderCompact };
+  return { resolve, inspectCatalog, readFolder: log, readFolderCompact };
 }
 
 /** A child exports with the indexed main chat that owns its exact backing and chat URI. */
@@ -592,6 +744,27 @@ export async function resolveProviderOccurrences (occurrences: SessionOccurrence
     row.createdByClient = null;
     row.lastUsedByClient = null;
     try {
+      const catalog = await resolver.inspectCatalog(row.sessionId, row.provenance);
+      if (catalog) {
+        for (const diagnostic of catalog.read.diagnostics) {
+          if (!row.diagnostics.some((item) => item.path === diagnostic.path && item.description === diagnostic.description))
+            row.diagnostics.push(diagnostic);
+        }
+        if (!row.title && catalog.exact?.title) {
+          row.title = catalog.exact.title;
+          row.titleSource = 'catalog';
+        }
+        if (catalog.exact?.tombstoned) {
+          const hints = (row.cleanupHints ?? []).filter((hint) => hint.code !== 'deleted-in-client');
+          hints.push({
+            code: 'deleted-in-client',
+            text: 'Deleted in VS Code (tombstoned in the Agent Host V2 catalog).',
+            evidence: [catalog.exact.locator], confidence: 'recorded',
+          });
+          row.cleanupHints = hints;
+          row.visibility = { status: 'hidden', reason: 'deleted-in-client' };
+        }
+      }
       const resolved = await resolver.resolve(row.sessionId, row.provenance);
       families.push({ row, resolved });
       row.backing = { status: 'verified', source: resolved.source };
@@ -605,7 +778,7 @@ export async function resolveProviderOccurrences (occurrences: SessionOccurrence
         first: prompts.first ? { value: prompts.first, source: `${resolved.source.path}:events.user.message`, confidence: 'recorded' } : null,
         last: prompts.last ? { value: prompts.last, source: `${resolved.source.path}:events.user.message`, confidence: 'recorded' } : null,
       } : undefined;
-      if (resolved.confirmedEmpty)
+      if (resolved.confirmedEmpty && (row.visibility.status !== 'hidden' || row.visibility.reason !== 'deleted-in-client'))
         row.visibility = { status: 'hidden', reason: 'confirmed-empty' };
       if (resolved.promptCount === null)
         row.diagnostics.push({

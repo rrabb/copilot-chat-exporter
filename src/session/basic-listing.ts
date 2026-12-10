@@ -21,6 +21,8 @@ function statusExplanation (group: ConversationGroup): string {
   if (group.visibility.status === 'hidden') {
     if (group.visibility.reason === 'new-chat-unknown')
       return 'Hidden by the New Chat placeholder filter because both created date and prompt count are unknown. This does not prove the chat is empty.';
+    if (group.visibility.reason === 'deleted-in-client')
+      return 'Hidden because the Agent Host V2 catalog records this chat as tombstoned in VS Code.';
     if (group.visibility.reason === 'ambiguous')
       return 'The exporter could not safely choose one provider backing or child-agent scope.';
     return `Hidden by the default ${group.visibility.reason} filter.`;

@@ -14,7 +14,7 @@ export type SessionItemKind = 'chat' | 'agent-session' | 'cli-session' | 'projec
 export type SessionExecution = 'local' | 'remote-host' | 'cloud' | 'unknown';
 export type SessionMetadataConfidence = 'verified' | 'recorded' | 'inferred' | 'unknown';
 
-export type CleanupHintCode = 'one-shot-run' | 'possible-orphaned-chat' | 'workspace-missing' | 'empty-sdk-folder' | 'forked' | 'duplicate-content';
+export type CleanupHintCode = 'deleted-in-client' | 'one-shot-run' | 'possible-orphaned-chat' | 'workspace-missing' | 'empty-sdk-folder' | 'forked' | 'duplicate-content';
 export interface ListingCleanupHint {
   code: CleanupHintCode;
   text: string;
@@ -187,7 +187,7 @@ export interface SessionOccurrence {
     | { status: 'unresolved' | 'unsupported'; reason: string };
   visibility:
     | { status: 'included' }
-    | { status: 'hidden'; reason: 'fix' | 'confirmed-empty' | 'superseded-placeholder' | 'ambiguous' | 'new-chat-unknown' | 'uncatalogued-one-shot' };
+    | { status: 'hidden'; reason: 'fix' | 'confirmed-empty' | 'superseded-placeholder' | 'ambiguous' | 'new-chat-unknown' | 'uncatalogued-one-shot' | 'deleted-in-client' };
   parentOccurrenceId?: string;
   diagnostics: InventoryDiagnostic[];
   /**

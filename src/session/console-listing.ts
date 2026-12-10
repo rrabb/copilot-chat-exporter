@@ -49,6 +49,7 @@ export function formatSessionListing (
   }
   const idAmbiguity = localWorkspaceCounts(groups);
   const sharedOffset = offsetLabel(options.now ?? Date.now());
+  const deletedCount = ignored.get('deleted-in-client') ?? 0;
   const terminalWidth = Math.max(90, options.terminalWidth ?? 110);
   const notes: string[] = [];
   const rows = shown.map((group) => {
@@ -97,6 +98,9 @@ export function formatSessionListing (
       : []),
     ...(!options.uncatalogued && !options.showIgnored && !options.hints?.length && options.sdkFolderDiscovery?.uncataloguedOneShotRuns
       ? [`${options.sdkFolderDiscovery.uncataloguedOneShotRuns} uncatalogued one-shot SDK runs hidden (${formatListingByteSize(options.sdkFolderDiscovery.uncataloguedOneShotBytes)}): not in any VS Code, Agent Host, CLI or app chat list; likely automated runs (prose checks, tool probes). Add --uncatalogued to show them.`]
+      : []),
+    ...(deletedCount > 0 && !options.showIgnored && !options.hints?.includes('deleted-in-client')
+      ? [`${deletedCount} ${deletedCount === 1 ? 'chat' : 'chats'} deleted in VS Code ${deletedCount === 1 ? 'is' : 'are'} hidden. Add --show-ignored to show ${deletedCount === 1 ? 'it' : 'them'}.`]
       : []),
     ...(options.sdkFolderDiscovery?.emptyFolders
       ? [`${options.sdkFolderDiscovery.emptyFolders} SDK folders without events.jsonl were counted but not listed.`]
@@ -153,6 +157,8 @@ export function formatSessionListing (
     group.visibility.status === 'hidden' && group.visibility.reason === 'ambiguous'
     && group.representative.sessionId.includes('#subagent/')).length;
   const ignoredSummary = [...ignored.entries()].flatMap(([reason, count]) => {
+    if (reason === 'deleted-in-client')
+      return [];
     if (reason === 'uncatalogued-one-shot' && (options.uncatalogued || options.showIgnored || options.hints?.length))
       return [];
     if (reason === 'fix')
