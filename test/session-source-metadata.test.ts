@@ -103,7 +103,7 @@ test('full SDK rows use qualified selectors while identity-only rows do not clai
   assert.equal(identityOnly.selector.value, null);
 });
 
-test('derived child metadata keeps its immediate parent and the parent export key', () => {
+test('derived child metadata keeps its immediate parent and exact child selector', () => {
   const parent = sdkRow();
   const child: SessionOccurrence = {
     ...parent,
@@ -130,11 +130,11 @@ test('derived child metadata keeps its immediate parent and the parent export ke
   assert.equal(metadata.itemId.value, null);
   assert.equal(metadata.parentId.value, 'agent-host-copilotcli:/owner#subagent/parent-tool');
   assert.equal(metadata.parentId.confidence, 'verified');
-  assert.equal(metadata.selector.value, 'agent-host-copilotcli:/owner#peer');
+  assert.equal(metadata.selector.value, child.sessionId);
   assert.equal(sessionSourceLabel(child), 'Sub-agent');
 });
 
-test('standalone children do not invent a parent selector or verified parent binding', () => {
+test('standalone children use their exact scope without inventing a verified parent binding', () => {
   const child = sdkRow();
   if (child.backing.status !== 'verified' || child.backing.source.kind !== 'sdk-events')
     throw new Error('Expected SDK fixture.');
@@ -155,8 +155,8 @@ test('standalone children do not invent a parent selector or verified parent bin
   assert.equal(metadata.route.value, 'vscode-index');
   assert.equal(metadata.parentId.value, 'agent-host-copilotcli:/owner#peer');
   assert.notEqual(metadata.parentId.confidence, 'verified');
-  assert.equal(metadata.selector.value, null);
-  assert.equal(metadata.selector.confidence, 'unknown');
+  assert.equal(metadata.selector.value, child.sessionId);
+  assert.equal(metadata.selector.confidence, 'verified');
 });
 
 test('legacy indexed child keys keep the index route before child fallback', () => {

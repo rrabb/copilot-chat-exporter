@@ -289,6 +289,34 @@ test('an agent chat is selected by key, chat UUID prefix or backing ID; ambiguit
   assert.ok(Array.isArray(selectSdkSession(rows, 'aaaaaaaa')), 'the same backing ID under two different backing files is ambiguous');
 });
 
+test('an exact sub-agent key selects the verified parent for export', () => {
+  const key = 'agent-host-copilotcli:/11111111-2222-4333-8444-555555555555';
+  const parent = sdkRow('parent', key, source());
+  const childKey = `${key}?subagentChatResource%3Dahp-chat%253A%252Fchild#child`;
+  const child = sdkRow('child', childKey, {
+    ...source(),
+    scope: {
+      kind: 'subagent', agentId: 'child-agent', parentToolCallId: 'child-call', evidenceRecordIds: ['binding'],
+    },
+  });
+  parent.selector = key;
+  child.selector = key;
+
+  const picked = selectSdkSession([parent, child], childKey);
+  assert.ok(picked && !Array.isArray(picked));
+  assert.equal(picked.occurrence, parent);
+  assert.equal(picked.source.scope.kind, 'main');
+  const identityOnlyInventory = selectSdkSession([parent], childKey);
+  assert.equal(identityOnlyInventory, null);
+  const checked = inspectSdkSelection([parent, child], [], childKey);
+  assert.equal(checked.qualified, true);
+  assert.ok(checked.sdk && !Array.isArray(checked.sdk));
+  assert.equal(checked.sdk.occurrence, parent);
+  const childOnly = selectSdkSession([child], childKey);
+  assert.ok(childOnly && !Array.isArray(childOnly));
+  assert.equal(childOnly.occurrence, child);
+});
+
 test('selection checks Local collisions, unverified SDK mappings and incomplete candidate discovery together', () => {
   const localId = '11111111-2222-4333-8444-555555555555';
   const local = detailedOccurrence(localId, {

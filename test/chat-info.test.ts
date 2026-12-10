@@ -210,7 +210,11 @@ test('chat info selects an exact verified sub-agent key', () => {
   child.backing = { ...child.backing, source: { ...child.backing.source, scope: {
     kind: 'subagent', agentId: 'child-agent', parentToolCallId: 'call_one', evidenceRecordIds: ['binding'],
   } } };
-  assert.equal(selectChatInfoOccurrence({ userDataRoot: 'C:\\Code', occurrences: [parent, child], diagnostics: [] }, child.sessionId), child);
+  const duplicate = { ...child, occurrenceId: 'child-duplicate' };
+  const inventory = { userDataRoot: 'C:\\Code', occurrences: [parent, child, duplicate], diagnostics: [] };
+  const selected = selectChatInfoOccurrence(inventory, child.sessionId);
+  assert.equal(selected.sessionId, child.sessionId);
+  assert.equal(selected.backing.status, 'verified');
 });
 
 test('chat info strips Markdown and wraps with hanging indentation', () => {
