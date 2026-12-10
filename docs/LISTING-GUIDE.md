@@ -41,6 +41,8 @@ If the list is empty or misses VS Code chats, point the tool at your VS Code dat
 | Find the biggest chats | `node src/cli.ts --list --sort size --limit 10` |
 | Find chats over 20 MB | `node src/cli.ts --list --min-size 20MB` |
 | Review likely cleanup candidates | `node src/cli.ts --review-cleanup --no-html` |
+| Generate a cleanup quarantine script | `node src/cli.ts --review-cleanup one-shot-run --write-cleanup-script temp-tool-output\cleanup.ps1` |
+| Recreate a cleanup restore script | `node src/cli.ts --restore "$env:USERPROFILE\.copilot\cce-quarantine\<YYMMDD-HHmm>"` |
 | See chats I can't export yet, and why | `node src/cli.ts --list --not-exportable` |
 | Look at one chat before exporting | `node src/cli.ts --info <ID/PREFIX> --full` |
 | Export an app-only chat | `node src/cli.ts copilot-app:/<itemId> temp-tool-output\app-chat.md` |
@@ -68,6 +70,8 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 | | `--show-ignored` | Shows all rows hidden by default, including chats tombstoned in the Agent Host V2 catalog. |
 | Cleanup | `--hint <code>` | Repeat the flag or use commas. Codes: `deleted-in-client`, `one-shot-run`, `possible-orphaned-chat`, `workspace-missing`, `forked`, `duplicate-content`. |
 | | `--review-cleanup [category]` | Summarizes all cleanup categories, or lists rows for one category code. It includes hidden and uncatalogued rows. It doesn't delete anything. |
+| | `--write-cleanup-script <file.ps1>` | Writes a PowerShell script for the named review category. The tool itself still only reads chats. |
+| | `--restore <quarantine-folder>` | Recreates `restore.ps1` from that run's `manifest.json`. |
 | Size | `--min-size`, `--max-size` | Plain bytes or `KB`, `MB`, `GB` (all 1024-based, so `1MB` is 1,048,576 bytes). |
 | State | `--exportable`, `--not-exportable` | Whether the tool can export the chat today. |
 | | `--archived`, `--active` | Only chats with a recorded archive state. See the limitations. |
@@ -103,6 +107,55 @@ Terminal dates use `MMDD` with one header year when all shown rows share a year.
 The age column helps you compare candidates. Age alone is not a cleanup signal. SDK parent rows use the complete `events.jsonl` size. Separate `mainBytes` and `subagentBytes` fields explain the composition. Sub-agent records stay inside the parent log.
 
 The command never deletes or modifies chat data. It doesn't follow symlinks. Deletion remains a separate feature.
+
+### Generate a quarantine script
+
+First review a category. Then pass the same category and an output file:
+
+```powershell
+node src\cli.ts --review-cleanup one-shot-run `
+  --write-cleanup-script temp-tool-output\one-shot-cleanup.ps1
+```
+
+The command writes the script and checks every source path again. It refuses index-only categories and `large-review-only`. Index entries such as `/fix` have no folder to move. Large chats aren't scripted in this version.
+
+Run the script without switches to print a dry run:
+
+```powershell
+powershell -File temp-tool-output\one-shot-cleanup.ps1
+```
+
+`-WhatIf` also performs the dry run. Add `-Apply` only after reviewing the comments, evidence and exact paths:
+
+```powershell
+powershell -File temp-tool-output\one-shot-cleanup.ps1 -Apply
+```
+
+The script requires `-Apply`. It never uses a delete command. It moves each approved folder into `%USERPROFILE%\.copilot\cce-quarantine\<YYMMDD-HHmm>\<original-relative-path>`.
+
+Before a move, the script:
+
+- refuses paths outside the expected store root
+- refuses symlinks and junctions
+- checks the review-time recursive bytes, file count and latest mtime
+- skips a folder with `inuse.*.lock`
+- exports chats with prompts to Markdown before the move
+- skips the move when that export fails
+
+Each applied run writes `manifest.json` and `restore.ps1` in the dated quarantine folder. The manifest records the original path, moved path, byte count, file count, selector and export path.
+
+Run restore without a switch to preview it. Add `-Apply` to move an item back:
+
+```powershell
+powershell -File "$env:USERPROFILE\.copilot\cce-quarantine\261210-1812\restore.ps1"
+powershell -File "$env:USERPROFILE\.copilot\cce-quarantine\261210-1812\restore.ps1" -Apply
+```
+
+Restore refuses to replace an occupied original path. Recreate a missing `restore.ps1` with `--restore <quarantine-folder>`.
+
+For one-shot runs, the drill-in header and script header group exact recorded `cwd` values with a 40-character first-prompt prefix. Prompt whitespace is normalized. A longer prompt ends with `…`, so the tool doesn't print the full prompt. Counts and measured bytes appear beside each group. Producer/client evidence appears as secondary detail. A `cwd` match below `temp-tool-output` or `.copilot\repos` is labelled as an inferred test sandbox only for producer grouping. Unknown values stay unknown.
+
+The script keeps the checkout path used to generate it. It stops with a helpful message if that tool entry no longer exists.
 
 Run `--no-cache` to compare a listing without cache reads or writes. Run `--clear-cache` to rebuild it. The cache lives under the configured `CCE_CACHE_DIR` in `listing-cache/` and contains no prompt, response or title text.
 

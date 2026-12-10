@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import path from 'node:path';
 import { redactText } from '../redaction.ts';
 import type { ListingEvidence } from './listing-evidence-types.ts';
 import type { ConversationGroup, SessionListingOptions } from './listing-model.ts';
@@ -57,6 +58,30 @@ export interface CleanupCandidate {
   state: string | null;
   notes: string[];
   changedDuringReview: boolean;
+  scriptSources: CleanupScriptSource[];
+  producer: CleanupProducer;
+  oneShotSource: CleanupOneShotSource;
+}
+export interface CleanupOneShotSource {
+  cwd: string | null;
+  firstPromptPrefix: string | null;
+}
+export interface CleanupOneShotSourceGroup {
+  cwd: string | null;
+  firstPromptPrefix: string | null;
+  count: number;
+  bytes: number;
+  unknownBytes: number;
+}
+export interface CleanupScriptSource {
+  path: string;
+  root: string;
+  kind: 'sdk-folder' | 'direct-file';
+}
+export interface CleanupProducer {
+  label: string;
+  confidence: 'recorded' | 'inferred' | 'unknown';
+  evidence: string;
 }
 export interface CleanupCategoryTotal {
   category: CleanupCategory;
@@ -87,6 +112,102 @@ function iso (value: number | null): string | null {
 }
 function candidateId (value: string): string {
   return `cleanup:${createHash('sha256').update(value).digest('hex').slice(0, 20)}`;
+}
+export function firstPromptPrefix (value: string | null | undefined, limit = 40): string | null {
+  if (!value)
+    return null;
+  const normalized = clean(value).replace(/\s+/gu, ' ').trim();
+  if (!normalized)
+    return null;
+  const characters = Array.from(normalized);
+  return characters.length > limit ? `${characters.slice(0, limit).join('')}…` : normalized;
+}
+function oneShotSource (group: ConversationGroup): CleanupOneShotSource {
+  return {
+    cwd: group.occurrences.find((item) => item.sdkFolder?.cwd)?.sdkFolder?.cwd ?? null,
+    firstPromptPrefix: firstPromptPrefix(group.occurrences
+      .find((item) => item.listingPrompts?.first?.value)?.listingPrompts?.first?.value),
+  };
+}
+export function groupCleanupOneShotSources (
+  candidates: readonly CleanupCandidate[],
+  limit = 8,
+): { groups: CleanupOneShotSourceGroup[]; omitted: number } {
+  const grouped = new Map<string, CleanupOneShotSourceGroup>();
+  for (const candidate of candidates.filter((item) => item.categories.includes('one-shot-run'))) {
+    const source = candidate.oneShotSource;
+    const key = `${source.cwd?.toLowerCase() ?? ''}\u0000${source.firstPromptPrefix ?? ''}`;
+    const group = grouped.get(key) ?? {
+      cwd: source.cwd,
+      firstPromptPrefix: source.firstPromptPrefix,
+      count: 0,
+      bytes: 0,
+      unknownBytes: 0,
+    };
+    group.count += 1;
+    if (candidate.bytes.value === null)
+      group.unknownBytes += 1;
+    else
+      group.bytes += candidate.bytes.value;
+    grouped.set(key, group);
+  }
+  const sorted = [...grouped.values()].sort((left, right) =>
+    right.count - left.count || right.bytes - left.bytes
+    || (left.cwd ?? '').localeCompare(right.cwd ?? '')
+    || (left.firstPromptPrefix ?? '').localeCompare(right.firstPromptPrefix ?? ''));
+  return { groups: sorted.slice(0, limit), omitted: Math.max(0, sorted.length - limit) };
+}
+function producerLabel (value: string): string {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'github/cli' || normalized === 'copilot-cli')
+    return 'copilot CLI';
+  if (normalized === 'github/autopilot')
+    return 'Copilot app';
+  if (normalized === 'vscode-agent-host' || normalized === 'vscode')
+    return 'VS Code';
+  return value.trim();
+}
+function oneShotProducer (group: ConversationGroup): CleanupProducer {
+  const recorded: string[] = [];
+  for (const row of group.occurrences) {
+    if (row.backing.status === 'verified' && row.backing.source.kind === 'sdk-events' && row.backing.source.producer)
+      recorded.push(`producer ${producerLabel(row.backing.source.producer)}`);
+    for (const value of [row.sdkFolder?.clientName, row.sdkFolder?.lastClientName]) {
+      if (value)
+        recorded.push(`client ${producerLabel(value)}`);
+    }
+  }
+  const distinct = [...new Set(recorded)];
+  if (distinct.length)
+    return { label: distinct.join('; '), confidence: 'recorded', evidence: 'workspace.yaml or events.jsonl' };
+  for (const row of group.occurrences) {
+    const cwd = row.sdkFolder?.cwd?.toLowerCase().replaceAll('/', '\\') ?? '';
+    if (cwd.includes('\\temp-tool-output\\') || cwd.includes('\\.copilot\\repos\\')) {
+      return {
+        label: "this project's test sandbox",
+        confidence: 'inferred',
+        evidence: 'workspace.yaml:cwd is below temp-tool-output or .copilot\\repos',
+      };
+    }
+  }
+  return { label: 'unknown', confidence: 'unknown', evidence: 'No producer/client evidence was recorded.' };
+}
+function scriptSources (group: ConversationGroup): CleanupScriptSource[] {
+  const values = new Map<string, CleanupScriptSource>();
+  for (const row of group.occurrences) {
+    if (row.backing.status !== 'verified')
+      continue;
+    const source = row.backing.source;
+    if (source.kind === 'sdk-events') {
+      const target = path.dirname(source.path);
+      values.set(target.toLowerCase(), { path: target, root: path.dirname(target), kind: 'sdk-folder' });
+    } else {
+      values.set(source.path.toLowerCase(), {
+        path: source.path, root: path.dirname(source.path), kind: 'direct-file',
+      });
+    }
+  }
+  return [...values.values()];
 }
 const HIDDEN_CATEGORIES: Record<Exclude<SessionOccurrence['visibility'], { status: 'included' }>['reason'], CleanupCategory> = {
   'confirmed-empty': 'confirmed-empty',
@@ -246,6 +367,9 @@ function chatCandidate (
     state: group.visibility.status === 'hidden' ? group.visibility.reason : null,
     notes,
     changedDuringReview: measurement.changed,
+    scriptSources: scriptSources(group),
+    producer: oneShotProducer(group),
+    oneShotSource: oneShotSource(group),
   };
 }
 function emptyFolderCandidate (folder: SdkNoEventFolder, now: number): CleanupCandidate {
@@ -286,6 +410,9 @@ function emptyFolderCandidate (folder: SdkNoEventFolder, now: number): CleanupCa
     state: 'no-events-jsonl',
     notes,
     changedDuringReview: folder.changed,
+    scriptSources: [{ path: folder.path, root: path.dirname(folder.path), kind: 'sdk-folder' }],
+    producer: { label: 'unknown', confidence: 'unknown', evidence: 'No event log was available.' },
+    oneShotSource: { cwd: null, firstPromptPrefix: null },
   };
 }
 export function buildCleanupReview (
@@ -564,6 +691,26 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
     colored(rowLine(headings, 0), options.color === true, '\u001b[1m'),
     widths.map((item) => '─'.repeat(item)).join('   '),
   ];
+  if (category === 'one-shot-run') {
+    const counts = new Map<string, { label: string; confidence: CleanupProducer['confidence']; count: number }>();
+    for (const candidate of shown) {
+      const key = `${candidate.producer.confidence}:${candidate.producer.label}`;
+      const value = counts.get(key) ?? {
+        label: candidate.producer.label, confidence: candidate.producer.confidence, count: 0,
+      };
+      value.count += 1;
+      counts.set(key, value);
+    }
+    if (counts.size) {
+      lines.splice(5, 0,
+        'Top recorded source groups (cwd + first-prompt prefix):',
+        ...formatOneShotSourceGroups(groupCleanupOneShotSources(shown)),
+        'Producer/client detail (secondary):',
+        ...[...counts.values()].sort((left, right) => right.count - left.count || left.label.localeCompare(right.label))
+          .map((item) => `  ${item.label} (${item.confidence}) · ${item.count}`),
+        '');
+    }
+  }
   shown.forEach((candidate, index) => {
     const composition = candidate.byteComposition;
     const evidence = candidate.evidence.filter((item) =>
@@ -576,7 +723,7 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
       `${candidate.bytes.value === null ? '?' : formatCleanupByteSize(candidate.bytes.value)} · ${candidate.bytes.basis}`,
       candidate.title,
       candidate.selector,
-      evidence,
+      `${evidence} Producer/client: ${candidate.producer.label} (${candidate.producer.confidence}).`,
     ].map(String), index));
     if (composition.mainBytes !== null || composition.workspaceBytes !== null)
       lines.push(colored(`  composition: main=${composition.mainBytes === null ? '?' : formatCleanupByteSize(composition.mainBytes)}, subagents=${composition.subagentBytes === null ? '?' : formatCleanupByteSize(composition.subagentBytes)}, workspace=${composition.workspaceBytes === null ? '?' : formatCleanupByteSize(composition.workspaceBytes)}`, options.color === true && index % 2 === 1));
@@ -585,6 +732,15 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
   });
   lines.push('', 'Details: --review-cleanup <code>. Category codes are listed by --help.');
   return lines.join('\n');
+}
+function formatOneShotSourceGroups (
+  result: ReturnType<typeof groupCleanupOneShotSources>,
+): string[] {
+  const lines = result.groups.map((group) =>
+    `  ${group.cwd ?? '<no recorded cwd>'} | "${group.firstPromptPrefix ?? '<no recorded prompt>'}" · ${group.count} · ${formatCleanupByteSize(group.bytes)}${group.unknownBytes ? ` + ${group.unknownBytes}?` : ''}`);
+  if (result.omitted)
+    lines.push(`  ... ${result.omitted} smaller source group${result.omitted === 1 ? '' : 's'} omitted`);
+  return lines;
 }
 export function formatCleanupJson (review: CleanupReview): string {
   return `${JSON.stringify({
@@ -602,7 +758,10 @@ export function formatCleanupJson (review: CleanupReview): string {
       categoryTotals: review.categories,
       reclaimableBytes: null,
     },
-    candidates: review.candidates,
+    candidates: review.candidates.map(({ scriptSources: _scriptSources, producer, ...candidate }) => ({
+      ...candidate,
+      producer,
+    })),
     privacy: [
       'Bytes are measured source bytes, not reclaimable disk space.',
       'Category totals overlap. Add only distinct physical sources from the summary.',

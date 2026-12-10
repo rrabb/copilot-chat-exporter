@@ -12,6 +12,8 @@ export interface CliOptions {
   list: boolean;
   reviewCleanup: boolean;
   reviewCleanupCategory: typeof REVIEW_CLEANUP_CATEGORIES[number] | null;
+  writeCleanupScript: string | null;
+  restore: string | null;
   info: boolean;
   full: boolean;
   showIgnored: boolean;
@@ -94,6 +96,8 @@ const VALUE_FLAGS: Record<string, string> = {
   '--sdk-events': '--sdk-events <events.jsonl>',
   '--html-output': '--html-output <path>',
   '--report-dir': '--report-dir <folder>',
+  '--write-cleanup-script': '--write-cleanup-script <file.ps1>',
+  '--restore': '--restore <quarantine-folder>',
   '--limit': '--limit <positive count>',
   '--since': '--since YYYY-MM-DD',
   '--until': '--until YYYY-MM-DD',
@@ -215,7 +219,7 @@ export function parseArgs (argv: string[]): ParsedArgs {
   const modes = [
     booleans.has('--list'), booleans.has('--info'), values.has('--golden'), values.has('--snapshot'), values.has('--install-skill'),
     booleans.has('--verify') || booleans.has('--audit') || values.has('--sdk-events'),
-    booleans.has('--cache') || booleans.has('--clean'),
+    booleans.has('--cache') || booleans.has('--clean'), values.has('--restore'),
   ].filter(Boolean).length;
   const limitText = values.get('--limit');
   const limit = limitText === undefined ? null : Number(limitText);
@@ -313,6 +317,9 @@ export function parseArgs (argv: string[]): ParsedArgs {
     return { ok: false, error: '--info requires a session selector or --current.' };
   if (booleans.has('--info') && booleans.has('--current') && positionals.length > 0)
     return { ok: false, error: '--info --current accepts no session positional.' };
+  if (values.has('--restore') && (positionals.length > 0 || [...values.keys()].some((flag) =>
+    flag !== '--restore') || [...booleans].length > 0))
+    return { ok: false, error: '--restore <quarantine-folder> is a standalone command.' };
   if ((booleans.has('--show-ignored') || booleans.has('--last25') || booleans.has('--full-ids')
     || booleans.has('--review-cleanup')
     || booleans.has('--subagents') || values.has('--find') || values.has('--limit') || values.has('--since') || values.has('--until')
@@ -327,6 +334,10 @@ export function parseArgs (argv: string[]): ParsedArgs {
     return { ok: false, error: '--review-cleanup groups by category and cannot be combined with --group-by.' };
   if (booleans.has('--review-cleanup') && (booleans.has('--compressed') || values.has('--compression')))
     return { ok: false, error: '--review-cleanup does not support compressed HTML.' };
+  if (values.has('--write-cleanup-script') && (!booleans.has('--review-cleanup') || reviewCleanupCategory === null))
+    return { ok: false, error: '--write-cleanup-script requires --review-cleanup <category>.' };
+  if (values.has('--write-cleanup-script') && values.has('--report-dir'))
+    return { ok: false, error: '--write-cleanup-script cannot be combined with --report-dir.' };
   const compression = values.get('--compression');
   if (compression !== undefined && compression !== 'gzip' && compression !== 'brotli')
     return { ok: false, error: 'Usage: --compression gzip|brotli' };
@@ -365,7 +376,6 @@ export function parseArgs (argv: string[]): ParsedArgs {
     return { ok: false, error: 'Too many positional arguments.' };
   if (positionals.length > (booleans.has('--current') ? 1 : 2) && !booleans.has('--info'))
     return { ok: false, error: 'Too many positional arguments.' };
-
   return {
     ok: true,
     options: {
@@ -373,6 +383,8 @@ export function parseArgs (argv: string[]): ParsedArgs {
       list: listRequested,
       reviewCleanup: booleans.has('--review-cleanup'),
       reviewCleanupCategory,
+      writeCleanupScript: values.get('--write-cleanup-script') ?? null,
+      restore: values.get('--restore') ?? null,
       info: booleans.has('--info'),
       full: booleans.has('--full'),
       showIgnored: booleans.has('--show-ignored'),
@@ -442,6 +454,8 @@ Listing:
   --list                         List sessions (the default with no action)
   --review-cleanup [category]    Summarize cleanup candidates, or list one category
   Review codes: ${REVIEW_CLEANUP_CATEGORIES.join(', ')}
+  --write-cleanup-script <file>  Write a PowerShell dry-run script for one category
+  --restore <quarantine-folder>  Write restore.ps1 from a cleanup manifest
   --limit N                      Keep the newest N matching conversations
   --last25                       Alias for --limit 25
   --since YYYY-MM-DD             Include from this local calendar day
