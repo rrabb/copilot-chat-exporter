@@ -15,6 +15,8 @@ export interface CliOptions {
   writeCleanupScript: string | null;
   cleanupOnly: string[];
   cleanupExclude: string[];
+  cleanupDetails: boolean;
+  cleanupBrief: boolean;
   restore: string | null;
   info: boolean;
   full: boolean;
@@ -88,6 +90,7 @@ const BOOLEAN_FLAGS = new Set([
   '--show-ignored', '--last25', '--uncatalogued', '--full-ids', '--subagents', '--no-html', '--detailed', '--compressed',
   '--exportable', '--not-exportable', '--archived', '--active', '--open', '--no-cache', '--clear-cache',
   '--keep-source', '--keep-source-on-problem', '--cache', '--clean', '--dry-run', '--yes', '--include-corpus',
+  '--details', '--brief',
 ]);
 
 // Value is the usage line shown when the flag is wrong, so the message lives next to the flag.
@@ -352,6 +355,11 @@ export function parseArgs (argv: string[]): ParsedArgs {
     return { ok: false, error: '--write-cleanup-script cannot be combined with --report-dir.' };
   if ((cleanupOnly.length || cleanupExclude.length) && !values.has('--write-cleanup-script'))
     return { ok: false, error: '--only and --exclude require --write-cleanup-script.' };
+  if (booleans.has('--details') && booleans.has('--brief'))
+    return { ok: false, error: '--details cannot be combined with --brief.' };
+  if ((booleans.has('--details') || booleans.has('--brief')) && (!booleans.has('--review-cleanup')
+    || reviewCleanupCategory === null))
+    return { ok: false, error: '--details and --brief require --review-cleanup <category>.' };
   const compression = values.get('--compression');
   if (compression !== undefined && compression !== 'gzip' && compression !== 'brotli')
     return { ok: false, error: 'Usage: --compression gzip|brotli' };
@@ -400,6 +408,8 @@ export function parseArgs (argv: string[]): ParsedArgs {
       writeCleanupScript: values.get('--write-cleanup-script') ?? null,
       cleanupOnly,
       cleanupExclude,
+      cleanupDetails: booleans.has('--details'),
+      cleanupBrief: booleans.has('--brief'),
       restore: values.get('--restore') ?? null,
       info: booleans.has('--info'),
       full: booleans.has('--full'),
@@ -472,6 +482,7 @@ Listing:
   Review codes: ${REVIEW_CLEANUP_CATEGORIES.join(', ')}
   --write-cleanup-script <file>  Write a PowerShell dry-run script for one category
   --only / --exclude <row|selector> Keep or remove matching category rows (repeatable)
+  --details / --brief             Force cleanup card or table rows
   --restore <quarantine-folder>  Write restore.ps1 from a cleanup manifest
   --limit N                      Keep the newest N matching conversations
   --last25                       Alias for --limit 25

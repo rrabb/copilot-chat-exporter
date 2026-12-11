@@ -86,3 +86,11 @@ Runs used `$env:CCE_USER_DATA_ROOT="$env:APPDATA\Code"` and `--no-html`, except 
 | `--only 1` script | The generated PowerShell file contained one action. A run without `-Apply` reported `Dry run only: 1 planned, 0 skipped.` |
 
 No real UUID was added to this topic or another tracked file.
+
+### Terminal layout redesign 261211
+
+- Cleanup category drill-ins now use cards for up to 10 rows and a table for larger lists.
+- `--details` forces cards. `--brief` forces the table.
+- Cards keep full reasons and selectors. Titles stop after three wrapped lines.
+- Tables keep selectors last on a fully dim second line.
+- Alternate-row dimming was removed. Piped and `NO_COLOR` output keeps the same layout without ANSI codes.

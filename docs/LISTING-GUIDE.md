@@ -70,6 +70,7 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 | | `--show-ignored` | Shows all rows hidden by default, including chats tombstoned in the Agent Host V2 catalog. |
 | Cleanup | `--hint <code>` | Repeat the flag or use commas. Codes: `deleted-in-client`, `one-shot-run`, `possible-orphaned-chat`, `workspace-missing`, `forked`, `duplicate-content`. |
 | | `--review-cleanup [category]` | Summarizes all cleanup categories, or lists rows for one category code. It includes hidden and uncatalogued rows. It doesn't delete anything. |
+| | `--details`, `--brief` | Force card or table rows for one cleanup category. Cards are automatic for up to 10 rows. Tables are automatic above 10. |
 | | `--write-cleanup-script <file.ps1>` | Writes a PowerShell script for the named review category. Add repeatable `--only` or `--exclude` with a row number or full selector. |
 | | `--restore <quarantine-folder>` | Recreates `restore.ps1` from that run's `manifest.json`. |
 | Size | `--min-size`, `--max-size` | Plain bytes or `KB`, `MB`, `GB` (all 1024-based, so `1MB` is 1,048,576 bytes). |
@@ -102,11 +103,15 @@ Run `node src/cli.ts --review-cleanup --no-html` for a compact summary in three 
 
 The `large-review-only` category uses a 20 MiB threshold and appears as `Large chats (20mb or more)`. It sits in the review-only group because size alone isn't a cleanup signal. Other category totals overlap. Use the distinct cleanup total instead of adding them. Bytes are measured source bytes, not disk space that removal would free. Unknown terminal sizes show `?`. A measured zero-byte source shows `0b`. The drill-in table keeps the byte basis beside each size.
 
-Terminal dates use `MMDD` with one header year when all shown rows share a year. Other rows use `YYMMDD`. Terminal sizes use `b`, `kb`, `mb` and `gb` with a 1024 basis. Summary and drill-in tables align numbers, shorten long descriptions and dim every other row on a TTY. The tool writes no ANSI codes when output is piped or `NO_COLOR` is set. JSON and CSV keep raw integer bytes and ISO dates. `--report-dir` keeps every candidate and every category, even when the terminal command names one category.
+Terminal dates use `MMDD` with one header year when all shown rows share a year. Other rows use `YYMMDD`. Terminal sizes use `b`, `kb`, `mb` and `gb` with a 1024 basis. The summary keeps aligned numeric columns. The tool writes no ANSI codes when output is piped or `NO_COLOR` is set. JSON and CSV keep raw integer bytes and ISO dates. `--report-dir` keeps every candidate and every category, even when the terminal command names one category.
 
 The compact row shows last activity, age, prompts, responses, tool calls, sub-agent count, size and a `RECENT`, `EXPORTED` or `RUNNING` marker. `P/R/T/S` means prompts, responses, tool calls and sub-agents. The detail lines show the full selector, title, creation time, workspace path and existence, response and edit counts, model, full reason, and source composition.
 
 Age counts from last activity, not creation. `RECENT` means activity in the last 7 days. It is a warning, not proof that a chat must stay. `RUNNING` means the cleanup source contains an `inuse.*.lock`, using the same recursive check as the generated script.
+
+Categories with up to 10 rows use cards. Larger categories use a compact table. Add `--details` to force cards, or `--brief` to force the table. Cards wrap full reasons and keep titles to three lines. The table keeps the full selector at the end of its second line. Add `--details` or open the HTML report when you need the full reason and title.
+
+Interactive terminals use `✓` and `✗` for workspace state, plus limited ANSI color. Piped and redirected output uses `ok` and `gone`, with no ANSI codes, including when `NO_COLOR` is set.
 
 `EXPORTED` means a Markdown file below `%USERPROFILE%\.copilot\cce-quarantine\<run>\exports\` records the same Session ID in its `Session ID` metadata. The check reads files only. It does not search exports elsewhere. It proves that a matching export exists, not that the export is complete or current.
 
