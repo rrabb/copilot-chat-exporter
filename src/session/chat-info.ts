@@ -242,8 +242,38 @@ function chatUsage (row: SessionOccurrence, evidence: ListingEvidence): ChatInfo
 }
 function relatedChildGroups (selected: ConversationGroup, groups: readonly ConversationGroup[], relationships: readonly ListingRelationship[]) {
   const byKey = new Map(groups.map((group) => [group.key, group]));
-  return [...new Set(relationships.filter((edge) => edge.kind === 'parent' && edge.to === selected.key && edge.from !== selected.key)
-    .map((edge) => byKey.get(edge.from)).filter((group): group is ConversationGroup => group !== undefined))];
+  const result = new Map<string, ConversationGroup>();
+  const selectedSource = selected.representative.backing.status === 'verified'
+    && selected.representative.backing.source.kind === 'sdk-events'
+    ? selected.representative.backing.source : null;
+  if (selectedSource?.scope.kind === 'main') {
+    for (const group of groups) {
+      const source = group.representative.backing.status === 'verified'
+        && group.representative.backing.source.kind === 'sdk-events'
+        ? group.representative.backing.source : null;
+      if (source?.scope.kind === 'subagent' && source.path === selectedSource.path
+        && source.sessionId === selectedSource.sessionId && source.chatIdentity === selectedSource.chatIdentity)
+        result.set(group.key, group);
+    }
+  }
+  const pending = [selected.key];
+  const seen = new Set<string>();
+  while (pending.length) {
+    const parent = pending.shift()!;
+    if (seen.has(parent))
+      continue;
+    seen.add(parent);
+    for (const edge of relationships) {
+      if (edge.kind !== 'parent' || edge.to !== parent || edge.from === selected.key)
+        continue;
+      const child = byKey.get(edge.from);
+      if (!child)
+        continue;
+      result.set(child.key, child);
+      pending.push(child.key);
+    }
+  }
+  return [...result.values()];
 }
 function artifactRows (evidence: ListingEvidence): ChatInfoArtifact[] {
   const unique = new Map<string, ChatInfoArtifact>();

@@ -195,16 +195,19 @@ export function formatDetailedSessionListingHtml (
     throw new Error('Detailed report generatedAt must be a valid timestamp.');
   const selection = selectionOverride ?? selectListingSessions(occurrences, options, evidence);
   const groups = selection.selectedGroups;
+  const selectedKeys = new Set(groups.map((group) => group.key));
+  const inventoryGroups = selection.groups.filter((group) => selectedKeys.has(group.key)
+    || sessionType(group.representative) === 'sub-agent');
   const selectedOccurrences = selection.occurrences;
   const normalizedMetadata = listingMetadataMap(groups, evidence);
   const metadata = (group: ConversationGroup) => group.occurrences.map((row) => evidence.get(row.occurrenceId))
     .find((item) => item?.state === 'read') ?? evidence.get(group.representative.occurrenceId);
   const ids = selection.ids;
   const workspaceCounts = localWorkspaceCounts(groups);
-  const relationships = listingRelationships(groups, evidence);
+  const relationships = listingRelationships(inventoryGroups, evidence);
   const anchors = new Map(groups.map((group, index) => [group.key, `session-${index + 1}`]));
-  const byKey = new Map(groups.map((group) => [group.key, group]));
-  const titlesByGroup = new Map(groups.map((group) => [group.key, detailedTitles(group, evidence)]));
+  const byKey = new Map(inventoryGroups.map((group) => [group.key, group]));
+  const titlesByGroup = new Map(inventoryGroups.map((group) => [group.key, detailedTitles(group, evidence)]));
   const parentOf = (group: ConversationGroup) => {
     const key = relationships.find((edge) => edge.kind === 'parent' && edge.from === group.key)?.to;
     return key ? byKey.get(key) : undefined;
@@ -283,16 +286,44 @@ export function formatDetailedSessionListingHtml (
   const typeLabel = (type: string) => [...(typeLabels.get(type) ?? [type])].sort().join(' / ');
   const edgeLink = (edge: ListingRelationship, reverse = false) => {
     const key = reverse ? edge.from : edge.to;
-    const target = key ? groups.find((group) => group.key === key) : undefined;
+    const target = key ? inventoryGroups.find((group) => group.key === key) : undefined;
     const label = target ? titleFor(target) : `${edge.targetLabel} (outside this inventory or non-unique target)`;
     return key && anchors.has(key) ? `<a href="#${anchors.get(key)}">${safe(label)}</a>` : safe(label);
   };
   const edgesFor = (group: ConversationGroup) => relationships.filter((edge) => edge.from === group.key || edge.to === group.key);
+  const renderedChildCount = (group: ConversationGroup): number => {
+    const source = group.representative.backing.status === 'verified'
+      && group.representative.backing.source.kind === 'sdk-events'
+      ? group.representative.backing.source : null;
+    if (source?.scope.kind === 'main') {
+      return inventoryGroups.filter((candidate) => {
+        const child = candidate.representative.backing.status === 'verified'
+          && candidate.representative.backing.source.kind === 'sdk-events'
+          ? candidate.representative.backing.source : null;
+        return child?.scope.kind === 'subagent' && child.path === source.path
+          && child.sessionId === source.sessionId && child.chatIdentity === source.chatIdentity;
+      }).length;
+    }
+    const descendants = new Set<string>();
+    const pending = [group.key];
+    while (pending.length) {
+      const parent = pending.shift()!;
+      for (const edge of relationships) {
+        if (edge.kind === 'parent' && edge.to === parent && !descendants.has(edge.from)) {
+          descendants.add(edge.from);
+          pending.push(edge.from);
+        }
+      }
+    }
+    return descendants.size;
+  };
   const familyTree = (key: string, seen = new Set<string>()): string => {
-    const group = groups.find((item) => item.key === key);
+    const group = inventoryGroups.find((item) => item.key === key);
     if (!group)
       return '';
-    const label = `<a href="#${anchors.get(key)}">${safe(titleFor(group))}</a>`;
+    const anchor = anchors.get(key);
+    const title = safe(titleFor(group));
+    const label = anchor ? `<a href="#${anchor}">${title}</a>` : title;
     if (seen.has(key) || seen.size >= 32)
       return `<li>${label} (cycle or depth limit; follow the link for details)</li>`;
     const next = new Set([...seen, key]);
@@ -359,7 +390,7 @@ export function formatDetailedSessionListingHtml (
     const headerIdLabel = row.backing.status === 'verified' && row.backing.source.kind === 'sdk-events'
       && row.backing.source.scope.kind === 'subagent' ? 'agentID' : 'sID';
     const workspaceIds = [...new Set(group.occurrences.map((item) => path.basename(item.provenance.workspaceStoragePath)))];
-    const children = edges.filter((edge) => edge.kind === 'parent' && edge.to === group.key).length;
+    const children = renderedChildCount(group);
     const forks = edges.filter((edge) => edge.kind === 'fork' && edge.to === group.key).length;
     const sdkUsage = data?.state === 'read' ? data.usage : undefined;
     const usage = sdkUsage?.scope === 'subagent' && sdkUsage.agent
@@ -367,7 +398,7 @@ export function formatDetailedSessionListingHtml (
       : listingUsage(data?.state === 'read' ? data.turns : []);
     const usageNote = sdkUsage?.scope === 'main' ? sdkChatCreditsNote(sdkUsage) : sdkUsage?.scope === 'subagent' ? 'This delegated agent\'s own recorded calls, matched by agent ID.' : '';
     const modelTags = modelTag(data?.models ?? [], true);
-    const top = `<summary class="session-summary"><span class="title-line"><span class="index-circle" title="Position in this generated snapshot">${groups.indexOf(group) + 1}</span>${typeTag(row)}<strong class="session-title">${safe(titleFor(group))}</strong>${children ? tag(`↳ ${plural(children, 'subagent')}`, 'Recorded immediate child conversations', 'child') : ''}${forks ? tag(`🌿 ${plural(forks, 'fork')}`, 'Recorded fork children', 'fork') : ''}${edges.some((edge) => edge.kind === 'fork' && edge.from === group.key) ? tag('🌿 Forked', 'Persisted fork metadata', 'fork') : ''}${workspaceIds.length > 1 ? tag(`${workspaceIds.length} w/s refs · 1 conv`, 'One verified conversation referenced from distinct workspace stores', 'refs') : ''}${edges.some((edge) => edge.kind === 'likely-fork') ? tag('⑂? Likely fork', 'Unproven content-based hint; not identity evidence', 'hint') : ''}${row.archived ? tag('📦 Archived', 'The Copilot app catalog records an archive timestamp', 'neutral') : ''}${edges.some((edge) => edge.kind === 'likely-copy') ? tag('⑂? Likely copy', 'Unproven content-based hint; not identity evidence', 'hint') : ''}</span>
+    const top = `<summary class="session-summary"><span class="title-line"><span class="index-circle" title="Position in this generated snapshot">${groups.indexOf(group) + 1}</span>${typeTag(row)}<strong class="session-title">${safe(titleFor(group))}</strong>${children ? tag(`↳ ${plural(children, 'subagent')}`, 'Recorded child conversations included in this export', 'child') : ''}${forks ? tag(`🌿 ${plural(forks, 'fork')}`, 'Recorded fork children', 'fork') : ''}${edges.some((edge) => edge.kind === 'fork' && edge.from === group.key) ? tag('🌿 Forked', 'Persisted fork metadata', 'fork') : ''}${workspaceIds.length > 1 ? tag(`${workspaceIds.length} w/s refs · 1 conv`, 'One verified conversation referenced from distinct workspace stores', 'refs') : ''}${edges.some((edge) => edge.kind === 'likely-fork') ? tag('⑂? Likely fork', 'Unproven content-based hint; not identity evidence', 'hint') : ''}${row.archived ? tag('📦 Archived', 'The Copilot app catalog records an archive timestamp', 'neutral') : ''}${edges.some((edge) => edge.kind === 'likely-copy') ? tag('⑂? Likely copy', 'Unproven content-based hint; not identity evidence', 'hint') : ''}</span>
 <span class="subtitle"><strong title="Recorded prompts/delegated tasks including child follow-ups, not assistant iterations">${known(metrics.turns, headline)} ${metrics.turns === 1 ? 'turn' : 'turns'}</strong><span class="workspace-name" title="${safe(workspace.uri)}${workspace.inherited ? ' (from recorded parent)' : ''}">📁 ${workspace.known ? safe(workspace.name) : unk(2, 'workspace/project not recorded')}</span><span title="Created: recorded creation evidence${sameMoment ? '; last updated in the same minute' : ''}" aria-label="Created">🌅 <span class="datetime">${createdText}</span></span>${sameMoment ? '' : `<span title="Updated: recorded latest scoped activity" aria-label="Updated">🔄 <span class="datetime">${when(metrics.updated, headline, 'no recorded activity evidence')}</span></span>`}${modelTags}${usageTags(usage, usageNote)}${data?.files.length ? editTag(data.files) : ''}</span>
 <span class="subtitle status-line">${tag(`${row.backing.status === 'verified' ? '✅' : row.backing.status === 'unsupported' ? '⛔' : '❓'} ${row.backing.status}`, 'Backing identity status, not a completeness guarantee', row.backing.status === 'verified' ? 'success' : 'warning')}${tag(readiness, 'Markdown (MD) export support is independent of source verification', local || sdkMain ? 'success' : 'neutral')}${group.visibility.status === 'hidden' ? tag(`🙈 Ignored: ${group.visibility.reason}`, 'Hidden by default inventory rules', 'warning') : ''}${group.childWarnings ? tag(`❓ ${plural(group.childWarnings, 'ambiguous child scope')}`, 'Main identity remains separate', 'warning') : ''}${group.occurrences.some((item) => item.diagnostics.some((diagnostic) => diagnostic.category === 'ambiguous')) ? tag('🟠 Ambiguous mapping', 'Source mapping is not uniquely established; see Why/source', 'warning') : ''}${data?.errors ? tag(`🚨 ${plural(data.errors, 'error')}`, 'Recorded request/session errors, not all tool failures', 'danger') : ''}${data?.canceled ? tag(`🚫 ${data.canceled} canceled`, 'Recorded cancellation/abort indicators', 'warning') : ''}${data?.flags.length ? tag(`🔎 ${plural(new Set(data.flags).size, 'audit note')}`, data.flags.join(', '), 'warning') : ''}<span>wsID: <code>${safe(workspaceIds.join(', '))}</code></span><span${detailedTitleAttribute(headerId.value, headerId.title)}>${headerIdLabel}: <code>${safe(headerId.value)}</code></span></span></summary>`;
     const rich = normalizedMetadata.get(group.key)!;
@@ -395,8 +426,10 @@ export function formatDetailedSessionListingHtml (
       breadcrumb.unshift(parent.to);
     }
     const trail = breadcrumb.map((key) => {
-      const ancestor = groups.find((item) => item.key === key)!;
-      return `<a href="#${anchors.get(key)}">${safe(titleFor(ancestor))}</a>`;
+      const ancestor = inventoryGroups.find((item) => item.key === key)!;
+      const anchor = anchors.get(key);
+      const title = safe(titleFor(ancestor));
+      return anchor ? `<a href="#${anchor}">${title}</a>` : title;
     }).join(' → ');
     const familyList = `<p>Recorded parent breadcrumbs: ${trail}</p><div class="tree"><ul>${familyTree(breadcrumb[0])}</ul></div><ul class="family-list">${edges.map((edge) => {
       const reverse = edge.to === group.key && edge.from !== group.key;

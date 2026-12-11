@@ -523,6 +523,9 @@ try {
       .forEach((item) => console.error(`Listing metadata cache: ${item.message}`));
     const cacheStats = listingCache.snapshot();
     const renderEvidence = evidence ?? selectionEvidence;
+    const detailedRenderEvidence = evidence
+      ? new Map([...selectionEvidence, ...evidence])
+      : selectionEvidence;
     const renderStarted = performance.now();
     const cleanupReview = reviewCleanupMode
       ? buildCleanupReview(selection, {
@@ -555,7 +558,7 @@ try {
         : formatSessionListingHtml(inventory.occurrences, htmlListingOptions, generatedAt.toISOString(), renderEvidence, htmlSelection);
     const detailedHtml = reportDirArg === null ? null
       : cleanupReview ? formatCleanupReviewHtml(cleanupReview)
-        : formatDetailedSessionListingHtml(inventory.occurrences, evidence!, htmlListingOptions, generatedAt.toISOString(), htmlSelection);
+        : formatDetailedSessionListingHtml(inventory.occurrences, detailedRenderEvidence, htmlListingOptions, generatedAt.toISOString(), htmlSelection);
     let htmlPath: string | null = null;
     let openPath: string | null = null;
     if (reportDirArg === null && !noHtmlMode) {
@@ -564,7 +567,7 @@ try {
         : path.resolve(htmlOutputArg);
       const html = detailedMode
         ? cleanupReview ? formatCleanupReviewHtml(cleanupReview)
-          : formatDetailedSessionListingHtml(inventory.occurrences, evidence!, htmlListingOptions, generatedAt.toISOString(), htmlSelection)
+          : formatDetailedSessionListingHtml(inventory.occurrences, detailedRenderEvidence, htmlListingOptions, generatedAt.toISOString(), htmlSelection)
         : cleanupReview ? formatCleanupReviewHtml(cleanupReview)
           : formatSessionListingHtml(inventory.occurrences, htmlListingOptions, generatedAt.toISOString(), renderEvidence, htmlSelection);
       const output = compressionMode ? compressDetailedListingHtml(html, compressionMode) : html;

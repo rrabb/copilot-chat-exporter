@@ -46,8 +46,12 @@ export function formatSessionListing (
     && (options.showIgnored || group.visibility.status === 'included'));
   const shown = selection.selectedGroups;
   const childCounts = new Map<string, number>();
+  const selectorOwners = new Map(groups.flatMap((group) => group.occurrences.flatMap((row) =>
+    [row.sessionId, row.selector].filter((value): value is string => typeof value === 'string' && value.length > 0)
+      .map((value) => [value, group.representative.sessionId] as const))));
   for (const child of hiddenChildren) {
-    const parentId = parentKey(child.representative.sessionId);
+    const rootSelector = parentKey(child.representative.sessionId);
+    const parentId = selectorOwners.get(rootSelector) ?? rootSelector;
     childCounts.set(parentId, (childCounts.get(parentId) ?? 0) + 1);
   }
   const idAmbiguity = localWorkspaceCounts(groups);
