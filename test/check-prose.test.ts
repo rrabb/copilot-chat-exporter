@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync as realSpawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -41,6 +41,7 @@ const options = (values = {}) => ({
   modelSelection: null,
   reasoningEffort: null,
   maxAiCredits: 10,
+  keepSessions: false,
   stdin: false,
   paths: [],
   ...values,
@@ -359,6 +360,110 @@ test('AI review packs three small sources into one covered batch', () => {
   assert.equal(result.usage.credits, 0.01);
   assert.match(formatUsageFooter(result, 3, 3), /sources=3/u);
   assert.match(formatUsageFooter(result, 3, 3), /reruns=0 \| uncovered=0/u);
+});
+
+test('AI calls use an isolated Copilot home and remove its session state', (context) => {
+  const testRoot = path.join(process.cwd(), 'temp-tool-output', 'wi102-tests');
+  mkdirSync(testRoot, { recursive: true });
+  const root = mkdtempSync(path.join(testRoot, 'isolated-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const authHome = path.join(root, 'auth-source');
+  mkdirSync(authHome, { recursive: true });
+  writeFileSync(path.join(authHome, 'config.json'), '{"lastLoggedInUser":{"host":"example.test","login":"fixture"}}\n');
+  const homes: string[] = [];
+  const delegate = fakeCopilotResponse(coveringResponse(), []);
+  const runner = (command: string, args: string[], spawnOptions: Record<string, any> = {}) => {
+    const childEnv = spawnOptions.env;
+    assert.ok(childEnv);
+    assert.equal(childEnv.COPILOT_HOME, childEnv.CCE_AUTOMATION_COPILOT_HOME);
+    assert.equal(path.dirname(childEnv.COPILOT_HOME), root);
+    assert.equal(
+      readFileSync(path.join(childEnv.COPILOT_HOME, 'config.json'), 'utf8'),
+      '{"lastLoggedInUser":{"host":"example.test","login":"fixture"}}\n',
+    );
+    homes.push(childEnv.COPILOT_HOME);
+    if (args[0] !== '--version') {
+      assert.ok(args.includes('--sync-session=off'));
+      const session = path.join(childEnv.COPILOT_HOME, 'session-state', 'stub-session');
+      mkdirSync(session, { recursive: true });
+      writeFileSync(path.join(session, 'events.jsonl'), '{}\n');
+    }
+    return delegate(command, args, spawnOptions);
+  };
+
+  const result = reviewWithModel([reviewSource('one.md', 0)], options({ ai: true }), {
+    automationHomeRoot: root,
+    authenticationHome: authHome,
+    copyAuthentication: true,
+    spawnSync: runner,
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(homes.length, 2);
+  assert.equal(new Set(homes).size, 1);
+  assert.equal(existsSync(homes[0]), false);
+});
+
+test('AI calls honor an automation home override and keep only older sessions', (context) => {
+  const testRoot = path.join(process.cwd(), 'temp-tool-output', 'wi102-tests');
+  mkdirSync(testRoot, { recursive: true });
+  const root = mkdtempSync(path.join(testRoot, 'override-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const oldSession = path.join(root, 'session-state', 'old-session');
+  mkdirSync(oldSession, { recursive: true });
+  writeFileSync(path.join(oldSession, 'events.jsonl'), '{}\n');
+  const delegate = fakeCopilotResponse(coveringResponse(), []);
+  const runner = (command: string, args: string[], spawnOptions: Record<string, any> = {}) => {
+    assert.equal(spawnOptions.env?.COPILOT_HOME, root);
+    if (args[0] !== '--version') {
+      const session = path.join(root, 'session-state', 'new-session');
+      mkdirSync(session, { recursive: true });
+      writeFileSync(path.join(session, 'events.jsonl'), '{}\n');
+    }
+    return delegate(command, args, spawnOptions);
+  };
+
+  const result = reviewWithModel([reviewSource('one.md', 0)], options({ ai: true }), {
+    env: { ...process.env, CCE_AUTOMATION_COPILOT_HOME: root },
+    spawnSync: runner,
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(existsSync(oldSession), true);
+  assert.equal(existsSync(path.join(root, 'session-state', 'new-session')), false);
+  assert.equal(existsSync(root), true);
+});
+
+test('keep-sessions leaves the isolated Copilot home for debugging', (context) => {
+  const testRoot = path.join(process.cwd(), 'temp-tool-output', 'wi102-tests');
+  mkdirSync(testRoot, { recursive: true });
+  const root = mkdtempSync(path.join(testRoot, 'kept-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const authHome = path.join(root, 'auth-source');
+  mkdirSync(authHome, { recursive: true });
+  writeFileSync(path.join(authHome, 'config.json'), '{"lastLoggedInUser":{}}\n');
+  let home = '';
+  const delegate = fakeCopilotResponse(coveringResponse(), []);
+  const runner = (command: string, args: string[], spawnOptions: Record<string, any> = {}) => {
+    home = spawnOptions.env.COPILOT_HOME;
+    if (args[0] !== '--version') {
+      const session = path.join(home, 'session-state', 'kept-session');
+      mkdirSync(session, { recursive: true });
+      writeFileSync(path.join(session, 'events.jsonl'), '{}\n');
+    }
+    return delegate(command, args, spawnOptions);
+  };
+
+  const result = reviewWithModel([reviewSource('one.md', 0)], options({ ai: true, keepSessions: true }), {
+    automationHomeRoot: root,
+    authenticationHome: authHome,
+    copyAuthentication: true,
+    spawnSync: runner,
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(existsSync(path.join(home, 'session-state', 'kept-session')), true);
+  assert.equal(existsSync(path.join(home, 'config.json')), false);
 });
 
 test('AI review splits four small sources at the three-file boundary', () => {
