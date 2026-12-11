@@ -705,7 +705,7 @@ function candidateCount (count: number): string {
 }
 function shortDate (isoValue: string | null, compactYear: number | null): string {
   if (!isoValue)
-    return 'unknown';
+    return '?';
   const date = new Date(isoValue);
   const two = (value: number) => String(value).padStart(2, '0');
   const year = date.getFullYear() % 100;
@@ -741,9 +741,14 @@ export function cleanupTerminalColor (isTty: boolean | undefined, noColor: strin
 interface CleanupFormatOptions {
   color?: boolean;
   terminalWidth?: number;
+  layout?: 'auto' | 'cards' | 'table';
+  unicode?: boolean;
 }
 function colored (value: string, color: boolean, code = DIM): string {
   return color ? `${code}${value}${UNDIM}` : value;
+}
+function styled (value: string, color: boolean, code: string): string {
+  return color ? `${code}${value}\u001b[0m` : value;
 }
 function clipped (value: string, width: number): string {
   const text = singleLine(value);
@@ -758,6 +763,9 @@ function singleLine (value: unknown): string {
 }
 function fact (value: unknown): string {
   return value === null || value === undefined ? '?' : String(value);
+}
+function counted (value: number | null, singular: string, plural = `${singular}s`): string {
+  return value === null ? `? ${plural}` : `${value} ${value === 1 ? singular : plural}`;
 }
 function yesNoUnknown (value: boolean | null): string {
   return value === null ? '?' : value ? 'yes' : 'no';
@@ -793,6 +801,62 @@ function wrapDetail (label: string, value: string, width: number): string[] {
   }
   lines.push(line.trimEnd());
   return lines;
+}
+function wrappedLines (value: string, width: number): string[] {
+  const normalized = singleLine(value);
+  if (!normalized)
+    return [''];
+  const words = normalized.split(' ');
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    let chunks = Array.from(word);
+    if (!current && chunks.length > width) {
+      while (chunks.length > width)
+        lines.push(chunks.splice(0, width).join(''));
+    }
+    const rest = chunks.join('');
+    if (!rest)
+      continue;
+    if (current && Array.from(`${current} ${rest}`).length > width) {
+      lines.push(current);
+      current = rest;
+    } else {
+      current = current ? `${current} ${rest}` : rest;
+    }
+  }
+  if (current || !lines.length)
+    lines.push(current);
+  return lines;
+}
+function wrappedValue (label: string, value: string, width: number, color: boolean, dim = false): string[] {
+  const prefix = `    ${label.padEnd(10)}`;
+  const available = Math.max(20, width - prefix.length);
+  const lines = wrappedLines(value, available);
+  return lines.map((line, index) => {
+    const text = `${index === 0 ? styled(prefix, color, DIM) : ' '.repeat(prefix.length)}${line}`;
+    return dim ? styled(text, color, DIM) : text;
+  });
+}
+function categoryReason (candidate: CleanupCandidate, category: CleanupCategory): string {
+  const evidence = candidate.evidence.filter((item) =>
+    item.code === category || candidate.categories.includes(item.code as CleanupCategory))
+    .map((item) => item.text).join(' ');
+  return `${evidence || '?'} Producer/client: ${candidate.producer.label} (${candidate.producer.confidence}).`;
+}
+function workspaceMark (exists: boolean | null, unicode: boolean): string {
+  if (exists === null)
+    return '?';
+  return unicode ? exists ? '✓' : '✗' : exists ? 'ok' : 'gone';
+}
+function titleLines (value: string, width: number): string[] {
+  const lines = wrappedLines(value, Math.max(10, width));
+  if (lines.length <= 3)
+    return lines;
+  const third = Array.from(lines[2]!);
+  while (third.length && Array.from(`${third.join('')} …`).length > width)
+    third.pop();
+  return [lines[0]!, lines[1]!, `${third.join('')}…`];
 }
 function cleanSize (knownBytes: number, unknownBytes: number): string {
   if (unknownBytes > 0 && knownBytes === 0)
@@ -879,54 +943,18 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
   const year = cleanupDateYear(shown);
   const total = review.categories.find((item) => item.category === category)!;
   const width = Math.max(100, Math.min(140, options.terminalWidth ?? 140));
-  const headings = ['#', 'LAST', 'AGE', 'P/R/T/S', 'SIZE / BASIS', 'TITLE', 'FLAGS'];
-  const cells = shown.map((candidate, index) => [
-    String(index + 1),
-    shortDate(candidate.updated, year),
-    candidate.ageDays === null ? '?' : `${candidate.ageDays}d`,
-    [candidate.prompts, candidate.responses, candidate.toolCalls, candidate.subagents]
-      .map(fact).join('/'),
-    `${candidate.bytes.value === null ? '?' : formatCleanupByteSize(candidate.bytes.value)} · ${candidate.bytes.basis}`,
-    singleLine(candidate.title),
-    [
-      candidate.recent ? 'RECENT' : '',
-      candidate.exported ? 'EXPORTED' : '',
-      candidate.running ? 'RUNNING' : '',
-    ].filter(Boolean).join(' ') || '-',
-  ]);
-  const dataWidths = headings.map((heading, column) => Math.max(
-    Array.from(heading).length,
-    ...cells.map((row) => Array.from(singleLine(row[column])).length),
-  ));
-  const separatorWidth = 3 * (headings.length - 1);
-  const fixedWidth = dataWidths.slice(0, 6).reduce((sum, value, index) =>
-    sum + (index === 5 ? Math.min(value, 48) : value), 0)
-    + Math.max(9, Math.min(dataWidths[6]!, 20)) + separatorWidth;
-  const titleRoom = Math.max(20, width - (fixedWidth - Math.min(dataWidths[5]!, 48)));
-  const widths = [
-    dataWidths[0]!, dataWidths[1]!, dataWidths[2]!,
-    Math.min(dataWidths[3]!, 20), Math.min(dataWidths[4]!, 24),
-    Math.min(dataWidths[5]!, Math.max(20, titleRoom), 48),
-    Math.max(9, Math.min(dataWidths[6]!, 20)),
-  ];
-  const rowLine = (values: readonly string[], stripe: number) => {
-    const line = values.map((cell, index) => {
-      const text = clipped(cell, widths[index]!);
-      return index === 0 || index === 2 || index === 3
-        ? text.padStart(widths[index]!)
-        : text.padEnd(widths[index]!);
-    }).join(' | ');
-    return stripe % 2 ? colored(line, options.color === true) : line;
-  };
+  const color = options.color === true;
+  const unicode = options.unicode === true;
+  const layout = options.layout === undefined || options.layout === 'auto'
+    ? shown.length <= 10 ? 'cards' : 'table'
+    : options.layout;
   const lines = [
-    colored('Cleanup review · read only · nothing was changed', options.color === true, '\u001b[1m'),
+    colored('Cleanup review · read only · nothing was changed', color, '\u001b[1m'),
     warning,
-    colored(`Category: ${category} · ${CATEGORY_LABELS[category].replace(/^└ /u, '')}`, options.color === true, '\u001b[1m'),
+    colored(`Category: ${category} · ${CATEGORY_LABELS[category].replace(/^└ /u, '')}`, color, '\u001b[1m'),
     year === null ? 'Dates use YYMMDD.' : `Dates use MMDD. Year: ${year}.`,
     `${candidateCount(total.count)} · size: ${cleanSize(total.knownBytes, total.unknownBytes)} · ${total.unknownBytes} sizes unknown`,
     '',
-    colored(rowLine(headings, 0), options.color === true, '\u001b[1m'),
-    widths.map((item) => '─'.repeat(item)).join('─┼─'),
   ];
   if (category === 'one-shot-run') {
     const counts = new Map<string, { label: string; confidence: CleanupProducer['confidence']; count: number }>();
@@ -948,39 +976,17 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
         '');
     }
   }
-  shown.forEach((candidate, index) => {
-    const composition = candidate.byteComposition;
-    const evidence = candidate.evidence.filter((item) =>
-      item.code === category || candidate.categories.includes(item.code as CleanupCategory))
-      .map((item) => item.text).join(' ');
-    lines.push(rowLine(cells[index]!, index));
-    lines.push(...wrapDetail('selector', `${candidate.selector} (row ${index + 1})`, width));
-    if (candidate.title !== singleLine(candidate.title) || Array.from(candidate.title).length > widths[5]!)
-      lines.push(...wrapDetail('title', candidate.title, width));
-    lines.push(...wrapDetail('facts',
-      `created=${shortLocalDateTime(candidate.created)}; responses=${fact(candidate.responses)}; tools=${fact(candidate.toolCalls)}; sub-agents=${fact(candidate.subagents)}; files edited=${fact(candidate.filesEdited)}; model=${candidate.models.join(', ') || '?'}`, width));
-    lines.push(...wrapDetail('workspace',
-      `${candidate.workspace ?? '?'} (exists=${yesNoUnknown(candidate.workspaceExists)})`, width));
-    lines.push(...wrapDetail('state',
-      `exported=${yesNoUnknown(candidate.exported)}; running=${yesNoUnknown(candidate.running)}; recent=${yesNoUnknown(candidate.recent)}`, width));
-    lines.push(...wrapDetail('reason',
-      `${evidence || '?'} Producer/client: ${candidate.producer.label} (${candidate.producer.confidence}).`, width));
-    if (composition.mainBytes !== null || composition.workspaceBytes !== null)
-      lines.push(...wrapDetail('composition',
-        `main=${composition.mainBytes === null ? '?' : formatCleanupByteSize(composition.mainBytes)}; sub-agents=${composition.subagentBytes === null ? '?' : formatCleanupByteSize(composition.subagentBytes)}; workspace=${composition.workspaceBytes === null ? '?' : formatCleanupByteSize(composition.workspaceBytes)}`, width)
-        .map((line) => colored(line, options.color === true && index % 2 === 1)));
-    candidate.notes.filter((note) => note.includes('changed during') || note.includes('unknown'))
-      .forEach((note) => lines.push(...wrapDetail('note', note, width)
-        .map((line) => colored(line, options.color === true && index % 2 === 1))));
-  });
+  if (layout === 'cards')
+    lines.push(...formatCleanupCards(shown, category, width, color, unicode));
+  else
+    lines.push(...formatCleanupTable(shown, width, color, unicode, year));
   if (shown.length) {
     const scriptIndex = shown.findIndex((candidate) => candidate.recent !== true && candidate.running !== true);
     const first = shown[scriptIndex >= 0 ? scriptIndex : 0]!;
-    lines.push(
-      '',
-      'Next step',
-      `  Export one: node src\\cli.ts ${first.selector} temp-tool-output\\chat-export.md`,
-    );
+    lines.push('', 'Next step');
+    if (first.prompts !== null && first.prompts > 0
+      && !first.categories.includes('empty-sdk-folder') && !first.categories.includes('confirmed-empty'))
+      lines.push(`  Export one: node src\\cli.ts ${first.selector} temp-tool-output\\chat-export.md`);
     if (scriptIndex < 0) {
       lines.push('  All rows are recent or running; review before writing a script.');
     } else {
@@ -990,8 +996,120 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
       );
     }
   }
-  lines.push('', 'P/R/T/S = prompts/responses/tool calls/sub-agents. Unknown values show ?. Category codes are listed by --help.');
+  lines.push('', layout === 'table'
+    ? 'Full reasons and titles: add --details (card view) or open the HTML report.'
+    : 'Unknown values show ?. Category codes are listed by --help.');
   return lines.join('\n');
+}
+function formatCleanupCards (
+  shown: readonly CleanupCandidate[],
+  category: CleanupCategory,
+  width: number,
+  color: boolean,
+  unicode: boolean,
+): string[] {
+  const lines: string[] = [];
+  shown.forEach((candidate, index) => {
+    const number = ` ${String(index + 1).padStart(2)}  `;
+    const markerWidth = '● RECENT  '.length;
+    const marker = candidate.recent ? '● RECENT  ' : ' '.repeat(markerWidth);
+    const titleStart = Array.from(number + marker).length;
+    const title = titleLines(candidate.title, width - titleStart);
+    title.forEach((line, lineIndex) => {
+      const leading = lineIndex === 0 ? number : ' '.repeat(titleStart);
+      const markerText = lineIndex === 0
+        ? candidate.recent ? styled(marker, color, '\u001b[33m') : marker : '';
+      lines.push(`${styled(leading, color, '\u001b[1m')}${markerText}${styled(line, color, '\u001b[1m')}`);
+    });
+    const composition = candidate.byteComposition;
+    lines.push(...wrappedValue('when',
+      `last ${shortDate(candidate.updated, null)} (${candidate.ageDays === null ? '?' : `${candidate.ageDays}d`}) · created ${shortLocalDateTime(candidate.created)}`,
+      width, color));
+    lines.push(...wrappedValue('size',
+      `${candidate.bytes.value === null ? '?' : formatCleanupByteSize(candidate.bytes.value)} (${candidate.bytes.basis}) · main ${composition.mainBytes === null ? '?' : formatCleanupByteSize(composition.mainBytes)} · sub-agents ${composition.subagentBytes === null ? '?' : formatCleanupByteSize(composition.subagentBytes)} · workspace ${composition.workspaceBytes === null ? '?' : formatCleanupByteSize(composition.workspaceBytes)}`,
+      width, color));
+    lines.push(...wrappedValue('work',
+      `${counted(candidate.prompts, 'prompt')} · ${counted(candidate.responses, 'reply', 'replies')} · ${counted(candidate.toolCalls, 'tool')} · ${counted(candidate.subagents, 'sub-agent')} · ${counted(candidate.filesEdited, 'file edited', 'files edited')} · ${candidate.models.join(', ') || '?'}`,
+      width, color));
+    const mark = workspaceMark(candidate.workspaceExists, unicode);
+    const workspace = candidate.workspace ?? '?';
+    const workspaceText = `${candidate.workspaceExists === false ? `${mark} ${workspace}  (folder gone)` : `${mark} ${workspace}`}`;
+    const workspaceLines = wrappedValue('workspace', workspaceText, width, color);
+    if (color && candidate.workspaceExists !== null)
+      workspaceLines[0] = workspaceLines[0]!.replace(mark, styled(mark, true,
+        candidate.workspaceExists ? '\u001b[32m' : '\u001b[31m'));
+    lines.push(...workspaceLines);
+    const exported = candidate.exported === true ? styled('exported', color, '\u001b[32m')
+      : candidate.exported === null ? 'exported ?' : 'not exported';
+    const running = candidate.running === true ? 'running' : candidate.running === null ? 'running ?' : 'not running';
+    const recent = candidate.recent === true ? 'recent' : candidate.recent === null ? 'recent ?' : 'not recent';
+    lines.push(...wrappedValue('state', `${exported} · ${running} · ${recent}`, width, color, false));
+    lines.push(...wrappedValue('why', categoryReason(candidate, category), width, color, true));
+    lines.push(...wrappedValue('selector', candidate.selector, width, color, true));
+    if (candidate.notes.length)
+      lines.push(...wrappedValue('note', candidate.notes.join(' '), width, color));
+    if (index + 1 < shown.length)
+      lines.push('');
+  });
+  return lines;
+}
+function formatCleanupTable (
+  shown: readonly CleanupCandidate[],
+  width: number,
+  color: boolean,
+  unicode: boolean,
+  year: number | null,
+): string[] {
+  const plainRows = shown.map((candidate, index) => [
+    String(index + 1),
+    shortDate(candidate.updated, year),
+    candidate.ageDays === null ? '?' : `${candidate.ageDays}d`,
+    [candidate.prompts, candidate.responses, candidate.toolCalls, candidate.subagents].map(fact).join('/'),
+    candidate.bytes.value === null ? '?' : formatCleanupByteSize(candidate.bytes.value),
+    `${workspaceMark(candidate.workspaceExists, unicode)} ${candidate.workspace ? path.basename(candidate.workspace) : '?'}`,
+    singleLine(candidate.title),
+    [
+      candidate.recent === true ? 'RECENT' : '',
+      candidate.exported === true ? 'EXPORTED' : '',
+      candidate.running === true ? 'RUNNING' : '',
+    ].filter(Boolean).join(' ') || '-',
+  ]);
+  const headings = ['#', 'LAST', 'AGE', 'P/R/T/S', 'SIZE', 'WS', 'TITLE', 'FLAGS'];
+  const widths = headings.map((heading, column) => Math.max(Array.from(heading).length,
+    ...plainRows.map((row) => Array.from(row[column]!).length)));
+  const fixed = widths.reduce((sum, value, index) => sum + (index === 6 ? 0 : value), 0) + 2 * (headings.length - 1);
+  widths[6] = Math.max(16, Math.min(widths[6]!, width - fixed));
+  const main = (cells: readonly string[]) => cells.map((cell, index) => {
+    const clippedCell = index === 6 ? clipped(cell, widths[index]!) : cell;
+    return index <= 2 ? clippedCell.padStart(widths[index]!) : clippedCell.padEnd(widths[index]!);
+  }).join('  ');
+  const lines = [
+    styled(main(headings), color, '\u001b[1m'),
+    headings.map((_, index) => '─'.repeat(widths[index]!)).join('  '),
+  ];
+  shown.forEach((candidate, index) => {
+    const row = plainRows[index]!;
+    const cells = [...row];
+    const mark = workspaceMark(candidate.workspaceExists, unicode);
+    if (color && candidate.workspaceExists !== null)
+      cells[5] = `${styled(mark, true, candidate.workspaceExists ? '\u001b[32m' : '\u001b[31m')} ${candidate.workspace ? path.basename(candidate.workspace) : '?'}`.padEnd(widths[5]! + 9);
+    if (color && candidate.recent)
+      cells[7] = styled(cells[7]!, true, '\u001b[33m');
+    lines.push(main(cells));
+    const details = [
+      candidate.byteComposition.mainBytes === null ? '' : `main ${formatCleanupByteSize(candidate.byteComposition.mainBytes)}`,
+      candidate.byteComposition.subagentBytes === null ? '' : `sub ${formatCleanupByteSize(candidate.byteComposition.subagentBytes)}`,
+      candidate.byteComposition.workspaceBytes === null ? '' : `workspace ${formatCleanupByteSize(candidate.byteComposition.workspaceBytes)}`,
+      candidate.created === null ? '' : `created ${shortLocalDateTime(candidate.created)}`,
+      candidate.filesEdited === null ? '' : counted(candidate.filesEdited, 'file edited', 'files edited'),
+      candidate.models.length ? candidate.models.join(', ') : '',
+      candidate.exported === true ? 'exported' : candidate.exported === false ? 'not exported' : '',
+      candidate.running === true ? 'running' : candidate.running === false ? 'not running' : '',
+    ].filter(Boolean);
+    const detail = [...details, `selector ${candidate.selector}`].join(' · ');
+    lines.push(styled(`    ${detail}`, color, DIM));
+  });
+  return lines;
 }
 function formatOneShotSourceGroups (
   result: ReturnType<typeof groupCleanupOneShotSources>,

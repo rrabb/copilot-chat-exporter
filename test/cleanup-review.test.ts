@@ -184,18 +184,20 @@ test('cleanup review keeps hidden candidates and unknown bytes, including exact 
     assert.equal(item.updated, null);
     assert.equal(item.ageDays, null);
     assert.equal(item.running, true);
-    const terminal = formatCleanupReview(review, 'confirmed-empty', { terminalWidth: 140 });
+    const terminal = formatCleanupReview(review, 'confirmed-empty', {
+      terminalWidth: 140, layout: 'table', unicode: false,
+    });
     const tableLines = terminal.split('\n');
-    const header = tableLines.find((line) => line.startsWith('# | LAST'))!;
-    const separator = tableLines.find((line) => line.startsWith('─'))!;
-    const dataRow = tableLines.find((line) => /^1 \|/u.test(line))!;
-    assert.deepEqual([...header].flatMap((_, index) => header[index] === '|' ? [index] : []),
-      [...separator].flatMap((_, index) => separator[index] === '┼' ? [index] : []));
-    assert.equal(header.indexOf('|'), dataRow.indexOf('|'));
+    const headerIndex = tableLines.findIndex((line) => line.includes('P/R/T/S'));
+    const header = tableLines[headerIndex]!;
+    const dataRow = tableLines.find((line, index) => index > headerIndex && /^\s*1\s+/u.test(line))!;
+    assert.equal(header.indexOf('LAST') + 4, dataRow.indexOf('?') + 1);
+    assert.equal(header.indexOf('AGE') + 3,
+      dataRow.indexOf('?', dataRow.indexOf('?') + 1) + 1);
     assert.match(terminal, /Question 1: Explain this/u);
     assert.doesNotMatch(terminal, /Question 1:\nExplain/u);
     assert.match(terminal, /last-activity|LAST/u);
-    assert.match(terminal, /responses=\?; tools=\?/u);
+    assert.match(terminal, /2\/\?\/\?\/\?/u);
     assert.match(formatCleanupJson(review), /"ageDays": null/u);
   });
 
@@ -237,7 +239,7 @@ test('cleanup review keeps hidden candidates and unknown bytes, including exact 
   assert.deepEqual(Object.keys(machine.summary.categoryTotals[0]), [
     'category', 'count', 'knownBytes', 'unknownBytes',
   ]);
-  assert.match(formatCleanupReview(review, 'fix-title'), /\? · unmeasured/u);
+  assert.match(formatCleanupReview(review, 'fix-title'), /\? \(unmeasured\)/u);
   assert.match(formatCleanupReview(review), /Large chats \(20mb or more\)/u);
 });
 
@@ -280,6 +282,93 @@ test('default terminal review is a summary and category drill-in prints only cat
   assert.match(detail, /1.5kb/u);
 });
 
+test('cleanup category switches from cards at 10 rows to a table at 11 rows', () => {
+  const makeReview = (count: number) => {
+    const rows = Array.from({ length: count }, (_, index) =>
+      row(`threshold-${index}`, { status: 'hidden', reason: 'confirmed-empty' }));
+    const data = new Map(rows.map((item) => [item.occurrenceId, evidence(10)]));
+    return buildCleanupReview(selectListingSessions(rows, { showIgnored: true }, data), {}, data);
+  };
+  const ten = formatCleanupReview(makeReview(10), 'confirmed-empty', { unicode: false });
+  assert.match(ten, /^\s*when\s+last /mu);
+  assert.doesNotMatch(ten, /P\/R\/T\/S/u);
+  const eleven = formatCleanupReview(makeReview(11), 'confirmed-empty', { unicode: false });
+  assert.match(eleven, /P\/R\/T\/S/u);
+  assert.doesNotMatch(eleven, /^\s*when\s+last /mu);
+  assert.match(formatCleanupReview(makeReview(11), 'confirmed-empty', { layout: 'cards', unicode: false }),
+    /^\s*when\s+last /mu);
+  assert.match(formatCleanupReview(makeReview(10), 'confirmed-empty', { layout: 'table', unicode: false }),
+    /P\/R\/T\/S/u);
+});
+
+test('cleanup cards cap titles and keep full reasons while tables keep selectors last', () => {
+  const candidate = row('layout', { status: 'hidden', reason: 'confirmed-empty' }, {
+    title: Array.from({ length: 160 }, (_, index) => `word${index}`).join(' '),
+  });
+  const data = new Map([[candidate.occurrenceId, evidence(100)]]);
+  const review = buildCleanupReview(selectListingSessions([candidate], { showIgnored: true }, data), {}, data);
+  const reasonEnd = 'This final reason sentence must remain visible in full.';
+  review.candidates[0]!.evidence.push({
+    code: 'confirmed-empty', confidence: 'recorded', text: reasonEnd, source: 'fixture',
+  });
+  const cards = formatCleanupReview(review, 'confirmed-empty', {
+    layout: 'cards', terminalWidth: 100, color: false, unicode: false,
+  });
+  const cardLines = cards.split('\n');
+  const titleStart = cardLines.findIndex((line) => line.includes('word0'));
+  const whenIndex = cardLines.findIndex((line, index) => index > titleStart && /^\s*when\s+/u.test(line));
+  assert.equal(whenIndex - titleStart, 3);
+  assert.match(cardLines[whenIndex - 1]!, /…$/u);
+  assert.ok(cards.replace(/\s+/gu, ' ').includes(reasonEnd));
+  const table = formatCleanupReview(review, 'confirmed-empty', {
+    layout: 'table', terminalWidth: 140, color: false, unicode: false,
+  });
+  const detailLine = table.split('\n').find((line) =>
+    line.includes(`selector ${review.candidates[0]!.selector}`));
+  assert.ok(detailLine);
+  assert.ok(detailLine!.endsWith(`selector ${review.candidates[0]!.selector}`));
+  assert.doesNotMatch(table, /\u001b\[/u);
+  assert.doesNotMatch(cards, /\u001b\[/u);
+});
+
+test('cleanup cards align titles and pluralize counts, while empty next steps skip export', () => {
+  const recent = row('recent-plural', { status: 'hidden', reason: 'confirmed-empty' }, {
+    title: `Recent ${'long '.repeat(40)}`,
+    promptCount: 1,
+  });
+  const regular = row('regular-plural', { status: 'hidden', reason: 'confirmed-empty' }, {
+    title: `Regular ${'long '.repeat(40)}`,
+    promptCount: 0,
+  });
+  const data = new Map([
+    [recent.occurrenceId, evidence(10)],
+    [regular.occurrenceId, evidence(10)],
+  ]);
+  data.get(recent.occurrenceId)!.turns = [{
+    id: 'one', prompt: 'one', role: 'human', timestamp: null, selectedModel: null,
+    models: [], auto: false, effort: null, responsePresent: true, canceled: false, error: false, files: [],
+  }];
+  data.get(recent.occurrenceId)!.responseCount = 1;
+  data.get(recent.occurrenceId)!.toolCallCount = 1;
+  const review = buildCleanupReview(
+    selectListingSessions([recent, regular], { showIgnored: true }, data), {}, data,
+  );
+  review.candidates[0]!.recent = true;
+  review.candidates[0]!.subagents = 1;
+  review.candidates[1]!.recent = false;
+  const cards = formatCleanupReview(review, 'confirmed-empty', {
+    layout: 'cards', terminalWidth: 100, color: false, unicode: false,
+  });
+  const titleLines = cards.split('\n').filter((line) => line.includes('Recent ') || line.includes('Regular '));
+  assert.ok(titleLines.length > 0);
+  assert.match(cards, /1 prompt · 1 reply · 1 tool · 1 sub-agent/u);
+  const continuation = cards.split('\n').filter((line) => /^\s+long /u.test(line));
+  assert.ok(continuation.length >= 2);
+  assert.equal(continuation[0]!.search(/\S/u), continuation.at(-1)!.search(/\S/u));
+  assert.doesNotMatch(cards, /Export one:/u);
+  assert.match(cards, /Write one-row script:/u);
+});
+
 test('cleanup next step skips recent and running rows and formats created locally', () => {
   const now = Date.UTC(2026, 11, 11, 15);
   const recent = row('recent', { status: 'hidden', reason: 'confirmed-empty' }, {
@@ -303,8 +392,8 @@ test('cleanup next step skips recent and running rows and formats created locall
   const created = new Date(review.candidates[0]!.created!);
   const two = (value: number) => String(value).padStart(2, '0');
   const localCreated = `${two(created.getFullYear() % 100)}${two(created.getMonth() + 1)}${two(created.getDate())}-${two(created.getHours())}${two(created.getMinutes())}`;
-  assert.match(detail, new RegExp(`created=${localCreated}`, 'u'));
-  assert.doesNotMatch(detail, /created=\d{4}-\d{2}-\d{2}T/u);
+  assert.match(detail, new RegExp(`created ${localCreated}`, 'u'));
+  assert.doesNotMatch(detail, /created \d{4}-\d{2}-\d{2}T/u);
   assert.match(detail, /--only 2/u);
   review.candidates.forEach((candidate) => {
     candidate.recent = true;
@@ -496,12 +585,19 @@ test('SDK main evidence uses the complete log and keeps child bytes separate', a
 test('empty SDK folders become measured candidates and symlinks are not followed', async (t) => {
   const root = path.resolve('temp-tool-output', '261210-wi099-tests', `folders-${process.pid}`);
   const home = path.join(root, 'copilot');
-  const folder = path.join(home, 'session-state', 'empty-one');
+  const folder = path.join(home, 'session-state', '11111111-2222-4333-8444-555555555555');
+  const lockFolder = path.join(home, 'session-state', '.session-operation-locks');
+  const optimisticFolder = path.join(home, 'session-state', 'optimistic-chat-11111111-2222-4333-8444-555555555555');
   await fs.mkdir(folder, { recursive: true });
+  await fs.mkdir(lockFolder, { recursive: true });
+  await fs.mkdir(optimisticFolder, { recursive: true });
   await fs.writeFile(path.join(folder, 'state.lock'), 'lock');
+  await fs.writeFile(path.join(lockFolder, 'active.lock'), 'lock');
+  await fs.writeFile(path.join(optimisticFolder, 'state.lock'), 'lock');
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const discovered = await discoverUncataloguedSdkFolders('C:\\fixture', [], { copilotHome: home });
   assert.equal(discovered.noEventFolders.length, 1);
+  assert.equal(discovered.noEventFolders[0]!.sessionId, '11111111-2222-4333-8444-555555555555');
   assert.equal(discovered.noEventFolders[0]!.bytes, 4);
   assert.equal(discovered.noEventFolders[0]!.files, 1);
   const selection = selectListingSessions([], {});

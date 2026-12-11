@@ -317,6 +317,8 @@ export async function discoverUncataloguedSdkFolders (
   }
   const resolver = createProviderSourceResolver(options);
   for (const entry of entries.filter((item) => item.isDirectory() || item.isSymbolicLink()).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(entry.name))
+      continue;
     summary.foldersScanned += 1;
     const directory = path.join(scopeRoot, entry.name);
     if (entry.isSymbolicLink()) {

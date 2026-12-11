@@ -309,7 +309,7 @@ if (!parsed.ok) {
 const {
   help: helpMode,
   list: listMode, reviewCleanup: reviewCleanupMode, reviewCleanupCategory, writeCleanupScript: writeCleanupScriptPath,
-  cleanupOnly, cleanupExclude,
+  cleanupOnly, cleanupExclude, cleanupDetails, cleanupBrief,
   restore: restoreFolder,
   info: infoMode, full: fullMode, current: currentMode, verify: verifyMode, strict: strictMode, json: jsonMode,
   explain: explainMode,
@@ -552,6 +552,8 @@ try {
       ? formatCleanupReview(cleanupReview, reviewCleanupCategory, {
         color: listingOptions.color,
         terminalWidth: listingOptions.terminalWidth,
+        layout: cleanupDetails ? 'cards' : cleanupBrief ? 'table' : 'auto',
+        unicode: process.stdout.isTTY === true,
       })
       : groupBy === 'workspace'
         ? formatListingGroups(selection, listingOptions)
@@ -607,6 +609,8 @@ try {
           noCache: noCacheMode, clearCache: clearCacheMode,
           reviewCleanup: reviewCleanupMode,
           reviewCleanupCategory,
+          cleanupDetails,
+          cleanupBrief,
         },
         scope,
         scopeBanner: scope.banner,

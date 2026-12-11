@@ -42,6 +42,10 @@ test('--review-cleanup is a listing mode and rejects conflicting selectors', () 
   assert.deepEqual(selected.cleanupOnly, ['1', 'sdk-folder:/fixture']);
   assert.deepEqual(selected.cleanupExclude, ['2']);
   assert.match(err(['--only', '1']), /require --write-cleanup-script/u);
+  assert.equal(ok(['--review-cleanup', 'one-shot-run', '--details']).cleanupDetails, true);
+  assert.equal(ok(['--review-cleanup', 'one-shot-run', '--brief']).cleanupBrief, true);
+  assert.match(err(['--review-cleanup', 'one-shot-run', '--details', '--brief']), /cannot be combined/u);
+  assert.match(err(['--details']), /require --review-cleanup <category>/u);
   assert.match(err(['--write-cleanup-script', 'cleanup.ps1']), /requires --review-cleanup <category>/u);
   assert.match(err(['--review-cleanup', '--write-cleanup-script', 'cleanup.ps1']),
     /requires --review-cleanup <category>/u);
@@ -93,6 +97,8 @@ test('no arguments is valid: it means listing, never implicit export', () => {
     writeCleanupScript: null,
     cleanupOnly: [],
     cleanupExclude: [],
+    cleanupDetails: false,
+    cleanupBrief: false,
     restore: null,
     info: false,
     full: false,

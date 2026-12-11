@@ -60,7 +60,7 @@ test('folder scan skips catalog matches, shows 3+ prompts, and hides one-shot ro
   await folder(home, real, 3, `id: ${real}\nname: Real chat\nclient_name: vscode-agent-host\n`);
   await folder(home, oneShot, 1, `id: ${oneShot}\nname: Automated probe with ${'x'.repeat(140)}\nlast_client_name: github/cli\n`);
   await folder(home, vscodeOneShot, 1, `id: ${vscodeOneShot}\nname: Old VS Code chat\nclient_name: vscode-agent-host\n`);
-  await fs.mkdir(path.join(home, 'session-state', 'empty'));
+  await fs.mkdir(path.join(home, 'session-state', '88888888-8888-4888-8888-888888888888'));
 
   const discovered = await discoverUncataloguedSdkFolders('C:\\fixture', [catalogRow(catalogued)], { copilotHome: home });
   discovered.occurrences.forEach(setSessionSourceFields);
