@@ -974,8 +974,8 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
         .map((line) => colored(line, options.color === true && index % 2 === 1))));
   });
   if (shown.length) {
-    const first = shown[0]!;
     const scriptIndex = shown.findIndex((candidate) => candidate.recent !== true && candidate.running !== true);
+    const first = shown[scriptIndex >= 0 ? scriptIndex : 0]!;
     lines.push(
       '',
       'Next step',
