@@ -90,14 +90,34 @@ async function measureSafeTarget (target: string, root: string): Promise<SafeMea
 export async function buildCleanupScriptActions (
   review: CleanupReview,
   category: CleanupCategory,
+  selection: { only?: readonly string[]; exclude?: readonly string[] } = {},
 ): Promise<CleanupScriptAction[]> {
   if (category === 'large-review-only')
     throw new Error('Large chats are review-only in this version. --write-cleanup-script refuses large-review-only.');
   if (INDEX_ONLY_CATEGORIES.has(category) || review.categoryStorageGroups.get(category) === 'index-only')
     throw new Error(`Cleanup category '${category}' has no file-backed targets. Script generation is refused.`);
-  const candidates = review.candidates.filter((candidate) => candidate.categories.includes(category));
-  if (!candidates.length)
+  const categoryCandidates = review.candidates.filter((candidate) => candidate.categories.includes(category));
+  if (!categoryCandidates.length)
     throw new Error(`Cleanup category '${category}' has no candidates. No script was written.`);
+  const resolve = (value: string): CleanupReview['candidates'][number] => {
+    if (/^[1-9]\d*$/u.test(value)) {
+      const candidate = categoryCandidates[Number(value) - 1];
+      if (candidate)
+        return candidate;
+    } else {
+      const needle = value.toLowerCase();
+      const candidate = categoryCandidates.find((item) => item.selector.toLowerCase() === needle);
+      if (candidate)
+        return candidate;
+    }
+    throw new Error(`Selector '${value}' is not in cleanup category '${category}'. Copy a selector or row number from that category list.`);
+  };
+  const only = new Set((selection.only ?? []).map((value) => resolve(value).candidateId));
+  const excluded = new Set((selection.exclude ?? []).map((value) => resolve(value).candidateId));
+  const candidates = categoryCandidates.filter((candidate) =>
+    (!selection.only?.length || only.has(candidate.candidateId)) && !excluded.has(candidate.candidateId));
+  if (!candidates.length)
+    throw new Error(`Cleanup category '${category}' has no candidates after --only and --exclude. No script was written.`);
   if (candidates.some((candidate) => candidate.categories.includes('large-review-only')))
     throw new Error(`Cleanup category '${category}' includes a chat at least 20 MiB. Large chats can't be scripted in this version.`);
   if (candidates.some((candidate) => candidate.changedDuringReview || candidate.scriptSources.length === 0
@@ -485,8 +505,9 @@ export async function writeCleanupPowerShellScript (
   category: CleanupCategory,
   filePath: string,
   toolEntry: string,
+  selection: { only?: readonly string[]; exclude?: readonly string[] } = {},
 ): Promise<{ path: string; actions: CleanupScriptAction[] }> {
-  const actions = await buildCleanupScriptActions(review, category);
+  const actions = await buildCleanupScriptActions(review, category, selection);
   const output = path.resolve(filePath);
   if (!output.toLowerCase().endsWith('.ps1'))
     throw new Error('--write-cleanup-script requires a .ps1 output path.');

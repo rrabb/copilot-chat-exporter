@@ -13,6 +13,8 @@ export interface CliOptions {
   reviewCleanup: boolean;
   reviewCleanupCategory: typeof REVIEW_CLEANUP_CATEGORIES[number] | null;
   writeCleanupScript: string | null;
+  cleanupOnly: string[];
+  cleanupExclude: string[];
   restore: string | null;
   info: boolean;
   full: boolean;
@@ -145,9 +147,19 @@ export function parseArgs (argv: string[]): ParsedArgs {
   const positionals: string[] = [];
   let uncatalogued: 'include' | 'only' | null = null;
   let reviewCleanupCategory: typeof REVIEW_CLEANUP_CATEGORIES[number] | null = null;
+  const cleanupOnly: string[] = [];
+  const cleanupExclude: string[] = [];
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === '--only' || arg === '--exclude') {
+      const selector = argv[i + 1];
+      if (!selector || selector.startsWith('--'))
+        return { ok: false, error: `Usage: ${arg} <selector|row#>` };
+      (arg === '--only' ? cleanupOnly : cleanupExclude).push(selector);
+      i += 1;
+      continue;
+    }
     if (arg === '--review-cleanup') {
       if (booleans.has(arg))
         return { ok: false, error: `Option '${arg}' was supplied more than once.` };
@@ -338,6 +350,8 @@ export function parseArgs (argv: string[]): ParsedArgs {
     return { ok: false, error: '--write-cleanup-script requires --review-cleanup <category>.' };
   if (values.has('--write-cleanup-script') && values.has('--report-dir'))
     return { ok: false, error: '--write-cleanup-script cannot be combined with --report-dir.' };
+  if ((cleanupOnly.length || cleanupExclude.length) && !values.has('--write-cleanup-script'))
+    return { ok: false, error: '--only and --exclude require --write-cleanup-script.' };
   const compression = values.get('--compression');
   if (compression !== undefined && compression !== 'gzip' && compression !== 'brotli')
     return { ok: false, error: 'Usage: --compression gzip|brotli' };
@@ -384,6 +398,8 @@ export function parseArgs (argv: string[]): ParsedArgs {
       reviewCleanup: booleans.has('--review-cleanup'),
       reviewCleanupCategory,
       writeCleanupScript: values.get('--write-cleanup-script') ?? null,
+      cleanupOnly,
+      cleanupExclude,
       restore: values.get('--restore') ?? null,
       info: booleans.has('--info'),
       full: booleans.has('--full'),
@@ -455,6 +471,7 @@ Listing:
   --review-cleanup [category]    Summarize cleanup candidates, or list one category
   Review codes: ${REVIEW_CLEANUP_CATEGORIES.join(', ')}
   --write-cleanup-script <file>  Write a PowerShell dry-run script for one category
+  --only / --exclude <row|selector> Keep or remove matching category rows (repeatable)
   --restore <quarantine-folder>  Write restore.ps1 from a cleanup manifest
   --limit N                      Keep the newest N matching conversations
   --last25                       Alias for --limit 25
