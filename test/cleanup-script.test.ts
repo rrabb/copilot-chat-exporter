@@ -36,12 +36,23 @@ function reviewFor (
       selector: 'sdk-folder:/fixture',
       source: 'fixture',
       route: 'sdk-folder-scan',
+      created: null,
       updated: new Date().toISOString(),
       ageDays: 0,
       prompts,
+      responses: prompts > 0 ? 1 : 0,
+      toolCalls: null,
+      subagents: null,
+      filesEdited: null,
+      models: [],
+      workspace: null,
+      workspaceExists: null,
+      exported: false,
+      running: false,
+      recent: false,
       bytes: { value: 1, basis: 'empty-folder-files', complete: true },
       byteComposition: {
-        mainBytes: null, subagentBytes: null, subagentScopes: 0, workspaceBytes: 1, workspaceFiles: 1,
+        mainBytes: null, subagentBytes: null, subagentScopes: null, workspaceBytes: 1, workspaceFiles: 1,
       },
       evidence: [{ code: category, confidence: 'recorded', text: 'fixture evidence', source: 'fixture' }],
       confidence: 'recorded',
@@ -80,6 +91,34 @@ test('cleanup script path checks require an exact child of the store root', () =
   assert.throws(() => assertCleanupPathInsideRoot(root, root), /outside its expected store root/u);
   assert.throws(() => assertCleanupPathInsideRoot(path.resolve(root, '..', 'other'), root),
     /outside its expected store root/u);
+});
+
+test('cleanup script selectors keep only category row numbers and full selectors', async (t) => {
+  const root = await fixtureRoot('selection');
+  t.after(() => removeFixture(root));
+  const store = path.join(root, 'session-state');
+  const first = path.join(store, 'first');
+  const second = path.join(store, 'second');
+  await fs.mkdir(first, { recursive: true });
+  await fs.mkdir(second, { recursive: true });
+  await fs.writeFile(path.join(first, 'events.jsonl'), '{}\n');
+  await fs.writeFile(path.join(second, 'events.jsonl'), '{}\n');
+  const review = reviewFor('empty-sdk-folder', first, store);
+  review.candidates.push({
+    ...review.candidates[0]!,
+    candidateId: 'cleanup:second',
+    selector: 'sdk-folder:/second',
+    scriptSources: [{ path: second, root: store, kind: 'sdk-folder' }],
+  });
+  const selected = await buildCleanupScriptActions(review, 'empty-sdk-folder', { only: ['2'] });
+  assert.equal(selected.length, 1);
+  assert.equal(selected[0]!.selector, 'sdk-folder:/second');
+  const excluded = await buildCleanupScriptActions(review, 'empty-sdk-folder', { exclude: ['sdk-folder:/second'] });
+  assert.equal(excluded[0]!.selector, 'sdk-folder:/fixture');
+  await assert.rejects(
+    buildCleanupScriptActions(review, 'empty-sdk-folder', { only: ['sdk-folder:/other'] }),
+    /not in cleanup category 'empty-sdk-folder'/u,
+  );
 });
 
 test('cleanup script generation refuses index-only, large-review and reparse targets', async (t) => {

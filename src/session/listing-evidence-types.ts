@@ -105,6 +105,12 @@ export interface ListingEvidence {
   errors: number | null;
   canceled: number | null;
   responsePresent: boolean | null;
+  /** Count of assistant responses represented by this evidence. */
+  responseCount?: number | null;
+  /** Count of distinct tool calls represented by this evidence. */
+  toolCallCount?: number | null;
+  /** Count of distinct files with recorded edits. */
+  filesEditedCount?: number | null;
   injectedPrompts: number | null;
   history: { state: 'recorded' | 'empty' | 'missing' | 'unreadable' | 'not-applicable'; turns: number | null; path: string | null };
   artifacts: ListingArtifact[];

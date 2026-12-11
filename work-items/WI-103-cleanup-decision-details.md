@@ -60,3 +60,29 @@ Add these facts to each row (terminal, `--format json` and HTML):
 - The new facts appear in the terminal, JSON and HTML, with `?` for unknown values.
 - Targeted tests cover a title with a line break, an unknown last-activity value and a running chat.
 - [LISTING-GUIDE.md](../docs/LISTING-GUIDE.md) shows the new columns and the review workflow.
+
+## Implementation notes 261211
+
+- Cleanup category tables now calculate widths from headers and row values. They collapse newlines, tabs and repeated spaces in every displayed cell.
+- Category rows show last activity, activity age, counts, a wider title, a recent marker, and copyable full selectors.
+- Detail lines show creation time, full title, response and tool counts, shared sub-agent scopes, files edited, model, workspace existence, full reason, export state and lock state.
+- JSON and HTML include the same facts. Unknown values use `null` in JSON and `?` in terminal and HTML.
+- "Already exported" requires an export Markdown file below `cce-quarantine\<run>\exports\` with the same Session ID metadata. The scan doesn't search other export folders.
+- `--only` and `--exclude` accept row numbers or full selectors. They can repeat. Script generation rejects a value that isn't in the named category.
+- The cheap extras `files-edited count` and `model name` were added.
+- Deferred: `--sort age|prompts`, `--show`, and confidence labels. Existing cleanup sorting still supports `updated`, `created`, `size` and prompt-backed `turns`.
+
+### Real-data evidence 261211
+
+Runs used `$env:CCE_USER_DATA_ROOT="$env:APPDATA\Code"` and `--no-html`, except the HTML probe, which used an explicit temporary `--html-output`.
+
+| Check | Observed result |
+| --- | --- |
+| `possible-orphaned-chat` | 3 rows. Columns aligned. Recent work showed 10 prompts, 23 responses, 26 tool calls, 0 known sub-agents, a missing worktree and no export. |
+| `deleted-in-client` | 1 row. The full qualified selector, 27 prompts, 456 responses, 831 tool calls and 19 shared sub-agent scopes appeared. |
+| `empty-sdk-folder` | 44 rows. Missing facts stayed `?`. One active row showed `RUNNING` from `inuse.*.lock`. |
+| `one-shot-run` | 1 row. The row showed the full selector, workspace existence, an existing quarantine export, 17 responses, 32 tool calls and 1 sub-agent. |
+| JSON and HTML | Both showed created and last-activity dates, counts, workspace state, full selectors, full reasons, export state and running state. |
+| `--only 1` script | The generated PowerShell file contained one action. A run without `-Apply` reported `Dry run only: 1 planned, 0 skipped.` |
+
+No real UUID was added to this topic or another tracked file.

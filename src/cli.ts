@@ -31,7 +31,7 @@ import { ListingMetadataCache } from './session/listing-metadata-cache.ts';
 import { formatListingCsv, formatListingJson, listingScopeObject } from './session/listing-output.ts';
 import { formatListingGroups, formatListingGroupsCsv, formatListingGroupsJson } from './session/listing-groups.ts';
 import {
-  buildCleanupReview, cleanupTerminalColor, formatCleanupCsv, formatCleanupGroupsCsv, formatCleanupGroupsJson,
+  buildCleanupReview, cleanupTerminalColor, collectCleanupExportInventory, formatCleanupCsv, formatCleanupGroupsCsv, formatCleanupGroupsJson,
   formatCleanupJson, formatCleanupReview, formatCleanupReviewHtml,
 } from './session/cleanup-review.ts';
 import { writeCleanupPowerShellScript, writeCleanupRestoreScript } from './session/cleanup-script.ts';
@@ -309,6 +309,7 @@ if (!parsed.ok) {
 const {
   help: helpMode,
   list: listMode, reviewCleanup: reviewCleanupMode, reviewCleanupCategory, writeCleanupScript: writeCleanupScriptPath,
+  cleanupOnly, cleanupExclude,
   restore: restoreFolder,
   info: infoMode, full: fullMode, current: currentMode, verify: verifyMode, strict: strictMode, json: jsonMode,
   explain: explainMode,
@@ -514,7 +515,7 @@ try {
     const detailedOccurrenceIds = new Set([...selection.occurrences.map((row) => row.occurrenceId),
       ...htmlSelection.occurrences.map((row) => row.occurrenceId)]);
     const detailedOccurrences = inventory.occurrences.filter((row) => detailedOccurrenceIds.has(row.occurrenceId));
-    const evidence = detailedMode || reportDirArg !== null
+    const evidence = detailedMode || reviewCleanupMode || reportDirArg !== null
       ? await collectListingEvidence(detailedOccurrences, { fileCache: inventory.fileCache, detail: 'detailed', listingCache })
       : undefined;
     const evidenceMs = selectionEvidenceMs + performance.now() - evidenceStarted;
@@ -527,12 +528,13 @@ try {
       ? new Map([...selectionEvidence, ...evidence])
       : selectionEvidence;
     const renderStarted = performance.now();
+    const cleanupExports = reviewCleanupMode ? await collectCleanupExportInventory() : undefined;
     const cleanupReview = reviewCleanupMode
       ? buildCleanupReview(selection, {
         ...listingOptions,
         ...(limit === null && !last25Mode ? {} : { limit: limit ?? 25 }),
       },
-        renderEvidence, inventory.sdkFolderDetails?.noEventFolders ?? [], generatedAt.getTime())
+        renderEvidence, inventory.sdkFolderDetails?.noEventFolders ?? [], generatedAt.getTime(), cleanupExports)
       : null;
     if (cleanupReview && reviewCleanupCategory && writeCleanupScriptPath) {
       const written = await writeCleanupPowerShellScript(
@@ -540,6 +542,7 @@ try {
         reviewCleanupCategory,
         writeCleanupScriptPath,
         fileURLToPath(import.meta.url),
+        { only: cleanupOnly, exclude: cleanupExclude },
       );
       console.log(`Cleanup script: ${written.path}`);
       console.log(`${written.actions.length} action(s). The script is a dry run unless you pass -Apply.`);

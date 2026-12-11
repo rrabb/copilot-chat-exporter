@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto';
+import { lstatSync, readdirSync } from 'node:fs';
+import { promises as fs } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { redactText } from '../redaction.ts';
 import type { ListingEvidence } from './listing-evidence-types.ts';
 import type { ConversationGroup, SessionListingOptions } from './listing-model.ts';
@@ -38,9 +42,20 @@ export interface CleanupCandidate {
   selector: string;
   source: string;
   route: string;
+  created: string | null;
   updated: string | null;
   ageDays: number | null;
   prompts: number | null;
+  responses: number | null;
+  toolCalls: number | null;
+  subagents: number | null;
+  filesEdited: number | null;
+  models: string[];
+  workspace: string | null;
+  workspaceExists: boolean | null;
+  exported: boolean | null;
+  running: boolean | null;
+  recent: boolean | null;
   bytes: {
     value: number | null;
     basis: 'source-file' | 'source-group' | 'empty-folder-files' | 'unmeasured';
@@ -49,7 +64,7 @@ export interface CleanupCandidate {
   byteComposition: {
     mainBytes: number | null;
     subagentBytes: number | null;
-    subagentScopes: number;
+    subagentScopes: number | null;
     workspaceBytes: number | null;
     workspaceFiles: number | null;
   };
@@ -103,9 +118,13 @@ export interface CleanupReview {
   largeReviewOnlyUnknownBytes: number;
   categoryStorageGroups: ReadonlyMap<CleanupCategory, 'files-on-disk' | 'index-only'>;
 }
+export interface CleanupExportInventory {
+  sessionIds: ReadonlySet<string>;
+  complete: boolean;
+}
 
 function clean (value: string): string {
-  return redactText(value).text;
+  return redactText(value).text.replace(/[\r\n\t]+/gu, ' ').replace(/\s{2,}/gu, ' ').trim();
 }
 function iso (value: number | null): string | null {
   return value === null || !Number.isFinite(value) ? null : new Date(value).toISOString();
@@ -290,13 +309,119 @@ function pathValues (group: ConversationGroup, evidence: ReadonlyMap<string, Lis
       ? [...values.values()].reduce((sum, value) => sum + value.bytes, 0) : null,
   };
 }
+function evidenceForGroup (
+  group: ConversationGroup,
+  evidence: ReadonlyMap<string, ListingEvidence>,
+): ListingEvidence | null {
+  return group.occurrences.map((row) => evidence.get(row.occurrenceId))
+    .find((item) => item?.state === 'read')
+    ?? evidence.get(group.representative.occurrenceId) ?? null;
+}
+function workspacePath (value: string | null): string | null {
+  if (!value)
+    return null;
+  try {
+    return /^file:/iu.test(value) ? fileURLToPath(value) : value;
+  } catch {
+    return value;
+  }
+}
+function workspaceExists (workspace: string | null): boolean | null {
+  if (!workspace)
+    return null;
+  try {
+    lstatSync(workspace);
+    return true;
+  } catch (error) {
+    return error instanceof Error && 'code' in error && error.code === 'ENOENT' ? false : null;
+  }
+}
+function sourceHasLock (sources: readonly CleanupScriptSource[]): boolean | null {
+  if (!sources.length)
+    return null;
+  const walk = (target: string): boolean => {
+    const stat = lstatSync(target);
+    if (/^inuse\..*\.lock$/iu.test(path.basename(target)))
+      return true;
+    if (!stat.isDirectory())
+      return false;
+    return readdirSync(target, { withFileTypes: true }).some((entry) =>
+      !entry.isSymbolicLink() && walk(path.join(target, entry.name)));
+  };
+  try {
+    return sources.some((source) => walk(source.path));
+  } catch {
+    return null;
+  }
+}
+function candidateSessionIds (group: ConversationGroup): string[] {
+  const values = group.occurrences.flatMap((row) => {
+    const result = [row.sessionId, row.selector ?? '', row.itemId ?? '', row.chatId ?? '', row.sdkSessionId ?? ''];
+    if (row.backing.status === 'verified') {
+      result.push(row.backing.source.sessionId);
+      if (row.backing.source.kind === 'sdk-events')
+        result.push(row.backing.source.chatIdentity);
+    }
+    return result;
+  }).filter(Boolean);
+  const ids = values.flatMap((value) => {
+    const exact = clean(value).toLowerCase();
+    const uuids = exact.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gu) ?? [];
+    return [exact, ...uuids];
+  });
+  return [...new Set(ids)];
+}
+function hasExistingExport (group: ConversationGroup, inventory: CleanupExportInventory | undefined): boolean | null {
+  if (!inventory || !inventory.complete)
+    return null;
+  const ids = candidateSessionIds(group);
+  return ids.some((id) => inventory.sessionIds.has(id));
+}
+
+export async function collectCleanupExportInventory (
+  quarantineRoot = path.join(homedir(), '.copilot', 'cce-quarantine'),
+): Promise<CleanupExportInventory> {
+  const sessionIds = new Set<string>();
+  let complete = true;
+  const walk = async (directory: string, insideExports: boolean): Promise<void> => {
+    let entries;
+    try {
+      entries = await fs.readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
+        return;
+      complete = false;
+      return;
+    }
+    for (const entry of entries) {
+      const target = path.join(directory, entry.name);
+      const isExports = insideExports || entry.isDirectory() && entry.name.toLowerCase() === 'exports';
+      if (entry.isDirectory()) {
+        if (!entry.isSymbolicLink())
+          await walk(target, isExports);
+        continue;
+      }
+      if (!insideExports || !entry.isFile() || path.extname(entry.name).toLowerCase() !== '.md')
+        continue;
+      try {
+        const text = await fs.readFile(target, 'utf8');
+        for (const match of text.matchAll(/^- \*\*Session ID:\*\* `([^`]+)`/gmu))
+          sessionIds.add(match[1]!.trim().toLowerCase());
+      } catch {
+        complete = false;
+      }
+    }
+  };
+  await walk(quarantineRoot, false);
+  return { sessionIds, complete };
+}
 function chatCandidate (
   group: ConversationGroup,
   selection: ListingSelection,
   normal: ReturnType<typeof listingConversationOutputs>[number],
-  options: SessionListingOptions,
   evidence: ReadonlyMap<string, ListingEvidence>,
   now: number,
+  exportInventory?: CleanupExportInventory,
 ): CleanupCandidate | null {
   const hints = [...new Map(group.occurrences.flatMap((row) => row.cleanupHints ?? [])
     .map((hint) => [`${hint.code}:${hint.evidence.join('|')}`, hint] as const)).values()];
@@ -321,6 +446,7 @@ function chatCandidate (
   });
   const composition = sourceEvidence.find((data) => data.mainBytes !== undefined)
     ?? sourceEvidence[0];
+  const data = evidenceForGroup(group, evidence);
   const folder = group.occurrences.find((row) => row.route === 'sdk-folder-scan');
   const updated = selection.updatedDates.get(group.key)?.timestamp ?? null;
   const categoryEvidence = [...hiddenEvidence(group), ...hints.map(evidenceFor)];
@@ -340,16 +466,30 @@ function chatCandidate (
     !measurement.complete ? 'At least one source byte measurement is unknown. Unknown is not zero.' : '',
     measurement.changed ? 'The source changed during review. Byte measurements are unapproved.' : '',
   ].filter(Boolean);
+  const scriptTargets = scriptSources(group);
+  const workspace = workspacePath(normal.workspace === null ? null : clean(normal.workspace));
+  const created = selection.createdDates.get(group.key)?.timestamp ?? null;
   return {
     candidateId: candidateId(group.key),
     categories: [...categories],
-    title: normal.title,
-    selector: normal.selector,
+    title: clean(normal.title),
+    selector: clean(normal.selector),
     source: listingSourceLabel(group.representative),
     route: group.representative.route ?? 'unknown',
+    created: iso(created),
     updated: iso(updated),
     ageDays: updated === null ? null : Math.max(0, Math.floor((now - updated) / 86_400_000)),
     prompts: group.promptCount,
+    responses: data?.responseCount ?? null,
+    toolCalls: data?.toolCallCount ?? null,
+    subagents: composition?.subagentScopes ?? null,
+    filesEdited: data?.filesEditedCount ?? null,
+    models: data?.models.map(clean) ?? [],
+    workspace,
+    workspaceExists: workspaceExists(workspace),
+    exported: hasExistingExport(group, exportInventory),
+    running: sourceHasLock(scriptTargets),
+    recent: updated === null ? null : now - updated <= 7 * 86_400_000 && now >= updated,
     bytes: {
       value: measurement.bytes,
       basis: measurement.bytes === null ? 'unmeasured' : measurement.values.size === 1 ? 'source-file' : 'source-group',
@@ -358,7 +498,7 @@ function chatCandidate (
     byteComposition: {
       mainBytes: composition?.mainBytes ?? null,
       subagentBytes: composition?.subagentBytes ?? null,
-      subagentScopes: composition?.subagentScopes ?? 0,
+      subagentScopes: composition?.subagentScopes ?? null,
       workspaceBytes: folder?.sdkFolderBytes ?? null,
       workspaceFiles: folder?.sdkFolderFileCount ?? null,
     },
@@ -367,12 +507,16 @@ function chatCandidate (
     state: group.visibility.status === 'hidden' ? group.visibility.reason : null,
     notes,
     changedDuringReview: measurement.changed,
-    scriptSources: scriptSources(group),
+    scriptSources: scriptTargets,
     producer: oneShotProducer(group),
     oneShotSource: oneShotSource(group),
   };
 }
-function emptyFolderCandidate (folder: SdkNoEventFolder, now: number): CleanupCandidate {
+function emptyFolderCandidate (
+  folder: SdkNoEventFolder,
+  now: number,
+  exportInventory?: CleanupExportInventory,
+): CleanupCandidate {
   const notes = [
     'This folder has no events.jsonl. It is not necessarily file-empty.',
     ...(folder.skippedSymlinks ? [`${folder.skippedSymlinks} symlink(s) were not followed.`] : []),
@@ -385,9 +529,21 @@ function emptyFolderCandidate (folder: SdkNoEventFolder, now: number): CleanupCa
     selector: `sdk-folder:/${folder.sessionId}`,
     source: 'SDK folder without events.jsonl',
     route: 'sdk-folder-scan',
+    created: null,
     updated: iso(folder.updatedTimestamp),
     ageDays: Math.max(0, Math.floor((now - folder.updatedTimestamp) / 86_400_000)),
     prompts: null,
+    responses: null,
+    toolCalls: null,
+    subagents: null,
+    filesEdited: null,
+    models: [],
+    workspace: null,
+    workspaceExists: null,
+    exported: exportInventory?.complete
+      ? exportInventory.sessionIds.has(folder.sessionId.toLowerCase()) : null,
+    running: sourceHasLock([{ path: folder.path, root: path.dirname(folder.path), kind: 'sdk-folder' }]),
+    recent: now >= folder.updatedTimestamp && now - folder.updatedTimestamp <= 7 * 86_400_000,
     bytes: {
       value: folder.bytes,
       basis: folder.bytes === null ? 'unmeasured' : 'empty-folder-files',
@@ -396,7 +552,7 @@ function emptyFolderCandidate (folder: SdkNoEventFolder, now: number): CleanupCa
     byteComposition: {
       mainBytes: null,
       subagentBytes: null,
-      subagentScopes: 0,
+      subagentScopes: null,
       workspaceBytes: folder.bytes,
       workspaceFiles: folder.files,
     },
@@ -421,14 +577,15 @@ export function buildCleanupReview (
   evidence: ReadonlyMap<string, ListingEvidence>,
   noEventFolders: readonly SdkNoEventFolder[] = [],
   now = Date.now(),
+  exportInventory?: CleanupExportInventory,
 ): CleanupReview {
-  const normalRows = listingConversationOutputs(selection, options);
+  const normalRows = listingConversationOutputs(selection, { ...options, fullIds: true });
   const chatCandidates = selection.selectedGroups.flatMap((group, index) => {
-    const candidate = chatCandidate(group, selection, normalRows[index]!, options, evidence, now);
+    const candidate = chatCandidate(group, selection, normalRows[index]!, evidence, now, exportInventory);
     return candidate ? [{ candidate, group }] : [];
   });
   const folderCandidates = noEventFolders.map((folder) => ({
-    candidate: emptyFolderCandidate(folder, now),
+    candidate: emptyFolderCandidate(folder, now, exportInventory),
     group: null,
   }));
   const all = [...chatCandidates, ...folderCandidates];
@@ -555,6 +712,13 @@ function shortDate (isoValue: string | null, compactYear: number | null): string
   const monthDay = `${two(date.getMonth() + 1)}${two(date.getDate())}`;
   return compactYear !== null && date.getFullYear() === compactYear ? monthDay : `${two(year)}${monthDay}`;
 }
+function shortLocalDateTime (isoValue: string | null): string {
+  if (!isoValue)
+    return '?';
+  const date = new Date(isoValue);
+  const two = (value: number) => String(value).padStart(2, '0');
+  return `${two(date.getFullYear() % 100)}${two(date.getMonth() + 1)}${two(date.getDate())}-${two(date.getHours())}${two(date.getMinutes())}`;
+}
 function cleanupDateYear (candidates: readonly CleanupCandidate[]): number | null {
   const years = new Set(candidates.flatMap((candidate) =>
     candidate.updated ? [new Date(candidate.updated).getFullYear()] : []));
@@ -582,10 +746,53 @@ function colored (value: string, color: boolean, code = DIM): string {
   return color ? `${code}${value}${UNDIM}` : value;
 }
 function clipped (value: string, width: number): string {
-  const characters = Array.from(value);
+  const text = singleLine(value);
+  const characters = Array.from(text);
   if (characters.length <= width)
-    return value;
+    return text;
   return `${characters.slice(0, Math.max(0, width - 1)).join('')}…`;
+}
+function singleLine (value: unknown): string {
+  return value === null || value === undefined ? '?' : String(value)
+    .replace(/[\r\n\t]+/gu, ' ').replace(/\s{2,}/gu, ' ').trim();
+}
+function fact (value: unknown): string {
+  return value === null || value === undefined ? '?' : String(value);
+}
+function yesNoUnknown (value: boolean | null): string {
+  return value === null ? '?' : value ? 'yes' : 'no';
+}
+function wrapDetail (label: string, value: string, width: number): string[] {
+  const prefix = `  ${label}: `;
+  const words = singleLine(value).split(' ');
+  const lines: string[] = [];
+  let line = prefix;
+  let length = prefix.length;
+  for (const word of words) {
+    const chunks = Array.from(word);
+    if (chunks.length > Math.max(20, width - prefix.length)) {
+      if (length > prefix.length)
+        lines.push(line.trimEnd());
+      line = ' '.repeat(prefix.length);
+      while (chunks.length > width - prefix.length) {
+        lines.push(line + chunks.splice(0, width - prefix.length).join(''));
+        line = ' '.repeat(prefix.length);
+      }
+      line += chunks.join('');
+      length = line.length;
+      continue;
+    }
+    if (length > prefix.length && length + 1 + Array.from(word).length > width) {
+      lines.push(line.trimEnd());
+      line = ' '.repeat(prefix.length) + word;
+      length = line.length;
+      continue;
+    }
+    line += `${length > prefix.length ? ' ' : ''}${word}`;
+    length = line.length;
+  }
+  lines.push(line.trimEnd());
+  return lines;
 }
 function cleanSize (knownBytes: number, unknownBytes: number): string {
   if (unknownBytes > 0 && knownBytes === 0)
@@ -671,14 +878,44 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
   const shown = review.candidates.filter((candidate) => candidate.categories.includes(category));
   const year = cleanupDateYear(shown);
   const total = review.categories.find((item) => item.category === category)!;
-  const width = Math.max(90, Math.min(120, options.terminalWidth ?? 120));
-  const widths = width >= 115 ? [6, 5, 7, 22, 20, 20, 22] : [6, 5, 7, 20, 18, 18, 16];
-  const headings = ['DATE', 'AGE', 'PROMPTS', 'SIZE / BASIS', 'TITLE', 'SELECTOR', 'EVIDENCE'];
-  const rowLine = (cells: readonly string[], stripe: number) => {
-    const line = cells.map((cell, index) =>
-      (index === 0 || index === 3 ? clipped(cell, widths[index]!)
-        : index >= 1 && index <= 2 ? clipped(cell, widths[index]!).padStart(widths[index]!)
-          : clipped(cell, widths[index]!).padEnd(widths[index]!))).join('   ');
+  const width = Math.max(100, Math.min(140, options.terminalWidth ?? 140));
+  const headings = ['#', 'LAST', 'AGE', 'P/R/T/S', 'SIZE / BASIS', 'TITLE', 'FLAGS'];
+  const cells = shown.map((candidate, index) => [
+    String(index + 1),
+    shortDate(candidate.updated, year),
+    candidate.ageDays === null ? '?' : `${candidate.ageDays}d`,
+    [candidate.prompts, candidate.responses, candidate.toolCalls, candidate.subagents]
+      .map(fact).join('/'),
+    `${candidate.bytes.value === null ? '?' : formatCleanupByteSize(candidate.bytes.value)} · ${candidate.bytes.basis}`,
+    singleLine(candidate.title),
+    [
+      candidate.recent ? 'RECENT' : '',
+      candidate.exported ? 'EXPORTED' : '',
+      candidate.running ? 'RUNNING' : '',
+    ].filter(Boolean).join(' ') || '-',
+  ]);
+  const dataWidths = headings.map((heading, column) => Math.max(
+    Array.from(heading).length,
+    ...cells.map((row) => Array.from(singleLine(row[column])).length),
+  ));
+  const separatorWidth = 3 * (headings.length - 1);
+  const fixedWidth = dataWidths.slice(0, 6).reduce((sum, value, index) =>
+    sum + (index === 5 ? Math.min(value, 48) : value), 0)
+    + Math.max(9, Math.min(dataWidths[6]!, 20)) + separatorWidth;
+  const titleRoom = Math.max(20, width - (fixedWidth - Math.min(dataWidths[5]!, 48)));
+  const widths = [
+    dataWidths[0]!, dataWidths[1]!, dataWidths[2]!,
+    Math.min(dataWidths[3]!, 20), Math.min(dataWidths[4]!, 24),
+    Math.min(dataWidths[5]!, Math.max(20, titleRoom), 48),
+    Math.max(9, Math.min(dataWidths[6]!, 20)),
+  ];
+  const rowLine = (values: readonly string[], stripe: number) => {
+    const line = values.map((cell, index) => {
+      const text = clipped(cell, widths[index]!);
+      return index === 0 || index === 2 || index === 3
+        ? text.padStart(widths[index]!)
+        : text.padEnd(widths[index]!);
+    }).join(' | ');
     return stripe % 2 ? colored(line, options.color === true) : line;
   };
   const lines = [
@@ -689,7 +926,7 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
     `${candidateCount(total.count)} · size: ${cleanSize(total.knownBytes, total.unknownBytes)} · ${total.unknownBytes} sizes unknown`,
     '',
     colored(rowLine(headings, 0), options.color === true, '\u001b[1m'),
-    widths.map((item) => '─'.repeat(item)).join('   '),
+    widths.map((item) => '─'.repeat(item)).join('─┼─'),
   ];
   if (category === 'one-shot-run') {
     const counts = new Map<string, { label: string; confidence: CleanupProducer['confidence']; count: number }>();
@@ -716,21 +953,44 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
     const evidence = candidate.evidence.filter((item) =>
       item.code === category || candidate.categories.includes(item.code as CleanupCategory))
       .map((item) => item.text).join(' ');
-    lines.push(rowLine([
-      shortDate(candidate.updated, year),
-      candidate.ageDays === null ? '?' : `${candidate.ageDays}d`,
-      candidate.prompts ?? '?',
-      `${candidate.bytes.value === null ? '?' : formatCleanupByteSize(candidate.bytes.value)} · ${candidate.bytes.basis}`,
-      candidate.title,
-      candidate.selector,
-      `${evidence} Producer/client: ${candidate.producer.label} (${candidate.producer.confidence}).`,
-    ].map(String), index));
+    lines.push(rowLine(cells[index]!, index));
+    lines.push(...wrapDetail('selector', `${candidate.selector} (row ${index + 1})`, width));
+    if (candidate.title !== singleLine(candidate.title) || Array.from(candidate.title).length > widths[5]!)
+      lines.push(...wrapDetail('title', candidate.title, width));
+    lines.push(...wrapDetail('facts',
+      `created=${shortLocalDateTime(candidate.created)}; responses=${fact(candidate.responses)}; tools=${fact(candidate.toolCalls)}; sub-agents=${fact(candidate.subagents)}; files edited=${fact(candidate.filesEdited)}; model=${candidate.models.join(', ') || '?'}`, width));
+    lines.push(...wrapDetail('workspace',
+      `${candidate.workspace ?? '?'} (exists=${yesNoUnknown(candidate.workspaceExists)})`, width));
+    lines.push(...wrapDetail('state',
+      `exported=${yesNoUnknown(candidate.exported)}; running=${yesNoUnknown(candidate.running)}; recent=${yesNoUnknown(candidate.recent)}`, width));
+    lines.push(...wrapDetail('reason',
+      `${evidence || '?'} Producer/client: ${candidate.producer.label} (${candidate.producer.confidence}).`, width));
     if (composition.mainBytes !== null || composition.workspaceBytes !== null)
-      lines.push(colored(`  composition: main=${composition.mainBytes === null ? '?' : formatCleanupByteSize(composition.mainBytes)}, subagents=${composition.subagentBytes === null ? '?' : formatCleanupByteSize(composition.subagentBytes)}, workspace=${composition.workspaceBytes === null ? '?' : formatCleanupByteSize(composition.workspaceBytes)}`, options.color === true && index % 2 === 1));
+      lines.push(...wrapDetail('composition',
+        `main=${composition.mainBytes === null ? '?' : formatCleanupByteSize(composition.mainBytes)}; sub-agents=${composition.subagentBytes === null ? '?' : formatCleanupByteSize(composition.subagentBytes)}; workspace=${composition.workspaceBytes === null ? '?' : formatCleanupByteSize(composition.workspaceBytes)}`, width)
+        .map((line) => colored(line, options.color === true && index % 2 === 1)));
     candidate.notes.filter((note) => note.includes('changed during') || note.includes('unknown'))
-      .forEach((note) => lines.push(colored(`  note: ${note}`, options.color === true && index % 2 === 1)));
+      .forEach((note) => lines.push(...wrapDetail('note', note, width)
+        .map((line) => colored(line, options.color === true && index % 2 === 1))));
   });
-  lines.push('', 'Details: --review-cleanup <code>. Category codes are listed by --help.');
+  if (shown.length) {
+    const scriptIndex = shown.findIndex((candidate) => candidate.recent !== true && candidate.running !== true);
+    const first = shown[scriptIndex >= 0 ? scriptIndex : 0]!;
+    lines.push(
+      '',
+      'Next step',
+      `  Export one: node src\\cli.ts ${first.selector} temp-tool-output\\chat-export.md`,
+    );
+    if (scriptIndex < 0) {
+      lines.push('  All rows are recent or running; review before writing a script.');
+    } else {
+      lines.push(
+        `  Write one-row script: node src\\cli.ts --review-cleanup ${category} --write-cleanup-script temp-tool-output\\cleanup.ps1 --only ${scriptIndex + 1}`,
+        '  Dry run: powershell -File temp-tool-output\\cleanup.ps1',
+      );
+    }
+  }
+  lines.push('', 'P/R/T/S = prompts/responses/tool calls/sub-agents. Unknown values show ?. Category codes are listed by --help.');
   return lines.join('\n');
 }
 function formatOneShotSourceGroups (
@@ -765,7 +1025,10 @@ export function formatCleanupJson (review: CleanupReview): string {
     privacy: [
       'Bytes are measured source bytes, not reclaimable disk space.',
       'Category totals overlap. Add only distinct physical sources from the summary.',
-      'Age is informational and is not a cleanup signal.',
+      'Age counts from last activity and is not a cleanup signal.',
+      'Exported means a Markdown file below %USERPROFILE%\\.copilot\\cce-quarantine\\...\\exports\\ records the same Session ID.',
+      'Running means a matching source contains an inuse.*.lock file.',
+      'Unknown values are null in JSON.',
     ],
   }, null, 2)}\n`;
 }
@@ -776,7 +1039,9 @@ function csvCell (value: unknown): string {
   return /[",\r\n]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 export const CLEANUP_CSV_COLUMNS = [
-  'candidateId', 'categories', 'title', 'selector', 'source', 'route', 'updated', 'ageDays', 'prompts',
+  'candidateId', 'categories', 'title', 'selector', 'source', 'route', 'created', 'updated', 'ageDays',
+  'prompts', 'responses', 'toolCalls', 'subagents', 'filesEdited', 'models',
+  'workspace', 'workspaceExists', 'exported', 'running', 'recent',
   'bytes', 'byteBasis', 'bytesComplete', 'mainBytes', 'subagentBytes', 'subagentScopes',
   'workspaceBytes', 'workspaceFiles', 'evidence', 'confidence', 'state', 'notes', 'changedDuringReview',
 ] as const;
@@ -820,19 +1085,33 @@ function html (value: unknown): string {
 }
 export function formatCleanupReviewHtml (review: CleanupReview): string {
   const categories = review.categories.map((total) => {
-    const rows = review.candidates.filter((candidate) => candidate.categories.includes(total.category)).map((candidate) => `
-<tr><td><code>${html(candidate.candidateId)}</code></td><td>${html(candidate.updated ?? 'unknown')}</td>
-<td>${html(candidate.ageDays ?? 'unknown')}</td><td>${html(candidate.prompts ?? 'unknown')}</td>
-<td>${html(candidate.bytes.value ?? 'unknown')}</td><td>${html(candidate.bytes.basis)}</td>
-<td>${html(candidate.title)}</td><td><code>${html(candidate.selector)}</code></td><td>${html(candidate.state ?? 'visible')}</td>
-<td>${html(candidate.evidence.map((item) => item.text).join(' '))}<br>Main ${html(candidate.byteComposition.mainBytes ?? 'unknown')}; sub-agents ${html(candidate.byteComposition.subagentBytes ?? 'unknown')} across ${candidate.byteComposition.subagentScopes} scope(s); workspace ${html(candidate.byteComposition.workspaceBytes ?? 'unknown')} in ${html(candidate.byteComposition.workspaceFiles ?? 'unknown')} file(s).</td></tr>`).join('');
+    const members = review.candidates.filter((candidate) => candidate.categories.includes(total.category));
+    const scriptIndex = members.findIndex((candidate) => candidate.recent !== true && candidate.running !== true);
+    const nextStep = scriptIndex < 0
+      ? '<strong>All rows are recent or running. Review before writing a script.</strong>'
+      : `export one with <code>node src\\cli.ts &lt;selector&gt; temp-tool-output\\chat-export.md</code>, then write a script with <code>--only ${scriptIndex + 1}</code> and run that script without <code>-Apply</code>.`;
+    const rows = members.map((candidate) => `
+<tr><td><code>${html(candidate.candidateId)}</code></td><td>${html(candidate.created ?? '?')}</td>
+<td>${html(candidate.updated ?? '?')}</td><td>${html(candidate.ageDays ?? '?')}</td>
+<td>${html(candidate.prompts ?? '?')}</td><td>${html(candidate.responses ?? '?')}</td>
+<td>${html(candidate.toolCalls ?? '?')}</td><td>${html(candidate.subagents ?? '?')}</td>
+<td>${html(candidate.filesEdited ?? '?')}</td><td>${html(candidate.models.join(', ') || '?')}</td>
+<td>${html(candidate.bytes.value ?? '?')}</td><td>${html(candidate.bytes.basis)}</td>
+<td>${html(candidate.title)}</td><td><code>${html(candidate.selector)}</code></td>
+<td>${html(candidate.workspace ?? '?')}<br>Exists: ${html(yesNoUnknown(candidate.workspaceExists))}</td>
+<td>Exported: ${html(yesNoUnknown(candidate.exported))}<br>Running: ${html(yesNoUnknown(candidate.running))}<br>Recent: ${html(yesNoUnknown(candidate.recent))}</td>
+<td>${html(candidate.state ?? 'visible')}</td><td>${html(candidate.evidence
+      .filter((item) => item.code === total.category).map((item) => item.text).join(' ') || '?')}
+<br>Main ${html(candidate.byteComposition.mainBytes ?? '?')}; sub-agents ${html(candidate.byteComposition.subagentBytes ?? '?')} across ${html(candidate.byteComposition.subagentScopes ?? '?')} scope(s); workspace storage ${html(candidate.byteComposition.workspaceBytes ?? '?')} in ${html(candidate.byteComposition.workspaceFiles ?? '?')} file(s).</td></tr>`).join('');
     return `<section><h2>${html(categoryLabel(total.category))}</h2><p>${total.count} candidate(s), ${html(total.knownBytes)} known bytes, ${total.unknownBytes} unknown-byte candidate(s).</p>
 <p><strong>Category totals overlap. Use the distinct total above.</strong></p>
-<table><thead><tr><th>Candidate</th><th>Updated</th><th>Age days</th><th>Prompts</th><th>Bytes</th><th>Byte basis</th><th>Title</th><th>Selector</th><th>State</th><th>Evidence</th></tr></thead><tbody>${rows}</tbody></table></section>`;
+<table><thead><tr><th>Candidate</th><th>Created</th><th>Last activity</th><th>Age days</th><th>Prompts</th><th>Responses</th><th>Tool calls</th><th>Sub-agents</th><th>Files edited</th><th>Model</th><th>Bytes</th><th>Byte basis</th><th>Title</th><th>Selector</th><th>Workspace</th><th>Status</th><th>State</th><th>Reason and evidence</th></tr></thead><tbody>${rows}</tbody></table>
+<p><strong>Next step:</strong> ${nextStep}</p></section>`;
   }).join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Copilot cleanup review</title><style>body{font:16px system-ui;margin:2rem}table{border-collapse:collapse;width:100%;font-size:.85rem}th,td{border:1px solid #ccc;padding:.4rem;text-align:left;vertical-align:top}th{background:#eef3f8}.metric{font-size:1.2rem}</style></head>
 <body><h1>Cleanup review</h1><p class="metric">${review.distinctCandidates} distinct cleanup candidates, ${html(review.knownBytes)} known source bytes, ${review.unknownByteCandidates} unknown-byte candidates.</p>
 <p class="metric">Large review-only total: ${review.largeReviewOnlyCandidates} candidates, ${html(review.largeReviewOnlyKnownBytes)} known bytes, ${review.largeReviewOnlyUnknownBytes} unknown-byte candidates. It is excluded from the distinct cleanup total.</p>
-<p><strong>Read only.</strong> A category is not evidence that a source is safe to remove. Bytes aren't reclaimable disk space. Unknown bytes aren't zero. Age is context only.</p>${categories}</body></html>`;
+<p><strong>Read only.</strong> A category is not evidence that a source is safe to remove. Bytes aren't reclaimable disk space. Unknown bytes aren't zero. Age counts from last activity and is context only.</p>
+<p><strong>Already exported</strong> means a Markdown export under <code>%USERPROFILE%\\.copilot\\cce-quarantine\\...\\exports\\</code> records the same Session ID. <strong>Running</strong> means a matching source contains <code>inuse.*.lock</code>. Unknown values show <code>?</code>.</p>${categories}</body></html>`;
 }

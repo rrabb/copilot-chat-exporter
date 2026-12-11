@@ -4,7 +4,8 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import {
-  buildCleanupReview, CLEANUP_LARGE_REVIEW_ONLY_BYTES, cleanupTerminalColor, formatCleanupByteSize, formatCleanupCsv,
+  buildCleanupReview, CLEANUP_LARGE_REVIEW_ONLY_BYTES, cleanupTerminalColor, collectCleanupExportInventory,
+  formatCleanupByteSize, formatCleanupCsv,
   formatCleanupJson, formatCleanupReview,
   firstPromptPrefix, groupCleanupOneShotSources,
 } from '../src/session/cleanup-review.ts';
@@ -155,6 +156,60 @@ test('cleanup review keeps hidden candidates and unknown bytes, including exact 
       code: 'deleted-in-client', text: 'Deleted', evidence: ['chats_v2:entry-42:tombstoned'], confidence: 'recorded',
     }],
   });
+
+  test('cleanup rows collapse title control characters and keep unknown and running facts', async (t) => {
+    const root = path.resolve('temp-tool-output', '261211-wi103', `details-${process.pid}`);
+    const session = path.join(root, 'session-state', 'fixture');
+    await fs.mkdir(session, { recursive: true });
+    await fs.writeFile(path.join(session, 'events.jsonl'), '{}\n');
+    await fs.writeFile(path.join(session, 'inuse.1.lock'), 'active');
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const candidate = row('fixture', { status: 'hidden', reason: 'confirmed-empty' }, {
+      title: 'Question 1:\nExplain\tthis',
+      activityTimestamp: null,
+      createdTimestamp: null,
+      route: 'sdk-folder-scan',
+    });
+    if (candidate.backing.status !== 'verified')
+      throw new Error('fixture');
+    candidate.backing.source.path = path.join(session, 'events.jsonl');
+    const data = new Map([[candidate.occurrenceId, evidence(3)]]);
+    data.get(candidate.occurrenceId)!.responseCount = null;
+    data.get(candidate.occurrenceId)!.toolCallCount = null;
+    const review = buildCleanupReview(
+      selectListingSessions([candidate], { showIgnored: true }, data), {}, data,
+    );
+    const item = review.candidates[0]!;
+    assert.equal(item.title, 'Question 1: Explain this');
+    assert.equal(item.updated, null);
+    assert.equal(item.ageDays, null);
+    assert.equal(item.running, true);
+    const terminal = formatCleanupReview(review, 'confirmed-empty', { terminalWidth: 140 });
+    const tableLines = terminal.split('\n');
+    const header = tableLines.find((line) => line.startsWith('# | LAST'))!;
+    const separator = tableLines.find((line) => line.startsWith('─'))!;
+    const dataRow = tableLines.find((line) => /^1 \|/u.test(line))!;
+    assert.deepEqual([...header].flatMap((_, index) => header[index] === '|' ? [index] : []),
+      [...separator].flatMap((_, index) => separator[index] === '┼' ? [index] : []));
+    assert.equal(header.indexOf('|'), dataRow.indexOf('|'));
+    assert.match(terminal, /Question 1: Explain this/u);
+    assert.doesNotMatch(terminal, /Question 1:\nExplain/u);
+    assert.match(terminal, /last-activity|LAST/u);
+    assert.match(terminal, /responses=\?; tools=\?/u);
+    assert.match(formatCleanupJson(review), /"ageDays": null/u);
+  });
+
+  test('cleanup export inventory only recognizes exports with the same Session ID', async (t) => {
+    const root = path.resolve('temp-tool-output', '261211-wi103', `exports-${process.pid}`);
+    const exports = path.join(root, '261211-1500', 'exports', 'cleanup-fixture');
+    await fs.mkdir(exports, { recursive: true });
+    await fs.writeFile(path.join(exports, 'chat.md'), '- **Session ID:** `fixture-id`\n');
+    await fs.writeFile(path.join(root, 'notes.md'), '- **Session ID:** `outside-id`\n');
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const inventory = await collectCleanupExportInventory(root);
+    assert.ok(inventory.sessionIds.has('fixture-id'));
+    assert.ok(!inventory.sessionIds.has('outside-id'));
+  });
   const boundary = row('boundary', { status: 'hidden', reason: 'new-chat-unknown' });
   const below = row('below', { status: 'hidden', reason: 'confirmed-empty' });
   const data = new Map([
@@ -223,6 +278,41 @@ test('default terminal review is a summary and category drill-in prints only cat
   assert.match(detail, /Chat one/u);
   assert.doesNotMatch(detail, /Chat two/u);
   assert.match(detail, /1.5kb/u);
+});
+
+test('cleanup next step skips recent and running rows and formats created locally', () => {
+  const now = Date.UTC(2026, 11, 11, 15);
+  const recent = row('recent', { status: 'hidden', reason: 'confirmed-empty' }, {
+    activityTimestamp: now - 3_600_000,
+    createdTimestamp: Date.UTC(2026, 11, 9, 16, 7),
+  });
+  const safe = row('safe', { status: 'hidden', reason: 'confirmed-empty' }, {
+    activityTimestamp: now - 10 * 86_400_000,
+    createdTimestamp: Date.UTC(2026, 10, 30, 8, 5),
+  });
+  const data = new Map([
+    [recent.occurrenceId, evidence(10)],
+    [safe.occurrenceId, evidence(10)],
+  ]);
+  const review = buildCleanupReview(
+    selectListingSessions([recent, safe], { showIgnored: true }, data), {}, data, [], now,
+  );
+  review.candidates[0]!.running = false;
+  review.candidates[1]!.running = false;
+  const detail = formatCleanupReview(review, 'confirmed-empty');
+  const created = new Date(review.candidates[0]!.created!);
+  const two = (value: number) => String(value).padStart(2, '0');
+  const localCreated = `${two(created.getFullYear() % 100)}${two(created.getMonth() + 1)}${two(created.getDate())}-${two(created.getHours())}${two(created.getMinutes())}`;
+  assert.match(detail, new RegExp(`created=${localCreated}`, 'u'));
+  assert.doesNotMatch(detail, /created=\d{4}-\d{2}-\d{2}T/u);
+  assert.match(detail, /--only 2/u);
+  review.candidates.forEach((candidate) => {
+    candidate.recent = true;
+    candidate.running = false;
+  });
+  const guarded = formatCleanupReview(review, 'confirmed-empty');
+  assert.match(guarded, /All rows are recent or running; review before writing a script\./u);
+  assert.doesNotMatch(guarded, /Write one-row script/u);
 });
 
 test('cleanup summary groups verified files, index-only rows and review-only rows', () => {

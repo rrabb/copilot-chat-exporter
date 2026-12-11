@@ -70,7 +70,7 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 | | `--show-ignored` | Shows all rows hidden by default, including chats tombstoned in the Agent Host V2 catalog. |
 | Cleanup | `--hint <code>` | Repeat the flag or use commas. Codes: `deleted-in-client`, `one-shot-run`, `possible-orphaned-chat`, `workspace-missing`, `forked`, `duplicate-content`. |
 | | `--review-cleanup [category]` | Summarizes all cleanup categories, or lists rows for one category code. It includes hidden and uncatalogued rows. It doesn't delete anything. |
-| | `--write-cleanup-script <file.ps1>` | Writes a PowerShell script for the named review category. The tool itself still only reads chats. |
+| | `--write-cleanup-script <file.ps1>` | Writes a PowerShell script for the named review category. Add repeatable `--only` or `--exclude` with a row number or full selector. |
 | | `--restore <quarantine-folder>` | Recreates `restore.ps1` from that run's `manifest.json`. |
 | Size | `--min-size`, `--max-size` | Plain bytes or `KB`, `MB`, `GB` (all 1024-based, so `1MB` is 1,048,576 bytes). |
 | State | `--exportable`, `--not-exportable` | Whether the tool can export the chat today. |
@@ -104,9 +104,48 @@ The `large-review-only` category uses a 20 MiB threshold and appears as `Large c
 
 Terminal dates use `MMDD` with one header year when all shown rows share a year. Other rows use `YYMMDD`. Terminal sizes use `b`, `kb`, `mb` and `gb` with a 1024 basis. Summary and drill-in tables align numbers, shorten long descriptions and dim every other row on a TTY. The tool writes no ANSI codes when output is piped or `NO_COLOR` is set. JSON and CSV keep raw integer bytes and ISO dates. `--report-dir` keeps every candidate and every category, even when the terminal command names one category.
 
-The age column helps you compare candidates. Age alone is not a cleanup signal. SDK parent rows use the complete `events.jsonl` size. Separate `mainBytes` and `subagentBytes` fields explain the composition. Sub-agent records stay inside the parent log.
+The compact row shows last activity, age, prompts, responses, tool calls, sub-agent count, size and a `RECENT`, `EXPORTED` or `RUNNING` marker. `P/R/T/S` means prompts, responses, tool calls and sub-agents. The detail lines show the full selector, title, creation time, workspace path and existence, response and edit counts, model, full reason, and source composition.
+
+Age counts from last activity, not creation. `RECENT` means activity in the last 7 days. It is a warning, not proof that a chat must stay. `RUNNING` means the cleanup source contains an `inuse.*.lock`, using the same recursive check as the generated script.
+
+`EXPORTED` means a Markdown file below `%USERPROFILE%\.copilot\cce-quarantine\<run>\exports\` records the same Session ID in its `Session ID` metadata. The check reads files only. It does not search exports elsewhere. It proves that a matching export exists, not that the export is complete or current.
+
+Unknown values show `?`, not `0`. JSON uses `null`. A recorded zero is a real zero. SDK parent rows use the complete `events.jsonl` size. Separate `mainBytes` and `subagentBytes` fields explain the composition. Sub-agent records stay inside the parent log.
 
 The command never deletes or modifies chat data. It doesn't follow symlinks. Deletion remains a separate feature.
+
+### Review and remove a chat
+
+Follow this path. The exporter never runs the final cleanup.
+
+1. Review the category:
+
+   ```powershell
+   node src\cli.ts --review-cleanup possible-orphaned-chat --no-html
+   ```
+
+2. Copy the full selector from the row's detail line, or use its row number. Export that chat first:
+
+   ```powershell
+   node src\cli.ts sdk-folder:/<sessionId> temp-tool-output\chat-export.md
+   ```
+
+3. Generate a script for only that row:
+
+   ```powershell
+   node src\cli.ts --review-cleanup possible-orphaned-chat `
+     --write-cleanup-script temp-tool-output\cleanup.ps1 --only 1 --no-html
+   ```
+
+   Repeat `--only` to include several rows. Use repeatable `--exclude` with a selector or row number to remove rows from the category selection. The command errors if a selector or row number isn't in that category.
+
+4. Run the generated script without `-Apply`:
+
+   ```powershell
+   powershell -File temp-tool-output\cleanup.ps1
+   ```
+
+5. Review every action, path, evidence line and exported Markdown file. Add `-Apply` only when you have approved the exact list. The script moves files into quarantine and writes a restore script. It doesn't delete them.
 
 ### Generate a quarantine script
 
@@ -114,7 +153,7 @@ First review a category. Then pass the same category and an output file:
 
 ```powershell
 node src\cli.ts --review-cleanup one-shot-run `
-  --write-cleanup-script temp-tool-output\one-shot-cleanup.ps1
+  --write-cleanup-script temp-tool-output\one-shot-cleanup.ps1 --only 1
 ```
 
 The command writes the script and checks every source path again. It refuses index-only categories and `large-review-only`. Index entries such as `/fix` have no folder to move. Large chats aren't scripted in this version.

@@ -554,6 +554,10 @@ export async function collectListingEvidence (
         session.rawRequests.forEach((request, index) => fields(evidence, request, `request.${index + 1}`));
         session.rawRequests.some(incompleteLocalListingEdits) && evidence.flags.push('incomplete-edit-evidence');
         evidence.titles.push({ source: 'derived.firstPrompt', value: session.defaultTitle });
+        evidence.responseCount = evidence.turns.some((turn) => turn.responsePresent === null)
+          ? null
+          : evidence.turns.filter((turn) => turn.responsePresent === true).length;
+        evidence.toolCallCount = session.turns.reduce((sum, turn) => sum + turn.toolNodes.length, 0);
         evidence.bytes = bytes.length;
         evidence.byteScope = 'Complete Local journal file, including separators; resources shown separately.';
         evidence.errors = session.rawRequests.filter((request) =>
@@ -603,6 +607,12 @@ export async function collectListingEvidence (
         }
         const scoped = eventsInScope(log.events, source.scope);
         const assistant = scoped.filter((event) => event.type === 'assistant.message');
+        const responseEvents = assistant.filter((event) => text(event.data.content) || text(event.data.reasoningText)
+          || (Array.isArray(event.data.toolRequests) && event.data.toolRequests.length > 0));
+        const toolCalls = new Set(scoped.filter((event) => event.type === 'tool.execution_start'
+          && typeof event.data.toolCallId === 'string').map((event) => String(event.data.toolCallId)));
+        evidence.responseCount = responseEvents.length;
+        evidence.toolCallCount = toolCalls.size;
         evidence.models = uniqueModels(assistant.flatMap((event) => text(event.data.model) ? [String(event.data.model)] : []));
         evidence.responsePresent = assistant.some((event) => text(event.data.content) || text(event.data.reasoningText)) ? true
           : assistant.some((event) => typeof event.data.content !== 'string'
@@ -671,6 +681,9 @@ export async function collectListingEvidence (
       evidence.turns.forEach((turn, index) => {
         turn.timestamp !== null && evidence.dates.push({ source: `prompt.${index + 1}.timestamp`, timestamp: turn.timestamp, recordedValue: String(turn.timestamp) });
       });
+      evidence.filesEditedCount = evidence.files.length
+        ? new Set(evidence.files.map((file) => file.file)).size
+        : detail === 'detailed' ? 0 : null;
       evidence.state = 'read';
       if (source.kind === 'local-journal')
         evidence.responsePresent = evidence.turns.some((turn) => turn.responsePresent === true) ? true
