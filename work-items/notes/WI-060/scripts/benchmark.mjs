@@ -8,6 +8,7 @@ import {
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createCopilotAutomationHome } from '../../../../scripts/lib/copilot-automation-home.mjs';
 
 const SCRIPT_DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(SCRIPT_DIRECTORY, '..', '..', '..', '..');
@@ -594,6 +595,7 @@ function parseArgs(argv) {
     mode: 'strict',
     creditCap: DEFAULT_CREDIT_CAP,
     refresh: false,
+    keepSessions: false,
   };
   for (let index = 0; index < argv.length; index++) {
     const argument = argv[index];
@@ -603,6 +605,8 @@ function parseArgs(argv) {
       options.prepare = true;
     else if (argument === '--refresh')
       options.refresh = true;
+    else if (argument === '--keep-sessions')
+      options.keepSessions = true;
     else if (argument === '--mode') {
       options.mode = argv[++index] ?? '';
     }
@@ -911,7 +915,7 @@ function printTable(headings, rows) {
     console.log(`| ${row.join(' | ')} |`);
 }
 
-function checkerCommand(remaining, plan) {
+function checkerCommand(remaining, plan, options) {
   return [
     process.execPath,
     CHECKER_PATH,
@@ -921,6 +925,7 @@ function checkerCommand(remaining, plan) {
     MODEL,
     '--max-ai-credits',
     String(Number(remaining.toFixed(4))),
+    ...(options.keepSessions ? ['--keep-sessions'] : []),
     ...plan.files.map((file) => relativeProjectPath(file.absolutePath)),
   ];
 }
@@ -998,17 +1003,24 @@ async function paidRun(options, corpus) {
       break;
     }
     const remaining = Math.max(MINIMUM_PAID_CAP, options.creditCap - spent);
-    const command = checkerCommand(remaining, plan);
+    const command = checkerCommand(remaining, plan, options);
     const outputPath = path.join(
       runDirectory,
       `invocation-${String(plan.invocation).padStart(2, '0')}-${plan.mode}-${plan.modeInvocation}.txt`,
     );
     const started = performance.now();
-    const result = spawnSync(command[0], command.slice(1), {
-      cwd: PROJECT_ROOT,
-      encoding: 'utf8',
-      maxBuffer: 32 * 1024 * 1024,
-    });
+    const automation = createCopilotAutomationHome({ keepSessions: options.keepSessions });
+    let result;
+    try {
+      result = spawnSync(command[0], command.slice(1), {
+        cwd: PROJECT_ROOT,
+        encoding: 'utf8',
+        env: automation.env,
+        maxBuffer: 32 * 1024 * 1024,
+      });
+    } finally {
+      automation.cleanup();
+    }
     const wallSeconds = (performance.now() - started) / 1_000;
     writeInvocationOutput(outputPath, command, result, wallSeconds);
     let footer = null;

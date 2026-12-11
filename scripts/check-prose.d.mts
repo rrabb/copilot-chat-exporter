@@ -121,6 +121,7 @@ export interface ProseOptions {
   reasoningEffort: string | null;
   /** Spend cap for one --ai run, in credits. Default 10. */
   maxAiCredits: number;
+  keepSessions: boolean;
   stdin: boolean;
   paths: string[];
 }
@@ -232,6 +233,10 @@ interface ReviewRuntime {
   temporaryDirectory?: () => string;
   now?: () => number;
   spawnSync?: (command: string, args: string[], options: Record<string, unknown>) => ProcessResult;
+  env?: NodeJS.ProcessEnv;
+  automationHomeRoot?: string;
+  authenticationHome?: string;
+  copyAuthentication?: boolean;
   styleFiles?: StyleFiles;
 }
 

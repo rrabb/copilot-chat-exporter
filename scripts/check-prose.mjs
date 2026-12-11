@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:f
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createCopilotAutomationHome } from './lib/copilot-automation-home.mjs';
 
 const PROJECT_NAME = 'copilot-chat-exporter';
 // The core file owns the word tables and wins on conflict. The AI review also reads the reference.
@@ -427,6 +428,7 @@ export function parseArgs(argv) {
     modelSelection: null,
     reasoningEffort: null,
     maxAiCredits: AI_DEFAULT_MAX_CREDITS,
+    keepSessions: false,
     stdin: false,
     paths: [],
   };
@@ -456,6 +458,8 @@ export function parseArgs(argv) {
       options.reasoningEffort = argv[++index];
     else if (argument === '--max-ai-credits')
       options.maxAiCredits = Number(argv[++index]);
+    else if (argument === '--keep-sessions')
+      options.keepSessions = true;
     else if (argument === '--stdin')
       options.stdin = true;
     else if (argument.startsWith('--'))
@@ -467,7 +471,7 @@ export function parseArgs(argv) {
   if (!hasInput || !options.model || !Number.isInteger(options.maxWords) || options.maxWords < 1
     || (options.reasoningEffort !== null && !options.reasoningEffort)
     || !Number.isFinite(options.maxAiCredits) || options.maxAiCredits <= 0)
-    throw new Error('Usage: node scripts/check-prose.mjs [--all] [--fail] [--max-words N] [--ai [--model NAME] [--reasoning-effort LEVEL] [--max-ai-credits N]] <file-or-folder...>\n       node scripts/check-prose.mjs --stdin [--fail] [--ai] [--model NAME] [--reasoning-effort LEVEL] [--max-ai-credits N]');
+    throw new Error('Usage: node scripts/check-prose.mjs [--all] [--fail] [--max-words N] [--ai [--keep-sessions] [--model NAME] [--reasoning-effort LEVEL] [--max-ai-credits N]] <file-or-folder...>\n       node scripts/check-prose.mjs --stdin [--fail] [--ai] [--keep-sessions] [--model NAME] [--reasoning-effort LEVEL] [--max-ai-credits N]');
   return options;
 }
 
@@ -1099,15 +1103,15 @@ function mergeUsage(target, usage) {
     target.models.add(model);
 }
 
-function cliVersion(command, runner) {
-  const result = runner(command, ['--version'], { encoding: 'utf8', timeout: 30_000 });
+function cliVersion(command, runner, env) {
+  const result = runner(command, ['--version'], { encoding: 'utf8', timeout: 30_000, env });
   if (result.error || result.status !== 0)
     return 'not reported';
   const match = result.stdout.match(/\b\d+\.\d+\.\d+\b/u);
   return match?.[0] ?? (result.stdout.trim() || 'not reported');
 }
 
-export function reviewWithModel(sources, options, runtime = {}) {
+function reviewWithModelInHome(sources, options, runtime, copilotEnv) {
   const runner = runtime.spawnSync ?? spawnSync;
   const now = runtime.now ?? Date.now;
   const temporary = runtime.temporaryDirectory ?? os.tmpdir;
@@ -1125,7 +1129,7 @@ export function reviewWithModel(sources, options, runtime = {}) {
     requestedModel: options.requestedModel ?? options.model,
     modelSelection: options.modelSelection ?? null,
     reasoning: options.reasoningEffort ?? 'default',
-    cliVersion: cliVersion(command, runner),
+    cliVersion: cliVersion(command, runner, copilotEnv),
     promptTokenBudget: aiPromptTokenBudget(options.model),
     charsPerToken: { start: AI_CHARS_PER_TOKEN, final: AI_CHARS_PER_TOKEN },
     promptBytes: 0,
@@ -1172,6 +1176,7 @@ export function reviewWithModel(sources, options, runtime = {}) {
       '--available-tools', '',
       '--disable-builtin-mcps',
       '--no-ask-user',
+      '--sync-session=off',
       '--usage-output-file', usageFile,
       ...(options.reasoningEffort ? ['--reasoning-effort', options.reasoningEffort] : []),
       '-s',
@@ -1181,6 +1186,7 @@ export function reviewWithModel(sources, options, runtime = {}) {
         input: prompt,
         encoding: 'utf8',
         timeout: AI_TIMEOUT_MS,
+        env: copilotEnv,
       });
       if (result.error || result.status !== 0)
         return { error: result.stderr?.trim() || result.error?.message || `copilot exited with ${result.status}` };
@@ -1248,6 +1254,21 @@ export function reviewWithModel(sources, options, runtime = {}) {
     usage: { ...usage, models: [...usage.models] },
     metadata: { ...metadata, wallMs: now() - start },
   };
+}
+
+export function reviewWithModel(sources, options, runtime = {}) {
+  const automation = createCopilotAutomationHome({
+    env: runtime.env ?? process.env,
+    keepSessions: options.keepSessions,
+    root: runtime.automationHomeRoot,
+    authHome: runtime.authenticationHome,
+    copyAuthentication: runtime.copyAuthentication ?? !runtime.spawnSync,
+  });
+  try {
+    return reviewWithModelInHome(sources, options, runtime, automation.env);
+  } finally {
+    automation.cleanup();
+  }
 }
 
 function shortBytes(bytes) {
