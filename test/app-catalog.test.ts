@@ -175,6 +175,27 @@ test('direct Copilot app backings reuse persistent listing summaries', async (co
   })));
 });
 
+test('direct Copilot app backings expose recorded sub-agent scopes', async (context) => {
+  const { userDataRoot, home } = await fixture(context);
+  const file = path.join(home, 'session-state', IDS.chat, 'events.jsonl');
+  await fs.appendFile(file, `\n${[
+    {
+      id: 'delegate', type: 'tool.execution_start',
+      data: { toolCallId: 'delegate-call', toolName: 'task', arguments: { prompt: 'Delegate work', mode: 'background' } },
+    },
+    {
+      id: 'binding', type: 'subagent.started', agentId: 'app-child',
+      data: { toolCallId: 'delegate-call', agentDisplayName: 'App child' },
+    },
+  ].map((event) => JSON.stringify(event)).join('\n')}`);
+  const result = await discoverCopilotAppCatalog(userDataRoot, [], { copilotHome: home });
+  const children = result.occurrences.filter((row) => row.backing.status === 'verified'
+    && row.backing.source.kind === 'sdk-events' && row.backing.source.scope.kind === 'subagent');
+  assert.equal(children.length, 1);
+  assert.equal(children[0]?.promptCount, 1);
+  assert.equal(children[0]?.sessionId, `copilot-app:/${IDS.chat}#subagent/delegate-call`);
+});
+
 
 test('Copilot app export identity refuses workspace metadata for another session', async (context) => {
   const { userDataRoot, home } = await fixture(context);

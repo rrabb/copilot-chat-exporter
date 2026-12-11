@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { readFirstLine } from './locate.ts';
 import { occurrenceId } from './occurrence.ts';
 import { validStorageId } from './provider-identity.ts';
-import { createProviderSourceResolver } from './provider-sources.ts';
+import { appendSdkFamilyOccurrences, createProviderSourceResolver } from './provider-sources.ts';
 import type { ProviderResolverOptions } from './provider-sources.ts';
 import type {
   InventoryDiagnostic, ListingCleanupHint, SdkFolderMetadata, SessionClient, SessionOccurrence,
@@ -376,6 +376,7 @@ export async function discoverUncataloguedSdkFolders (
     let firstPrompt: string | null = null;
     let lastPrompt: string | null = null;
     let confirmedEmpty = false;
+    let scanned: Awaited<ReturnType<typeof resolver.readFolder>> | null = null;
     try {
       if (options.identityOnly) {
         const raw: unknown = JSON.parse(await readFirstLine(eventFile));
@@ -384,7 +385,7 @@ export async function discoverUncataloguedSdkFolders (
           throw new Error('SDK session.start identity/version does not match the folder.');
         producer = typeof raw.data.producer === 'string' ? raw.data.producer : null;
       } else {
-        let scanned = await resolver.readFolderCompact(entry.name);
+        scanned = await resolver.readFolderCompact(entry.name);
         if (!workspace.metadata.name && !scanned.listingPrompts.has(''))
           scanned = await resolver.readFolder(entry.name);
         sha256 = scanned.sha256;
@@ -448,6 +449,24 @@ export async function discoverUncataloguedSdkFolders (
     else if (confirmedEmpty && !hasRecordedVscodeClient(workspace.metadata))
       row.visibility = { status: 'hidden', reason: 'confirmed-empty' };
     occurrences.push(row);
+    if (scanned && row.backing.status === 'verified' && row.backing.source.kind === 'sdk-events') {
+      const source = row.backing.source;
+      source.scopeWarnings.push(...scanned.childProblems.map((problem) =>
+        `${problem.reason} Affected child remains unresolved; main scope is independently verified.`));
+      row.diagnostics.push(...source.scopeWarnings.map((description) => ({
+        path: source.path, category: 'ambiguous' as const, description,
+      })));
+      appendSdkFamilyOccurrences(occurrences, row, {
+        source,
+        children: scanned.scopes.map((scope) => ({ ...source, scope })),
+        childParents: scanned.childParents,
+        childActivity: scanned.activity,
+        childCreated: scanned.created,
+        childPromptCounts: scanned.promptCounts,
+        listingPrompts: scanned.listingPrompts,
+        childProblems: scanned.childProblems,
+      });
+    }
     summary.uncataloguedFolders += 1;
     if (isUncataloguedOneShot(row)) {
       summary.uncataloguedOneShotRuns += 1;

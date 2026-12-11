@@ -263,7 +263,7 @@ export function sdkListingTurns (all: readonly SdkEvent[], source: SdkEventSourc
     const parentToolCallId = source.scope.parentToolCallId;
     const calls = all.filter((event) => event.type === 'tool.execution_start' && event.data.toolCallId === parentToolCallId);
     const args = calls.length === 1 && isRecord(calls[0].data.arguments) ? calls[0].data.arguments : {};
-    const task = text(args.prompt) ?? text(args.task);
+    const task = text(args.prompt) ?? text(args.task) ?? text(args.description);
     if (task && result[0]?.prompt.trim() === task.trim())
       result[0].role = 'delegated';
     else if (task) {
@@ -307,7 +307,7 @@ function sdkListingCoreTurns (all: readonly SdkEvent[], source: SdkEventSource):
     const calls = all.filter((event) => event.type === 'tool.execution_start'
       && event.data.toolCallId === child.parentToolCallId);
     const args = calls.length === 1 && isRecord(calls[0].data.arguments) ? calls[0].data.arguments : {};
-    const task = text(args.prompt) ?? text(args.task);
+    const task = text(args.prompt) ?? text(args.task) ?? text(args.description);
     if (task && turns[0]?.prompt.trim() === task.trim())
       turns[0].role = 'delegated';
     else if (task)
@@ -381,7 +381,7 @@ async function cachedCoreEvidence (evidence: ListingEvidence, occurrence: Sessio
   const source = occurrence.backing.status === 'verified' ? occurrence.backing.source : null;
   if (!source)
     return false;
-  const lookup = await cache.lookup(source.path, source.kind === 'local-journal' ? 101 : 102);
+  const lookup = await cache.lookup(source.path, source.kind === 'local-journal' ? 101 : 103);
   if (lookup.mode !== 'hit')
     return false;
   const first = occurrence.listingPrompts?.first?.value ?? '';
@@ -509,7 +509,7 @@ export async function collectListingEvidence (
           continue;
         }
       } catch {
-        options.listingCache.delete(source.path, source.kind === 'local-journal' ? 101 : 102);
+        options.listingCache.delete(source.path, source.kind === 'local-journal' ? 101 : 103);
       }
     }
     try {
@@ -624,12 +624,14 @@ export async function collectListingEvidence (
           && evidence.flags.push('delegated-task-unavailable');
         const scopedBytes = scoped.reduce((sum, event) => sum + Buffer.byteLength(event.recordedLine, 'utf8'), 0);
         if (source.scope.kind === 'main') {
-          const childScopes = log.events.filter((event) => event.agentId !== undefined);
-          const subagentBytes = childScopes.reduce((sum, event) => sum + Buffer.byteLength(event.recordedLine, 'utf8'), 0);
+          const childScopeResult = childScopes(log.events);
+          const childAgents = new Set(childScopeResult.scopes.map((scope) => scope.agentId));
+          const childEvents = log.events.filter((event) => event.agentId && childAgents.has(event.agentId));
+          const subagentBytes = childEvents.reduce((sum, event) => sum + Buffer.byteLength(event.recordedLine, 'utf8'), 0);
           evidence.bytes = cached.size;
           evidence.mainBytes = cached.size - subagentBytes;
           evidence.subagentBytes = subagentBytes;
-          evidence.subagentScopes = new Set(childScopes.flatMap((event) => event.agentId ? [event.agentId] : [])).size;
+          evidence.subagentScopes = childScopeResult.scopes.length;
           evidence.byteScope = 'Whole SDK event log. Main and separator bytes are separated from scoped sub-agent record text.';
         } else {
           evidence.bytes = scopedBytes;

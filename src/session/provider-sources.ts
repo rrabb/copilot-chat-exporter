@@ -364,13 +364,110 @@ export interface ResolvedProviderSource {
   workspaceDiagnostics: InventoryDiagnostic[];
 }
 
+type ResolvedSdkFamily = Pick<ResolvedProviderSource,
+  'source' | 'children' | 'childParents' | 'childActivity' | 'childCreated'
+  | 'childPromptCounts' | 'listingPrompts' | 'childProblems'>;
+
+export function appendSdkFamilyOccurrences (
+  occurrences: SessionOccurrence[],
+  row: SessionOccurrence,
+  resolved: ResolvedSdkFamily,
+): void {
+  if (resolved.source.scope.kind !== 'main')
+    return;
+  const family = new Map<string, SessionOccurrence>();
+  for (const source of resolved.children) {
+    if (source.scope.kind !== 'subagent')
+      continue;
+    const scope = source.scope;
+    let child = occurrences.find((candidate) => candidate.provenance.workspaceStoragePath === row.provenance.workspaceStoragePath
+      && candidate.backing.status === 'verified' && candidate.backing.source.kind === 'sdk-events'
+      && candidate.backing.source.sessionId === source.sessionId && candidate.backing.source.chatIdentity === source.chatIdentity
+      && candidate.backing.source.scope.kind === 'subagent' && candidate.backing.source.scope.agentId === scope.agentId);
+    if (!child) {
+      const parentSelector = row.selector ?? row.sessionId;
+      const key = `${parentSelector}#subagent/${encodeURIComponent(scope.parentToolCallId)}`;
+      child = {
+        occurrenceId: occurrenceId(row.provenance, key),
+        provider: row.provider, sessionId: key, selector: key,
+        title: `Subagent ${scope.agentId}`, titleSource: 'fallback',
+        activityTimestamp: resolved.childActivity.get(scope.agentId) ?? null,
+        activitySource: resolved.childActivity.get(scope.agentId) == null ? 'unknown' : 'events',
+        createdTimestamp: resolved.childCreated.get(scope.agentId) ?? null,
+        promptCount: resolved.childPromptCounts.get(scope.agentId) ?? null,
+        listingPrompts: (() => {
+          const prompts = resolved.listingPrompts.get(scope.agentId);
+          return prompts ? {
+            first: prompts.first ? { value: prompts.first, source: `${source.path}:events.user.message`, confidence: 'recorded' as const } : null,
+            last: prompts.last ? { value: prompts.last, source: `${source.path}:events.user.message`, confidence: 'recorded' as const } : null,
+          } : undefined;
+        })(),
+        provenance: { ...row.provenance, indexKey: undefined },
+        backing: { status: 'verified', source },
+        route: 'derived-event-child',
+        visibility: { status: 'included' },
+        diagnostics: resolved.childPromptCounts.get(scope.agentId) === null ? [{
+          path: source.path, category: 'invalid-data',
+          description: 'Subagent prompt count is unknown because a recorded user message is malformed.',
+        }] : [],
+      };
+      occurrences.push(child);
+    }
+    family.set(scope.agentId, child);
+  }
+  for (const [agent, child] of family) {
+    const parent = resolved.childParents.get(agent);
+    const seen = new Set<string>([agent]);
+    let ancestor = parent;
+    while (typeof ancestor === 'string' && !seen.has(ancestor)) {
+      seen.add(ancestor);
+      ancestor = resolved.childParents.get(ancestor);
+    }
+    const cycle = typeof ancestor === 'string' && seen.has(ancestor);
+    if (parent !== undefined && !cycle) {
+      const parentRow = parent === null ? row : family.get(parent);
+      if (parentRow) {
+        child.parentOccurrenceId = parentRow.occurrenceId;
+        child.parentId = parentRow.sessionId;
+      }
+    } else {
+      child.parentId = null;
+      child.diagnostics.push({
+        path: resolved.source.path, category: 'source-unavailable',
+        description: cycle ? 'Child scope is verified, but persisted parent relationships form a cycle; parent link omitted.'
+          : 'Child scope is verified, but its immediate parent relationship has no unique persisted tool.execution_start evidence.',
+      });
+    }
+  }
+  for (const problem of resolved.childProblems) {
+    if (!problem.toolCallId)
+      continue;
+    const parentSelector = row.selector ?? row.sessionId;
+    const key = `${parentSelector}#subagent/${encodeURIComponent(problem.toolCallId)}`;
+    const existing = occurrences.find((candidate) => candidate.sessionId === key
+      && candidate.provenance.workspaceStoragePath === row.provenance.workspaceStoragePath);
+    if (existing)
+      continue;
+    occurrences.push({
+      occurrenceId: occurrenceId(row.provenance, key),
+      provider: row.provider, sessionId: key, title: 'Ambiguous subagent', titleSource: 'fallback',
+      activityTimestamp: null, activitySource: 'unknown',
+      createdTimestamp: null, promptCount: null,
+      provenance: { ...row.provenance, indexKey: undefined },
+      backing: { status: 'unresolved', reason: problem.reason },
+      visibility: { status: 'hidden', reason: 'ambiguous' },
+      diagnostics: [{ path: resolved.source.path, category: 'ambiguous', description: problem.reason }],
+    });
+  }
+}
+
 /** Cache only scope/integrity metadata, not private conversation bodies across backing reads. */
 export function createProviderSourceResolver (options: ProviderResolverOptions = {}) {
   const homeArgument = options.copilotHome ?? (process.env.COPILOT_HOME || path.join(os.homedir(), '.copilot'));
   if (!homeArgument.trim())
     throw new Error('copilotHome requires a nonempty directory path.');
   const home = path.resolve(homeArgument);
-  const listingCacheVersion = 102;
+  const listingCacheVersion = 103;
   const logs = new Map<string, Promise<{
     sha256: string; producer: string | null; scopes: VerifiedChildScope[];
     activity: Map<string, number | null>;
@@ -469,7 +566,6 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
             && event.data.content.trim().length > 0).length;
           const count = hasUnknownSource || hasUnknownContent ? null
             : recordedPrompts + (scope.kind === 'subagent' ? 1 : 0);
-          promptCounts.set(scopeId, count);
           const promptEvents = (scope.kind === 'subagent' ? userMessages : userPromptEvents)
             .filter((event) => typeof event.data.content === 'string' && event.data.content.trim());
           const promptValues = promptEvents.map((event) => String(event.data.content).trim());
@@ -482,11 +578,13 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
               taskEvent = calls[0];
               const args = calls[0].data.arguments;
               task = typeof args.prompt === 'string' && args.prompt.trim() ? args.prompt.trim()
-                : typeof args.task === 'string' && args.task.trim() ? args.task.trim() : null;
+                : typeof args.task === 'string' && args.task.trim() ? args.task.trim()
+                  : typeof args.description === 'string' && args.description.trim() ? args.description.trim() : null;
             }
             if (task && promptValues[0]?.trim() !== task)
               promptValues.unshift(task);
           }
+          promptCounts.set(scopeId, count);
           listingPrompts.set(scopeId, { first: promptValues[0] ?? null, last: promptValues.at(-1) ?? null });
           if (scope.kind === 'subagent') {
             const starts = read.events.filter((event) => event.type === 'subagent.started'
@@ -694,7 +792,12 @@ export function createProviderSourceResolver (options: ProviderResolverOptions =
       promptCounts: new Map(cached.scopes.map((scope) => [scope.id, scope.promptCount])),
       listingPrompts: new Map<string, { first: string | null; last: string | null }>(),
       confirmedEmpty: new Map(cached.scopes.map((scope) => [scope.id, scope.confirmedEmpty])),
-      childParents: new Map(cached.childParents), childProblems: [] as ChildScopeProblem[],
+      childParents: new Map(cached.childParents), childProblems: cached.childProblems.map((problem) => ({
+        ...(problem.toolCallId ? { toolCallId: problem.toolCallId } : {}),
+        reason: problem.code === 'missing-tool-id'
+          ? 'Subagent start lacks a persisted tool-call identity.'
+          : 'Subagent tool-call/agent mapping is ambiguous or incomplete.',
+      })),
       size: current.size, mtimeMs: current.mtimeMs,
     };
   }
@@ -803,89 +906,7 @@ export async function resolveProviderOccurrences (occurrences: SessionOccurrence
     }
   }
   for (const { row, resolved } of families) {
-    if (resolved.source.scope.kind !== 'main')
-      continue;
-    const family = new Map<string, SessionOccurrence>();
-    for (const source of resolved.children) {
-      if (source.scope.kind !== 'subagent')
-        continue;
-      const scope = source.scope;
-      let child = occurrences.find((candidate) => candidate.provenance.workspaceStoragePath === row.provenance.workspaceStoragePath
-        && candidate.backing.status === 'verified' && candidate.backing.source.kind === 'sdk-events'
-        && candidate.backing.source.sessionId === source.sessionId && candidate.backing.source.chatIdentity === source.chatIdentity
-        && candidate.backing.source.scope.kind === 'subagent' && candidate.backing.source.scope.agentId === scope.agentId);
-      if (!child) {
-        const key = `${row.sessionId}#subagent/${encodeURIComponent(scope.parentToolCallId)}`;
-        child = {
-          occurrenceId: occurrenceId(row.provenance, key),
-          provider: row.provider, sessionId: key, title: `Subagent ${scope.agentId}`, titleSource: 'fallback',
-          activityTimestamp: resolved.childActivity.get(scope.agentId) ?? null,
-          activitySource: resolved.childActivity.get(scope.agentId) == null ? 'unknown' : 'events',
-          createdTimestamp: resolved.childCreated.get(scope.agentId) ?? null,
-          promptCount: resolved.childPromptCounts.get(scope.agentId) ?? null,
-          listingPrompts: (() => {
-            const prompts = resolved.listingPrompts.get(scope.agentId);
-            return prompts ? {
-              first: prompts.first ? { value: prompts.first, source: `${source.path}:events.user.message`, confidence: 'recorded' as const } : null,
-              last: prompts.last ? { value: prompts.last, source: `${source.path}:events.user.message`, confidence: 'recorded' as const } : null,
-            } : undefined;
-          })(),
-          provenance: { ...row.provenance, indexKey: undefined },
-          backing: { status: 'verified', source },
-          route: 'derived-event-child',
-          visibility: { status: 'included' },
-          diagnostics: resolved.childPromptCounts.get(scope.agentId) === null ? [{
-            path: source.path, category: 'invalid-data',
-            description: 'Subagent prompt count is unknown because a recorded user message is malformed.',
-          }] : [],
-        };
-        occurrences.push(child);
-      }
-      family.set(scope.agentId, child);
-    }
-    for (const [agent, child] of family) {
-      const parent = resolved.childParents.get(agent);
-      const seen = new Set<string>([agent]);
-      let ancestor = parent;
-      while (typeof ancestor === 'string' && !seen.has(ancestor)) {
-        seen.add(ancestor);
-        ancestor = resolved.childParents.get(ancestor);
-      }
-      const cycle = typeof ancestor === 'string' && seen.has(ancestor);
-      if (parent !== undefined && !cycle) {
-        const parentRow = parent === null ? row : family.get(parent);
-        if (parentRow) {
-          child.parentOccurrenceId = parentRow.occurrenceId;
-          child.parentId = parentRow.sessionId;
-        }
-      } else {
-        child.parentId = null;
-        child.diagnostics.push({
-          path: resolved.source.path, category: 'source-unavailable',
-          description: cycle ? 'Child scope is verified, but persisted parent relationships form a cycle; parent link omitted.'
-            : 'Child scope is verified, but its immediate parent relationship has no unique persisted tool.execution_start evidence.',
-        });
-      }
-    }
-    for (const problem of resolved.childProblems) {
-      if (!problem.toolCallId)
-        continue;
-      const key = `${row.sessionId}#subagent/${encodeURIComponent(problem.toolCallId)}`;
-      const existing = occurrences.find((candidate) => candidate.sessionId === key
-        && candidate.provenance.workspaceStoragePath === row.provenance.workspaceStoragePath);
-      if (existing)
-        continue;
-      occurrences.push({
-        occurrenceId: occurrenceId(row.provenance, key),
-        provider: row.provider, sessionId: key, title: 'Ambiguous subagent', titleSource: 'fallback',
-        activityTimestamp: null, activitySource: 'unknown',
-        createdTimestamp: null, promptCount: null,
-        provenance: { ...row.provenance, indexKey: undefined },
-        backing: { status: 'unresolved', reason: problem.reason },
-        visibility: { status: 'hidden', reason: 'ambiguous' },
-        diagnostics: [{ path: resolved.source.path, category: 'ambiguous', description: problem.reason }],
-      });
-    }
+    appendSdkFamilyOccurrences(occurrences, row, resolved);
   }
   setSdkExportSelectors(occurrences);
   for (const row of occurrences) {

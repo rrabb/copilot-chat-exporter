@@ -254,7 +254,7 @@ The first expanded section lists each distinct title value once, with every stor
 
 - Targets outside the inventory, or not uniquely identified, are labeled that way instead of linked. The tree stops at 32 levels or a cycle.
 - Hints are never used for grouping, export selection or deletion advice.
-- A sub-agent is an ordinary conversation card typed `↳ Sub-agent`. Its parent carries `↳ N subagents`. A child shares its parent's SDK backing, so its Why/source says `Shared parent backing · scoped child` and its bytes are the scoped slice, not a separate file. Child project and fallback title come from the recorded parent, and its header ID is the exact `agentID`.
+- A sub-agent is an ordinary conversation card typed `↳ Sub-agent`. Its parent carries the total `↳ N subagents` rendered within that export, including nested children. A child shares its parent's SDK backing, so its Why/source says `Shared parent backing · scoped child` and its bytes are the scoped slice, not a separate file. Child project and fallback title come from the recorded parent, and its header ID is the exact `agentID`.
 
 ### Ignored sessions
 
@@ -425,7 +425,7 @@ This section is the checklist for another engineer or AI to rebuild the detailed
 | Chip / element | Shown when | Text and tooltip |
 | --- | --- | --- |
 | Type | Always | Icon and label from `detailedTypeOf`; type color class |
-| Subagent count | Recorded immediate children exist | `↳ N subagents` |
+| Subagent count | Recorded children exist in the selected export | `↳ N subagents` |
 | Fork / forked | Persisted fork metadata | `🌿 N forks`, `🌿 Forked` |
 | Workspace references | More than one distinct workspace storage folder | `N w/s refs · 1 conv`, bold magenta text and border |
 | Likely fork / copy | Content-based hint exists | `⑂? Likely fork` or `⑂? Likely copy`, never used for grouping |

@@ -4,25 +4,27 @@ import path from 'node:path';
 import test from 'node:test';
 import { formatSessionListing } from '../src/session/console-listing.ts';
 import { formatDetailedSessionListingHtml } from '../src/session/detailed-listing.ts';
+import { collectListingEvidence } from '../src/session/listing-evidence.ts';
 import { formatListingCsv, formatListingJson } from '../src/session/listing-output.ts';
 import { selectListingSessions } from '../src/session/listing-selection.ts';
 import { applyCleanupHints, discoverUncataloguedSdkFolders } from '../src/session/sdk-folder-discovery.ts';
 import type { SessionOccurrence } from '../src/session/sources.ts';
 import { setSessionSourceFields } from '../src/session/session-source-metadata.ts';
 import { inspectSdkSelection } from '../src/session/sdk-export.ts';
+import { buildChatInfo } from '../src/session/chat-info.ts';
 
 const ROOT = path.resolve('temp-tool-output', '261209-wi094');
 const start = (id: string) => ({
   type: 'session.start', timestamp: '2026-12-09T20:00:00.000Z',
   data: { sessionId: id, version: 1, producer: 'fixture' },
 });
-async function folder (home: string, id: string, prompts: number, yaml = ''): Promise<string> {
+async function folder (home: string, id: string, prompts: number, yaml = '', extra: unknown[] = []): Promise<string> {
   const directory = path.join(home, 'session-state', id);
   await fs.mkdir(directory, { recursive: true });
   const events = [start(id), ...Array.from({ length: prompts }, (_, index) => ({
     type: 'user.message', timestamp: `2026-12-09T20:00:${String(index + 1).padStart(2, '0')}.000Z`,
     data: { content: `Prompt ${index + 1}`, source: 'user' },
-  }))];
+  })), ...extra];
   await fs.writeFile(path.join(directory, 'events.jsonl'), `${events.map((event) => JSON.stringify(event)).join('\n')}\n`);
   if (yaml)
     await fs.writeFile(path.join(directory, 'workspace.yaml'), yaml);
@@ -120,6 +122,122 @@ test('folder scan rejects malformed identity and keeps client and cleanup eviden
     && item.description.includes('different created-client')));
   assert.ok(discovered.diagnostics.some((item) => item.path === eventPath
     && item.description.includes('does not match')));
+});
+
+test('uncatalogued SDK folders expose background sub-agents in every listing view', async (t) => {
+  const { root, home } = await fixtureRoot('background-subagents');
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const id = '88888888-8888-4888-8888-888888888888';
+  const agents = [
+    { agentId: 'background-one', callId: 'call-one', mode: 'background', task: 'Inspect source A' },
+    { agentId: 'background-two', callId: 'call-two', mode: 'background', task: 'Inspect source B' },
+    { agentId: 'background-three', callId: 'call-three', mode: 'background', task: 'Inspect source C' },
+  ];
+  const events: unknown[] = agents.flatMap((agent) => [
+    {
+      id: `${agent.callId}-start`, type: 'tool.execution_start', timestamp: '2026-12-09T20:00:01.000Z',
+      data: {
+        toolCallId: agent.callId, toolName: 'task',
+        arguments: { prompt: agent.task, mode: agent.mode, description: agent.task },
+      },
+    },
+    {
+      id: `${agent.callId}-configured`, type: 'subagent.configured', timestamp: '2026-12-09T20:00:02.000Z',
+      agentId: agent.agentId, data: { toolCallId: agent.callId },
+    },
+    {
+      id: `${agent.callId}-bound`, type: 'subagent.started', timestamp: '2026-12-09T20:00:03.000Z',
+      agentId: agent.agentId, data: { toolCallId: agent.callId, agentDisplayName: agent.task },
+    },
+    {
+      id: `${agent.callId}-complete`, type: 'subagent.completed', timestamp: '2026-12-09T20:00:04.000Z',
+      agentId: agent.agentId, data: { toolCallId: agent.callId },
+    },
+  ]);
+  events.push({
+    id: 'background-one-prompt', type: 'user.message', timestamp: '2026-12-09T20:00:03.500Z',
+    agentId: 'background-one', data: { content: 'Inspect source A', source: 'agent' },
+  });
+  await folder(home, id, 1, `id: ${id}\nname: Background fixture\nclient_name: vscode-agent-host\n`, events);
+
+  const discovered = await discoverUncataloguedSdkFolders('C:\\fixture', [], { copilotHome: home });
+  discovered.occurrences.forEach(setSessionSourceFields);
+  const children = discovered.occurrences.filter((row) => row.backing.status === 'verified'
+    && row.backing.source.kind === 'sdk-events' && row.backing.source.scope.kind === 'subagent');
+  assert.equal(children.length, 3);
+  assert.deepEqual(children.map((child) => child.promptCount), [1, 1, 1]);
+  assert.ok(children.every((child) => child.sessionId.startsWith(`sdk-folder:/${id}#subagent/`)));
+  assert.ok(children.every((child) => child.parentId === id));
+
+  const compact = formatSessionListing(discovered.occurrences, { terminalWidth: 200 });
+  assert.match(compact, /3 sub-agent chats not shown/u);
+  assert.match(compact, /\(\+3 sub\)/u);
+  const selection = selectListingSessions(discovered.occurrences, { subagents: true });
+  const json = JSON.parse(formatListingJson(selection, { subagents: true }));
+  assert.equal(json.scope.counts.childConversations, 3);
+  assert.equal(json.conversations.filter((item: { selector: string }) => item.selector.includes('#subagent/')).length, 3);
+  const html = formatDetailedSessionListingHtml(discovered.occurrences, new Map(), { subagents: false });
+  assert.match(html, /Recorded child conversations included in this export.*3 subagents/u);
+  assert.match(html, /🌳 Family \/ relationships/u);
+  assert.doesNotMatch(html, /Family \/ relationships.*none recorded/us);
+
+  const parent = discovered.occurrences.find((row) => row.sessionId === id)!;
+  const inventory = { userDataRoot: 'C:\\fixture', occurrences: discovered.occurrences, diagnostics: discovered.diagnostics };
+  const info = await buildChatInfo(inventory, parent);
+  assert.equal(info.subagentCount, 3);
+  assert.equal(info.subagents.length, 3);
+  const evidence = await collectListingEvidence(discovered.occurrences, { detail: 'core' });
+  const compositionSelection = selectListingSessions(discovered.occurrences, {}, evidence);
+  assert.equal(compositionSelection.sizes.get(compositionSelection.selectedGroups[0]!.key)!.subagentScopes, 3);
+});
+
+test('uncatalogued SDK folders count sync and nested sub-agents from the rendered family', async (t) => {
+  const { root, home } = await fixtureRoot('nested-subagents');
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const id = '99999999-9999-4999-8999-999999999999';
+  const events = [
+    {
+      id: 'outer-call', type: 'tool.execution_start',
+      data: { toolCallId: 'outer-call', toolName: 'task', arguments: { prompt: 'Run outer task', mode: 'sync' } },
+    },
+    {
+      id: 'outer-start', type: 'subagent.started', agentId: 'outer-agent',
+      data: { toolCallId: 'outer-call', agentDisplayName: 'Outer agent' },
+    },
+    {
+      id: 'inner-call', type: 'tool.execution_start', agentId: 'outer-agent',
+      data: { toolCallId: 'inner-call', toolName: 'task', arguments: { prompt: 'Run inner task' } },
+    },
+    {
+      id: 'inner-start', type: 'subagent.started', agentId: 'inner-agent',
+      data: { toolCallId: 'inner-call', agentDisplayName: 'Inner agent' },
+    },
+  ];
+  await folder(home, id, 1, `id: ${id}\nname: Nested fixture\nclient_name: vscode-agent-host\n`, events);
+
+  const discovered = await discoverUncataloguedSdkFolders('C:\\fixture', [], { copilotHome: home });
+  discovered.occurrences.forEach(setSessionSourceFields);
+  const children = discovered.occurrences.filter((row) => row.backing.status === 'verified'
+    && row.backing.source.kind === 'sdk-events' && row.backing.source.scope.kind === 'subagent');
+  assert.equal(children.length, 2);
+  const outer = children.find((child) => child.backing.status === 'verified'
+    && child.backing.source.kind === 'sdk-events' && child.backing.source.scope.kind === 'subagent'
+    && child.backing.source.scope.agentId === 'outer-agent')!;
+  const inner = children.find((child) => child.backing.status === 'verified'
+    && child.backing.source.kind === 'sdk-events' && child.backing.source.scope.kind === 'subagent'
+    && child.backing.source.scope.agentId === 'inner-agent')!;
+  assert.equal(outer.parentId, id);
+  assert.equal(inner.parentId, outer.sessionId);
+  assert.deepEqual(children.map((child) => child.promptCount), [1, 1]);
+
+  const parent = discovered.occurrences.find((row) => row.sessionId === id)!;
+  const inventory = { userDataRoot: 'C:\\fixture', occurrences: discovered.occurrences, diagnostics: discovered.diagnostics };
+  const info = await buildChatInfo(inventory, parent);
+  assert.equal(info.subagentCount, 2);
+  const nestedHtml = formatDetailedSessionListingHtml(discovered.occurrences, new Map(), { subagents: false });
+  assert.match(nestedHtml, /Recorded child conversations included in this export.*2 subagents/u);
+  const childInfo = await buildChatInfo(inventory, outer);
+  assert.equal(childInfo.subagentCount, 1);
 });
 
 test('cleanup hints keep catalogued chats neutral and require exact duplicate hashes', () => {
