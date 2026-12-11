@@ -94,3 +94,11 @@ No real UUID was added to this topic or another tracked file.
 - Cards keep full reasons and selectors. Titles stop after three wrapped lines.
 - Tables keep selectors last on a fully dim second line.
 - Alternate-row dimming was removed. Piped and `NO_COLOR` output keeps the same layout without ANSI codes.
+
+### Safety review 261211
+
+- SDK folder discovery now accepts only UUID-named immediate `session-state` children. It ignores dot-folders and non-session names such as optimistic placeholders.
+- Cleanup script generation repeats the UUID-name check before measuring an SDK folder.
+- Table detail lines omit unknown and repeated facts, and always keep the selector last.
+- Empty categories skip the export example when the selected row has no prompts.
+- Card continuation lines now share one title start column, and counts use singular or plural words.

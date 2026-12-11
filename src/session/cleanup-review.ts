@@ -764,6 +764,9 @@ function singleLine (value: unknown): string {
 function fact (value: unknown): string {
   return value === null || value === undefined ? '?' : String(value);
 }
+function counted (value: number | null, singular: string, plural = `${singular}s`): string {
+  return value === null ? `? ${plural}` : `${value} ${value === 1 ? singular : plural}`;
+}
 function yesNoUnknown (value: boolean | null): string {
   return value === null ? '?' : value ? 'yes' : 'no';
 }
@@ -980,11 +983,10 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
   if (shown.length) {
     const scriptIndex = shown.findIndex((candidate) => candidate.recent !== true && candidate.running !== true);
     const first = shown[scriptIndex >= 0 ? scriptIndex : 0]!;
-    lines.push(
-      '',
-      'Next step',
-      `  Export one: node src\\cli.ts ${first.selector} temp-tool-output\\chat-export.md`,
-    );
+    lines.push('', 'Next step');
+    if (first.prompts !== null && first.prompts > 0
+      && !first.categories.includes('empty-sdk-folder') && !first.categories.includes('confirmed-empty'))
+      lines.push(`  Export one: node src\\cli.ts ${first.selector} temp-tool-output\\chat-export.md`);
     if (scriptIndex < 0) {
       lines.push('  All rows are recent or running; review before writing a script.');
     } else {
@@ -1009,13 +1011,14 @@ function formatCleanupCards (
   const lines: string[] = [];
   shown.forEach((candidate, index) => {
     const number = ` ${String(index + 1).padStart(2)}  `;
-    const marker = candidate.recent ? '● RECENT  ' : '';
-    const prefix = number + marker;
-    const title = titleLines(candidate.title, width - Array.from(prefix).length);
+    const markerWidth = '● RECENT  '.length;
+    const marker = candidate.recent ? '● RECENT  ' : ' '.repeat(markerWidth);
+    const titleStart = Array.from(number + marker).length;
+    const title = titleLines(candidate.title, width - titleStart);
     title.forEach((line, lineIndex) => {
-      const leading = lineIndex === 0 ? number : ' '.repeat(Array.from(prefix).length);
-      const markerText = lineIndex === 0 && marker
-        ? styled(marker, color, '\u001b[33m') : lineIndex === 0 ? '' : '';
+      const leading = lineIndex === 0 ? number : ' '.repeat(titleStart);
+      const markerText = lineIndex === 0
+        ? candidate.recent ? styled(marker, color, '\u001b[33m') : marker : '';
       lines.push(`${styled(leading, color, '\u001b[1m')}${markerText}${styled(line, color, '\u001b[1m')}`);
     });
     const composition = candidate.byteComposition;
@@ -1026,7 +1029,7 @@ function formatCleanupCards (
       `${candidate.bytes.value === null ? '?' : formatCleanupByteSize(candidate.bytes.value)} (${candidate.bytes.basis}) · main ${composition.mainBytes === null ? '?' : formatCleanupByteSize(composition.mainBytes)} · sub-agents ${composition.subagentBytes === null ? '?' : formatCleanupByteSize(composition.subagentBytes)} · workspace ${composition.workspaceBytes === null ? '?' : formatCleanupByteSize(composition.workspaceBytes)}`,
       width, color));
     lines.push(...wrappedValue('work',
-      `${fact(candidate.prompts)} prompts · ${fact(candidate.responses)} replies · ${fact(candidate.toolCalls)} tools · ${fact(candidate.subagents)} sub-agents · ${fact(candidate.filesEdited)} files edited · ${candidate.models.join(', ') || '?'}`,
+      `${counted(candidate.prompts, 'prompt')} · ${counted(candidate.responses, 'reply', 'replies')} · ${counted(candidate.toolCalls, 'tool')} · ${counted(candidate.subagents, 'sub-agent')} · ${counted(candidate.filesEdited, 'file edited', 'files edited')} · ${candidate.models.join(', ') || '?'}`,
       width, color));
     const mark = workspaceMark(candidate.workspaceExists, unicode);
     const workspace = candidate.workspace ?? '?';
@@ -1093,19 +1096,17 @@ function formatCleanupTable (
     if (color && candidate.recent)
       cells[7] = styled(cells[7]!, true, '\u001b[33m');
     lines.push(main(cells));
-    const detail = [
-      `main ${candidate.byteComposition.mainBytes === null ? '?' : formatCleanupByteSize(candidate.byteComposition.mainBytes)}`,
-      `sub ${candidate.byteComposition.subagentBytes === null ? '?' : formatCleanupByteSize(candidate.byteComposition.subagentBytes)}`,
-      `workspace ${candidate.byteComposition.workspaceBytes === null ? '?' : formatCleanupByteSize(candidate.byteComposition.workspaceBytes)}`,
-      `created ${shortLocalDateTime(candidate.created)}`,
-      `${fact(candidate.filesEdited)} files edited`,
-      candidate.models.join(', ') || 'model ?',
-      candidate.exported === true ? 'exported' : candidate.exported === null ? 'exported ?' : 'not exported',
-      candidate.running === true ? 'running' : candidate.running === null ? 'running ?' : 'not running',
-      candidate.recent === true ? 'recent' : candidate.recent === null ? 'recent ?' : 'not recent',
-      `workspace ${candidate.workspace ?? '?'}`,
-      `selector ${candidate.selector}`,
-    ].join(' · ');
+    const details = [
+      candidate.byteComposition.mainBytes === null ? '' : `main ${formatCleanupByteSize(candidate.byteComposition.mainBytes)}`,
+      candidate.byteComposition.subagentBytes === null ? '' : `sub ${formatCleanupByteSize(candidate.byteComposition.subagentBytes)}`,
+      candidate.byteComposition.workspaceBytes === null ? '' : `workspace ${formatCleanupByteSize(candidate.byteComposition.workspaceBytes)}`,
+      candidate.created === null ? '' : `created ${shortLocalDateTime(candidate.created)}`,
+      candidate.filesEdited === null ? '' : counted(candidate.filesEdited, 'file edited', 'files edited'),
+      candidate.models.length ? candidate.models.join(', ') : '',
+      candidate.exported === true ? 'exported' : candidate.exported === false ? 'not exported' : '',
+      candidate.running === true ? 'running' : candidate.running === false ? 'not running' : '',
+    ].filter(Boolean);
+    const detail = [...details, `selector ${candidate.selector}`].join(' · ');
     lines.push(styled(`    ${detail}`, color, DIM));
   });
   return lines;

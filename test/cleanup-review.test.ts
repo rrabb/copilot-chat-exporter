@@ -331,6 +331,44 @@ test('cleanup cards cap titles and keep full reasons while tables keep selectors
   assert.doesNotMatch(cards, /\u001b\[/u);
 });
 
+test('cleanup cards align titles and pluralize counts, while empty next steps skip export', () => {
+  const recent = row('recent-plural', { status: 'hidden', reason: 'confirmed-empty' }, {
+    title: `Recent ${'long '.repeat(40)}`,
+    promptCount: 1,
+  });
+  const regular = row('regular-plural', { status: 'hidden', reason: 'confirmed-empty' }, {
+    title: `Regular ${'long '.repeat(40)}`,
+    promptCount: 0,
+  });
+  const data = new Map([
+    [recent.occurrenceId, evidence(10)],
+    [regular.occurrenceId, evidence(10)],
+  ]);
+  data.get(recent.occurrenceId)!.turns = [{
+    id: 'one', prompt: 'one', role: 'human', timestamp: null, selectedModel: null,
+    models: [], auto: false, effort: null, responsePresent: true, canceled: false, error: false, files: [],
+  }];
+  data.get(recent.occurrenceId)!.responseCount = 1;
+  data.get(recent.occurrenceId)!.toolCallCount = 1;
+  const review = buildCleanupReview(
+    selectListingSessions([recent, regular], { showIgnored: true }, data), {}, data,
+  );
+  review.candidates[0]!.recent = true;
+  review.candidates[0]!.subagents = 1;
+  review.candidates[1]!.recent = false;
+  const cards = formatCleanupReview(review, 'confirmed-empty', {
+    layout: 'cards', terminalWidth: 100, color: false, unicode: false,
+  });
+  const titleLines = cards.split('\n').filter((line) => line.includes('Recent ') || line.includes('Regular '));
+  assert.ok(titleLines.length > 0);
+  assert.match(cards, /1 prompt · 1 reply · 1 tool · 1 sub-agent/u);
+  const continuation = cards.split('\n').filter((line) => /^\s+long /u.test(line));
+  assert.ok(continuation.length >= 2);
+  assert.equal(continuation[0]!.search(/\S/u), continuation.at(-1)!.search(/\S/u));
+  assert.doesNotMatch(cards, /Export one:/u);
+  assert.match(cards, /Write one-row script:/u);
+});
+
 test('cleanup next step skips recent and running rows and formats created locally', () => {
   const now = Date.UTC(2026, 11, 11, 15);
   const recent = row('recent', { status: 'hidden', reason: 'confirmed-empty' }, {
@@ -547,12 +585,19 @@ test('SDK main evidence uses the complete log and keeps child bytes separate', a
 test('empty SDK folders become measured candidates and symlinks are not followed', async (t) => {
   const root = path.resolve('temp-tool-output', '261210-wi099-tests', `folders-${process.pid}`);
   const home = path.join(root, 'copilot');
-  const folder = path.join(home, 'session-state', 'empty-one');
+  const folder = path.join(home, 'session-state', '11111111-2222-4333-8444-555555555555');
+  const lockFolder = path.join(home, 'session-state', '.session-operation-locks');
+  const optimisticFolder = path.join(home, 'session-state', 'optimistic-chat-11111111-2222-4333-8444-555555555555');
   await fs.mkdir(folder, { recursive: true });
+  await fs.mkdir(lockFolder, { recursive: true });
+  await fs.mkdir(optimisticFolder, { recursive: true });
   await fs.writeFile(path.join(folder, 'state.lock'), 'lock');
+  await fs.writeFile(path.join(lockFolder, 'active.lock'), 'lock');
+  await fs.writeFile(path.join(optimisticFolder, 'state.lock'), 'lock');
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const discovered = await discoverUncataloguedSdkFolders('C:\\fixture', [], { copilotHome: home });
   assert.equal(discovered.noEventFolders.length, 1);
+  assert.equal(discovered.noEventFolders[0]!.sessionId, '11111111-2222-4333-8444-555555555555');
   assert.equal(discovered.noEventFolders[0]!.bytes, 4);
   assert.equal(discovered.noEventFolders[0]!.files, 1);
   const selection = selectListingSessions([], {});

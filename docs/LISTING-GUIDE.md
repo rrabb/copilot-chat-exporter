@@ -109,9 +109,11 @@ The compact row shows last activity, age, prompts, responses, tool calls, sub-ag
 
 Age counts from last activity, not creation. `RECENT` means activity in the last 7 days. It is a warning, not proof that a chat must stay. `RUNNING` means the cleanup source contains an `inuse.*.lock`, using the same recursive check as the generated script.
 
-Categories with up to 10 rows use cards. Larger categories use a compact table. Add `--details` to force cards, or `--brief` to force the table. Cards wrap full reasons and keep titles to three lines. The table keeps the full selector at the end of its second line. Add `--details` or open the HTML report when you need the full reason and title.
+Categories with up to 10 rows use cards. Larger categories use a compact table. Add `--details` to force cards, or `--brief` to force the table. Cards wrap full reasons and keep titles to three lines. The table keeps known values on its second line and puts the full selector last. Unknown and repeated values are omitted there. Add `--details` or open the HTML report when you need the full reason and title.
 
 Interactive terminals use `✓` and `✗` for workspace state, plus limited ANSI color. Piped and redirected output uses `ok` and `gone`, with no ANSI codes, including when `NO_COLOR` is set.
+
+The SDK scan accepts only UUID-named immediate children of `session-state`. It skips internal folders such as `.session-operation-locks` and optimistic placeholder folders. The cleanup script refuses a non-UUID SDK target even if a caller creates a review record manually.
 
 `EXPORTED` means a Markdown file below `%USERPROFILE%\.copilot\cce-quarantine\<run>\exports\` records the same Session ID in its `Session ID` metadata. The check reads files only. It does not search exports elsewhere. It proves that a matching export exists, not that the export is complete or current.
 

@@ -128,6 +128,9 @@ export async function buildCleanupScriptActions (
     const evidence = candidate.evidence.filter((item) => item.code === category || category === 'uncatalogued-sdk-folder')
       .map((item) => `${item.text} [${item.source}]`);
     for (const [sourceIndex, source] of candidate.scriptSources.entries()) {
+      if (source.kind === 'sdk-folder'
+        && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(path.basename(source.path)))
+        throw new Error(`Refusing SDK cleanup target without a UUID folder name: ${source.path}`);
       const relativePath = assertCleanupPathInsideRoot(source.path, source.root);
       const measured = await measureSafeTarget(source.path, source.root);
       actions.push({

@@ -93,12 +93,25 @@ test('cleanup script path checks require an exact child of the store root', () =
     /outside its expected store root/u);
 });
 
+test('cleanup script generation refuses non-UUID SDK folders', async (t) => {
+  const root = await fixtureRoot('non-uuid-sdk');
+  t.after(() => removeFixture(root));
+  const store = path.join(root, 'session-state');
+  const target = path.join(store, '.session-operation-locks');
+  await fs.mkdir(target, { recursive: true });
+  await fs.writeFile(path.join(target, 'lock'), 'active');
+  await assert.rejects(
+    buildCleanupScriptActions(reviewFor('empty-sdk-folder', target, store), 'empty-sdk-folder'),
+    /without a UUID folder name/u,
+  );
+});
+
 test('cleanup script selectors keep only category row numbers and full selectors', async (t) => {
   const root = await fixtureRoot('selection');
   t.after(() => removeFixture(root));
   const store = path.join(root, 'session-state');
-  const first = path.join(store, 'first');
-  const second = path.join(store, 'second');
+  const first = path.join(store, '11111111-2222-4333-8444-555555555555');
+  const second = path.join(store, '22222222-2222-4333-8444-555555555555');
   await fs.mkdir(first, { recursive: true });
   await fs.mkdir(second, { recursive: true });
   await fs.writeFile(path.join(first, 'events.jsonl'), '{}\n');
@@ -125,7 +138,7 @@ test('cleanup script generation refuses index-only, large-review and reparse tar
   const root = await fixtureRoot('refusal');
   t.after(() => removeFixture(root));
   const store = path.join(root, 'session-state');
-  const target = path.join(store, 'fixture');
+  const target = path.join(store, '11111111-2222-4333-8444-555555555555');
   const outside = path.join(root, 'outside');
   await fs.mkdir(target, { recursive: true });
   await fs.mkdir(outside, { recursive: true });
@@ -155,7 +168,7 @@ test('generated cleanup script has no item-removal commands and skips changed or
   const root = await fixtureRoot('skip');
   t.after(() => removeFixture(root));
   const store = path.join(root, 'session-state');
-  const target = path.join(store, 'fixture');
+  const target = path.join(store, '11111111-2222-4333-8444-555555555555');
   const quarantine = path.join(root, 'quarantine');
   await fs.mkdir(target, { recursive: true });
   await fs.writeFile(path.join(target, 'events.jsonl'), '{"type":"fixture"}\n');
@@ -187,7 +200,7 @@ test('generated script fails helpfully when its tool entry is missing', async (t
   const root = await fixtureRoot('missing-tool');
   t.after(() => removeFixture(root));
   const store = path.join(root, 'session-state');
-  const target = path.join(store, 'fixture');
+  const target = path.join(store, '11111111-2222-4333-8444-555555555555');
   await fs.mkdir(target, { recursive: true });
   await fs.writeFile(path.join(target, 'events.jsonl'), '{}\n');
   const actions = await buildCleanupScriptActions(
@@ -206,7 +219,7 @@ test('generated scripts apply and restore a temporary fixture', async (t) => {
   const root = await fixtureRoot('roundtrip');
   t.after(() => removeFixture(root));
   const store = path.join(root, 'session-state');
-  const target = path.join(store, 'fixture');
+  const target = path.join(store, '11111111-2222-4333-8444-555555555555');
   const quarantine = path.join(root, 'quarantine');
   await fs.mkdir(target, { recursive: true });
   await fs.writeFile(path.join(target, 'workspace.yaml'), 'id: fixture\n');
@@ -244,7 +257,7 @@ test('a failed export skips the move', async (t) => {
   const root = await fixtureRoot('export-failure');
   t.after(() => removeFixture(root));
   const store = path.join(root, 'session-state');
-  const target = path.join(store, 'fixture');
+  const target = path.join(store, '11111111-2222-4333-8444-555555555555');
   const quarantine = path.join(root, 'quarantine');
   const failingTool = path.join(root, 'failing-tool.cjs');
   await fs.mkdir(target, { recursive: true });
