@@ -712,6 +712,13 @@ function shortDate (isoValue: string | null, compactYear: number | null): string
   const monthDay = `${two(date.getMonth() + 1)}${two(date.getDate())}`;
   return compactYear !== null && date.getFullYear() === compactYear ? monthDay : `${two(year)}${monthDay}`;
 }
+function shortLocalDateTime (isoValue: string | null): string {
+  if (!isoValue)
+    return '?';
+  const date = new Date(isoValue);
+  const two = (value: number) => String(value).padStart(2, '0');
+  return `${two(date.getFullYear() % 100)}${two(date.getMonth() + 1)}${two(date.getDate())}-${two(date.getHours())}${two(date.getMinutes())}`;
+}
 function cleanupDateYear (candidates: readonly CleanupCandidate[]): number | null {
   const years = new Set(candidates.flatMap((candidate) =>
     candidate.updated ? [new Date(candidate.updated).getFullYear()] : []));
@@ -951,7 +958,7 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
     if (candidate.title !== singleLine(candidate.title) || Array.from(candidate.title).length > widths[5]!)
       lines.push(...wrapDetail('title', candidate.title, width));
     lines.push(...wrapDetail('facts',
-      `created=${fact(candidate.created)}; responses=${fact(candidate.responses)}; tools=${fact(candidate.toolCalls)}; sub-agents=${fact(candidate.subagents)}; files edited=${fact(candidate.filesEdited)}; model=${candidate.models.join(', ') || '?'}`, width));
+      `created=${shortLocalDateTime(candidate.created)}; responses=${fact(candidate.responses)}; tools=${fact(candidate.toolCalls)}; sub-agents=${fact(candidate.subagents)}; files edited=${fact(candidate.filesEdited)}; model=${candidate.models.join(', ') || '?'}`, width));
     lines.push(...wrapDetail('workspace',
       `${candidate.workspace ?? '?'} (exists=${yesNoUnknown(candidate.workspaceExists)})`, width));
     lines.push(...wrapDetail('state',
@@ -968,13 +975,20 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
   });
   if (shown.length) {
     const first = shown[0]!;
+    const scriptIndex = shown.findIndex((candidate) => candidate.recent !== true && candidate.running !== true);
     lines.push(
       '',
       'Next step',
       `  Export one: node src\\cli.ts ${first.selector} temp-tool-output\\chat-export.md`,
-      `  Write one-row script: node src\\cli.ts --review-cleanup ${category} --write-cleanup-script temp-tool-output\\cleanup.ps1 --only 1`,
-      '  Dry run: powershell -File temp-tool-output\\cleanup.ps1',
     );
+    if (scriptIndex < 0) {
+      lines.push('  All rows are recent or running; review before writing a script.');
+    } else {
+      lines.push(
+        `  Write one-row script: node src\\cli.ts --review-cleanup ${category} --write-cleanup-script temp-tool-output\\cleanup.ps1 --only ${scriptIndex + 1}`,
+        '  Dry run: powershell -File temp-tool-output\\cleanup.ps1',
+      );
+    }
   }
   lines.push('', 'P/R/T/S = prompts/responses/tool calls/sub-agents. Unknown values show ?. Category codes are listed by --help.');
   return lines.join('\n');
@@ -1071,7 +1085,12 @@ function html (value: unknown): string {
 }
 export function formatCleanupReviewHtml (review: CleanupReview): string {
   const categories = review.categories.map((total) => {
-    const rows = review.candidates.filter((candidate) => candidate.categories.includes(total.category)).map((candidate) => `
+    const members = review.candidates.filter((candidate) => candidate.categories.includes(total.category));
+    const scriptIndex = members.findIndex((candidate) => candidate.recent !== true && candidate.running !== true);
+    const nextStep = scriptIndex < 0
+      ? '<strong>All rows are recent or running. Review before writing a script.</strong>'
+      : `export one with <code>node src\\cli.ts &lt;selector&gt; temp-tool-output\\chat-export.md</code>, then write a script with <code>--only ${scriptIndex + 1}</code> and run that script without <code>-Apply</code>.`;
+    const rows = members.map((candidate) => `
 <tr><td><code>${html(candidate.candidateId)}</code></td><td>${html(candidate.created ?? '?')}</td>
 <td>${html(candidate.updated ?? '?')}</td><td>${html(candidate.ageDays ?? '?')}</td>
 <td>${html(candidate.prompts ?? '?')}</td><td>${html(candidate.responses ?? '?')}</td>
@@ -1087,7 +1106,7 @@ export function formatCleanupReviewHtml (review: CleanupReview): string {
     return `<section><h2>${html(categoryLabel(total.category))}</h2><p>${total.count} candidate(s), ${html(total.knownBytes)} known bytes, ${total.unknownBytes} unknown-byte candidate(s).</p>
 <p><strong>Category totals overlap. Use the distinct total above.</strong></p>
 <table><thead><tr><th>Candidate</th><th>Created</th><th>Last activity</th><th>Age days</th><th>Prompts</th><th>Responses</th><th>Tool calls</th><th>Sub-agents</th><th>Files edited</th><th>Model</th><th>Bytes</th><th>Byte basis</th><th>Title</th><th>Selector</th><th>Workspace</th><th>Status</th><th>State</th><th>Reason and evidence</th></tr></thead><tbody>${rows}</tbody></table>
-<p><strong>Next step:</strong> export one with <code>node src\\cli.ts &lt;selector&gt; temp-tool-output\\chat-export.md</code>, then write a script with <code>--only 1</code> and run that script without <code>-Apply</code>.</p></section>`;
+<p><strong>Next step:</strong> ${nextStep}</p></section>`;
   }).join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Copilot cleanup review</title><style>body{font:16px system-ui;margin:2rem}table{border-collapse:collapse;width:100%;font-size:.85rem}th,td{border:1px solid #ccc;padding:.4rem;text-align:left;vertical-align:top}th{background:#eef3f8}.metric{font-size:1.2rem}</style></head>

@@ -280,6 +280,41 @@ test('default terminal review is a summary and category drill-in prints only cat
   assert.match(detail, /1.5kb/u);
 });
 
+test('cleanup next step skips recent and running rows and formats created locally', () => {
+  const now = Date.UTC(2026, 11, 11, 15);
+  const recent = row('recent', { status: 'hidden', reason: 'confirmed-empty' }, {
+    activityTimestamp: now - 3_600_000,
+    createdTimestamp: Date.UTC(2026, 11, 9, 16, 7),
+  });
+  const safe = row('safe', { status: 'hidden', reason: 'confirmed-empty' }, {
+    activityTimestamp: now - 10 * 86_400_000,
+    createdTimestamp: Date.UTC(2026, 10, 30, 8, 5),
+  });
+  const data = new Map([
+    [recent.occurrenceId, evidence(10)],
+    [safe.occurrenceId, evidence(10)],
+  ]);
+  const review = buildCleanupReview(
+    selectListingSessions([recent, safe], { showIgnored: true }, data), {}, data, [], now,
+  );
+  review.candidates[0]!.running = false;
+  review.candidates[1]!.running = false;
+  const detail = formatCleanupReview(review, 'confirmed-empty');
+  const created = new Date(review.candidates[0]!.created!);
+  const two = (value: number) => String(value).padStart(2, '0');
+  const localCreated = `${two(created.getFullYear() % 100)}${two(created.getMonth() + 1)}${two(created.getDate())}-${two(created.getHours())}${two(created.getMinutes())}`;
+  assert.match(detail, new RegExp(`created=${localCreated}`, 'u'));
+  assert.doesNotMatch(detail, /created=\d{4}-\d{2}-\d{2}T/u);
+  assert.match(detail, /--only 2/u);
+  review.candidates.forEach((candidate) => {
+    candidate.recent = true;
+    candidate.running = false;
+  });
+  const guarded = formatCleanupReview(review, 'confirmed-empty');
+  assert.match(guarded, /All rows are recent or running; review before writing a script\./u);
+  assert.doesNotMatch(guarded, /Write one-row script/u);
+});
+
 test('cleanup summary groups verified files, index-only rows and review-only rows', () => {
   const file = row('file', { status: 'hidden', reason: 'confirmed-empty' });
   const index = row('index', { status: 'hidden', reason: 'fix' }, {
