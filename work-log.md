@@ -188,6 +188,7 @@ Format: `YYMMDD [tag] text (from: you|agent)`. Append only. Reread before adding
 - 261210 [idea] Cleanup size history: save a snapshot per review and print growth since the last one ("+120mb since 1203") and which chats grew. (from: agent, approved for Inbox by you)
 - 261210 [idea] Largest parts of large chats: for review-only large chats, show what takes the space (sub-agents, tool output, images). (from: agent, approved for Inbox by you)
 - 261210 [idea] Orphaned chat-editing category for `--review-cleanup`: revisit if Local `chatEditingSessions` leftovers grow past ~100 MB (4.4 MB on 261210). See [WI-101](work-items/WI-101-chat-editing-leftovers-spike.md). (from: you)
+- 261210 [bug] (low) Export of SDK chat `b8d696da-5988-4cff-96ce-91ecc63d839b` ("Direct SDK event file", 260507) fails layer-D verification: 1 of 38 tool inputs renders partial, so cleanup skips it. Find the tool-input shape and render it fully. (from: you)
 
 
 ## Closed lookup
