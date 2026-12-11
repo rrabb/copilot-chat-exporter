@@ -31,6 +31,12 @@ Add these facts to each row (terminal, `--format json` and HTML):
 | Running now? | Mirrors the cleanup script's `inuse.*.lock` check, so you see it before the script refuses. |
 | Wider title, or first prompt | Titles are cut to about 20 characters. Show more in the terminal and the full text in HTML and JSON. |
 
+## Added 261211 (accepted)
+
+- **`--only <selector>` and `--exclude <selector>` for `--write-cleanup-script`** (repeatable). Today you must hand-edit the script to keep one chat.
+- **Copy-friendly full selectors.** Category lists shorten selectors, so they can't be pasted into an export command. Show the full selector (or a numbered row plus `--only <row>`), and full IDs in JSON and HTML.
+- **A "Next step" line under each category list** with the exact commands: export one, write the script, dry run.
+
 ## Suggested extras (decide at kickoff)
 
 | Idea | Value | Cost |
