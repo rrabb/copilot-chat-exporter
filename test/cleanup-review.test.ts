@@ -67,6 +67,44 @@ test('cleanup review merges overlapping evidence and keeps machine rows distinct
     ],
     sdkEventLogBytes: 500,
   });
+
+  test('cleanup rows report repository, worktree status and parsed-log exportability', () => {
+    const candidate = row('worktree', { status: 'hidden', reason: 'uncatalogued-one-shot' }, {
+      route: 'sdk-folder-scan',
+      cleanupHints: [{
+        code: 'workspace-missing', text: 'The recorded workspace path does not exist.',
+        evidence: ['synthetic'], confidence: 'recorded',
+      }],
+    });
+    const data = new Map([[candidate.occurrenceId, evidence(500)]]);
+    data.get(candidate.occurrenceId)!.context = [
+      { field: 'cwd', value: 'C:\\synthetic.worktrees\\feature', source: 'workspace.yaml' },
+      { field: 'git_root', value: 'C:\\synthetic.worktrees\\feature', source: 'workspace.yaml' },
+      { field: 'repository', value: 'owner/project', source: 'workspace.yaml' },
+      { field: 'host_type', value: 'github', source: 'workspace.yaml' },
+      { field: 'repository_host', value: 'github.com', source: 'session.start' },
+      { field: 'branch', value: 'agents/feature', source: 'workspace.yaml' },
+      { field: 'head_commit', value: 'abc123', source: 'session.start' },
+    ];
+    const review = buildCleanupReview(
+      selectListingSessions([candidate], { showIgnored: true }, data), {}, data,
+    );
+    const item = review.candidates[0]!;
+    assert.equal(item.workspaceStatus, 'gone · worktree');
+    assert.equal(item.repository, 'owner/project');
+    assert.equal(item.exportable, true);
+    assert.match(formatCleanupReview(review, 'workspace-missing', {
+      layout: 'cards', unicode: false,
+    }), /owner\/project · branch agents\/feature · github\.com/u);
+    assert.match(formatCleanupReview(review, 'workspace-missing', {
+      layout: 'cards', unicode: false,
+    }), /Its worktree folder was deleted; the chat log is intact and exportable/u);
+    const json = JSON.parse(formatCleanupJson(review)).candidates[0];
+    assert.equal(json.branch, 'agents/feature');
+    assert.equal(json.headCommit, 'abc123');
+    assert.equal(json.workspaceStatus, 'gone · worktree');
+    assert.equal(json.exportable, true);
+  });
   const data = new Map([[candidate.occurrenceId, evidence(500)]]);
   const selection = selectListingSessions([candidate], { showIgnored: true, uncatalogued: 'include' }, data);
   const review = buildCleanupReview(selection, {}, data, [], Date.UTC(2026, 11, 10));
@@ -87,8 +125,72 @@ test('cleanup review merges overlapping evidence and keeps machine rows distinct
   assert.equal((text.match(/Not proof a chat is safe to remove/gu) ?? []).length, 1);
   const oneShot = formatCleanupReview(review, 'one-shot-run');
   assert.match(oneShot, /Top recorded source groups \(cwd \+ first-prompt prefix\):/u);
-  assert.match(oneShot, /Producer\/client detail \(secondary\):/u);
+  assert.match(oneShot, /Last-opened client and producer detail:/u);
+  assert.ok(oneShot.indexOf('Recorded source groups and client evidence')
+    > oneShot.indexOf('selector agent-host-copilotcli:/overlap'));
   assert.doesNotMatch(JSON.stringify(JSON.parse(formatCleanupJson(review))), /scriptSources/u);
+});
+
+test('possible-orphaned chats split into worktree removed and possibly orphaned rows', () => {
+  const orphan = row('possibly-orphaned', { status: 'included' }, {
+    route: 'sdk-folder-scan',
+    activityTimestamp: Date.UTC(2026, 11, 2),
+    cleanupHints: [{ code: 'possible-orphaned-chat', text: 'Possible orphan',
+      evidence: ['client marker'], confidence: 'inferred' }],
+    sdkFolder: {
+      id: 'possibly-orphaned', cwd: 'C:\\synthetic\\existing', gitRoot: null,
+      repository: null, hostType: null, repositoryHost: null, branch: null,
+      headCommit: null, name: null, forkCount: null, createdAt: null, updatedAt: null,
+      clientName: 'vscode-agent-host', lastClientName: null,
+    },
+  });
+  const deleted = row('worktree-removed', { status: 'included' }, {
+    route: 'sdk-folder-scan',
+    activityTimestamp: Date.UTC(2026, 11, 1),
+    cleanupHints: [{ code: 'possible-orphaned-chat', text: 'Possible orphan',
+      evidence: ['client marker'], confidence: 'inferred' }],
+    sdkFolder: {
+      id: 'worktree-removed', cwd: 'C:\\synthetic-missing\\feature', gitRoot: null,
+      repository: 'owner/repo', hostType: 'github', repositoryHost: 'github.com', branch: 'agents/feature',
+      headCommit: 'abc123', name: null, forkCount: null, createdAt: null, updatedAt: null,
+      clientName: 'vscode-agent-host', lastClientName: null,
+    },
+  });
+  const evidenceByRow = new Map([
+    [orphan.occurrenceId, evidence(400)],
+    [deleted.occurrenceId, evidence(600)],
+  ]);
+  evidenceByRow.get(deleted.occurrenceId)!.context = [
+    { field: 'cwd', value: 'C:\\synthetic-missing\\feature', source: 'workspace.yaml' },
+    { field: 'repository', value: 'owner/repo', source: 'workspace.yaml' },
+    { field: 'branch', value: 'agents/feature', source: 'workspace.yaml' },
+  ];
+  const review = buildCleanupReview(
+    selectListingSessions([orphan, deleted], { showIgnored: true }, evidenceByRow),
+    {}, evidenceByRow, [], Date.now(), { complete: true, sessionIds: new Set() },
+  );
+  const summary = formatCleanupReview(review);
+  assert.match(summary, /└ worktree removed\s+1\s+600b/u);
+  assert.match(summary, /└ possibly orphaned\s+1\s+400b/u);
+  const cards = formatCleanupReview(review, 'possible-orphaned-chat', {
+    layout: 'cards', unicode: true, color: false,
+  });
+  assert.match(cards, /WORKTREE REMOVED/u);
+  assert.match(cards, /NOT orphaned · worktree removed · repo owner\/repo · branch agents\/feature/u);
+  assert.match(cards, /folder\s+✗ worktree deleted · C:\\synthetic-missing\\feature/u);
+  assert.match(cards, /state\s+not exported · exportable · running \? · not recent/u);
+  assert.match(cards, /last opened in VS Code/u);
+  assert.doesNotMatch(cards, /client VS Code \(recorded\)/u);
+  assert.ok(cards.indexOf('  2  ') < cards.indexOf('  1  '), 'presentation groups rows without changing category row numbers');
+  const cyan = formatCleanupReview(review, 'possible-orphaned-chat', {
+    layout: 'cards', unicode: true, color: true,
+  });
+  assert.match(cyan, /\u001b\[36m.*NOT orphaned/u);
+  const table = formatCleanupReview(review, 'possible-orphaned-chat', {
+    layout: 'table', unicode: true, color: false,
+  });
+  assert.match(table, /WORKTREE REMOVED/u);
+  assert.match(table, /POSSIBLY ORPHANED/u);
 });
 
 test('one-shot source groups normalize prompt whitespace, keep prefixes short and sum counts and bytes', () => {
@@ -96,6 +198,7 @@ test('one-shot source groups normalize prompt whitespace, keep prefixes short an
     route: 'sdk-folder-scan',
     sdkFolder: {
       id: 'source-one', cwd: 'C:\\project', name: null, forkCount: null,
+      gitRoot: null, repository: null, hostType: null, repositoryHost: null, branch: null, headCommit: null,
       createdAt: null, updatedAt: null, clientName: 'github/cli', lastClientName: null,
     },
     listingPrompts: {
@@ -110,6 +213,7 @@ test('one-shot source groups normalize prompt whitespace, keep prefixes short an
     route: 'sdk-folder-scan',
     sdkFolder: {
       id: 'source-two', cwd: 'C:\\project', name: null, forkCount: null,
+      gitRoot: null, repository: null, hostType: null, repositoryHost: null, branch: null, headCommit: null,
       createdAt: null, updatedAt: null, clientName: 'github/cli', lastClientName: null,
     },
     listingPrompts: {
@@ -124,6 +228,7 @@ test('one-shot source groups normalize prompt whitespace, keep prefixes short an
     route: 'sdk-folder-scan',
     sdkFolder: {
       id: 'source-other', cwd: 'C:\\other', name: null, forkCount: null,
+      gitRoot: null, repository: null, hostType: null, repositoryHost: null, branch: null, headCommit: null,
       createdAt: null, updatedAt: null, clientName: 'github/cli', lastClientName: null,
     },
     listingPrompts: {
@@ -147,6 +252,8 @@ test('one-shot source groups normalize prompt whitespace, keep prefixes short an
   assert.equal(firstPromptPrefix(' a\n\t b '), 'a b');
   const text = formatCleanupReview(review, 'one-shot-run');
   assert.match(text, /C:\\project \| "You are an advisory writing reviewer\. Ke…" · 2 · 250b/u);
+  const table = formatCleanupReview(review, 'one-shot-run', { layout: 'table', unicode: false });
+  assert.ok(table.indexOf('Recorded source groups and client evidence') > table.indexOf('selector '));
 });
 
 test('cleanup review keeps hidden candidates and unknown bytes, including exact threshold', () => {

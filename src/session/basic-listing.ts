@@ -8,6 +8,7 @@ import { listingSourceLabel } from './listing-source-metadata.ts';
 import type { ListingEvidence } from './listing-evidence-types.ts';
 import { listingMetadataMap } from './listing-metadata.ts';
 import { listingConversationExportability, listingScopeBanner, selectListingSessions } from './listing-selection.ts';
+import { listingFolderStatusText } from './listing-location.ts';
 import type { ListingSelection } from './listing-selection.ts';
 
 function listingStatus (group: ConversationGroup): string {
@@ -95,7 +96,7 @@ export function formatSessionListingHtml (
       `<p class="callout">${escapeHtml(statusExplanation(group))}</p>`,
       sourceDetails(group),
       isPathRequired ? `<p><strong>This ID occurs in multiple workspaces.</strong> Select the exact journal file:</p><ul>${sourcePaths.map((file) => `<li>${pathLink(file)}</li>`).join('')}</ul>` : '',
-      !listingConversationExportability(group).exportable ? `<p><strong>Not exportable:</strong> ${escapeHtml(listingConversationExportability(group).reason)}</p>` : '',
+      !selection.exportability.get(group.key)?.exportable ? `<p><strong>Not exportable:</strong> ${escapeHtml(selection.exportability.get(group.key)?.reason ?? listingConversationExportability(group).reason)}</p>` : '',
       group.childWarnings > 0 ? `<p>${group.childWarnings} child scope(s) have unresolved identity evidence; the verified parent remains available.</p>` : '',
     ].filter(Boolean).join('');
     const promptCount = group.promptCount === null ? 'unknown' : String(group.promptCount);
@@ -104,9 +105,18 @@ export function formatSessionListingHtml (
     const typeLabel = listingSourceLabel(session);
     const detailsId = `${tableId}-source-${index}`;
     const rich = metadata.get(group.key)!;
+    const location = `<section class="source-card"><h4>Repository / folder</h4><dl class="source-fields">
+<dt>Repository</dt><dd><code>${escapeHtml(rich.repository.value ?? '?')}</code></dd>
+<dt>Host</dt><dd>${escapeHtml(rich.repositoryHost.value ?? rich.hostType.value ?? '?')}</dd>
+<dt>Branch</dt><dd>${escapeHtml(rich.branch.value ?? '?')}</dd>
+<dt>Folder</dt><dd><code>${escapeHtml(rich.workspace.value ?? '?')}</code> · ${escapeHtml(listingFolderStatusText(rich.folderStatus.value))}</dd>
+<dt>Git root</dt><dd><code>${escapeHtml(rich.gitRoot.value ?? '?')}</code></dd>
+<dt>Head commit</dt><dd><code>${escapeHtml(rich.headCommit.value ?? '?')}</code></dd>
+</dl></section>`;
     const firstPrompt = rich.firstPrompt.value;
     const rowText = [sessionType(session), typeLabel, selector, session.sessionId, title, status, promptCount,
-      localDateCell(group.createdTimestamp), localDateCell(group.activityTimestamp), firstPrompt ?? '', rich.workspace.value ?? ''].join(' ');
+      localDateCell(group.createdTimestamp), localDateCell(group.activityTimestamp), firstPrompt ?? '',
+      rich.workspace.value ?? '', rich.repository.value ?? '', rich.branch.value ?? ''].join(' ');
     return `<tr data-type="${escapeHtml(sessionType(session))}" data-details="${detailsId}" data-status="${escapeHtml(status)}" data-workspace="${escapeHtml(JSON.stringify(rich.workspace.value === null ? null : redactText(rich.workspace.value).text))}" data-search="${escapeHtml(rowText.toLocaleLowerCase())}">
       <td class="datetime" data-timestamp="${group.createdTimestamp ?? ''}">${escapeHtml(localDateCell(group.createdTimestamp))}</td>
       <td class="datetime" data-timestamp="${group.activityTimestamp ?? ''}">${escapeHtml(localDateCell(group.activityTimestamp))}</td>
@@ -116,7 +126,7 @@ export function formatSessionListingHtml (
       <td class="title-cell">${escapeHtml(title)}${firstPrompt ? `<div class="prompt-preview"><strong>First:</strong> ${escapeHtml(firstPrompt)}</div>` : ''}</td>
       <td><span class="status status-${session.backing.status}">${escapeHtml(session.backing.status)}</span>${status !== session.backing.status ? `<span class="status status-filter">${escapeHtml(status)}</span>` : ''}<button class="source-toggle" type="button" aria-expanded="false" aria-controls="${detailsId}" hidden>Why / source</button></td>
     </tr>
-    <tr class="source-detail-row" id="${detailsId}"><td colspan="7"><details class="row-details"><summary>Why / source: ${escapeHtml(title)}</summary><div class="source-panel"><div class="source-panel-heading"><h3>${escapeHtml(title)}</h3><button class="source-close" type="button" hidden>Close details</button></div>${details}</div></details></td></tr>`;
+    <tr class="source-detail-row" id="${detailsId}"><td colspan="7"><details class="row-details"><summary>Why / source: ${escapeHtml(title)}</summary><div class="source-panel"><div class="source-panel-heading"><h3>${escapeHtml(title)}</h3><button class="source-close" type="button" hidden>Close details</button></div>${location}${details}</div></details></td></tr>`;
   }).join('\n');
   const tableRows = renderRows(mainShown, 'sessions');
   const oneShotTableRows = renderRows(oneShotShown, 'uncatalogued-one-shot');

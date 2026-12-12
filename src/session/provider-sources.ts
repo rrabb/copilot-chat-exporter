@@ -298,8 +298,8 @@ export async function workspaceClientMetadata (
   };
   return {
     idMatched: true,
-    createdByClient: normalizedClient(one('client_name')),
-    lastUsedByClient: normalizedClient(one('last_client_name')),
+    createdByClient: null,
+    lastUsedByClient: normalizedClient(one('last_client_name') ?? one('client_name')),
     diagnostics,
   };
 }

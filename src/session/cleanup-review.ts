@@ -35,6 +35,20 @@ export interface CleanupEvidence {
   text: string;
   source: string;
 }
+
+function possibleOrphanSubgroups (candidates: readonly CleanupCandidate[]) {
+  const members = candidates.filter((candidate) => candidate.categories.includes('possible-orphaned-chat'));
+  const groups = [
+    { label: 'worktree removed', candidates: members.filter(isWorktreeRemoved) },
+    { label: 'possibly orphaned', candidates: members.filter((candidate) => !isWorktreeRemoved(candidate)) },
+  ];
+  return groups.map((group) => ({
+    ...group,
+    count: group.candidates.length,
+    knownBytes: group.candidates.reduce((sum, candidate) => sum + (candidate.bytes.value ?? 0), 0),
+    unknownBytes: group.candidates.filter((candidate) => candidate.bytes.value === null).length,
+  }));
+}
 export interface CleanupCandidate {
   candidateId: string;
   categories: CleanupCategory[];
@@ -53,6 +67,15 @@ export interface CleanupCandidate {
   models: string[];
   workspace: string | null;
   workspaceExists: boolean | null;
+  workspaceStatus: string | null;
+  repository: string | null;
+  hostType: string | null;
+  repositoryHost: string | null;
+  branch: string | null;
+  gitRoot: string | null;
+  headCommit: string | null;
+  exportable: boolean;
+  exportableReason: string | null;
   exported: boolean | null;
   running: boolean | null;
   recent: boolean | null;
@@ -193,7 +216,7 @@ function oneShotProducer (group: ConversationGroup): CleanupProducer {
       recorded.push(`producer ${producerLabel(row.backing.source.producer)}`);
     for (const value of [row.sdkFolder?.clientName, row.sdkFolder?.lastClientName]) {
       if (value)
-        recorded.push(`client ${producerLabel(value)}`);
+        recorded.push(`last opened in ${producerLabel(value)}`);
     }
   }
   const distinct = [...new Set(recorded)];
@@ -468,6 +491,10 @@ function chatCandidate (
   ].filter(Boolean);
   const scriptTargets = scriptSources(group);
   const workspace = workspacePath(normal.workspace === null ? null : clean(normal.workspace));
+  const availability = selection.exportability.get(group.key) ?? {
+    exportable: normal.exportable,
+    reason: normal.unavailableReason ?? 'A unique, verified export selector is available.',
+  };
   const created = selection.createdDates.get(group.key)?.timestamp ?? null;
   return {
     candidateId: candidateId(group.key),
@@ -487,6 +514,15 @@ function chatCandidate (
     models: data?.models.map(clean) ?? [],
     workspace,
     workspaceExists: workspaceExists(workspace),
+    workspaceStatus: normal.workspaceStatus,
+    repository: normal.repository,
+    hostType: normal.hostType,
+    repositoryHost: normal.repositoryHost,
+    branch: normal.branch,
+    gitRoot: normal.gitRoot,
+    headCommit: normal.headCommit,
+    exportable: availability.exportable,
+    exportableReason: availability.exportable ? null : availability.reason,
     exported: hasExistingExport(group, exportInventory),
     running: sourceHasLock(scriptTargets),
     recent: updated === null ? null : now - updated <= 7 * 86_400_000 && now >= updated,
@@ -540,6 +576,15 @@ function emptyFolderCandidate (
     models: [],
     workspace: null,
     workspaceExists: null,
+    workspaceStatus: null,
+    repository: null,
+    hostType: null,
+    repositoryHost: null,
+    branch: null,
+    gitRoot: null,
+    headCommit: null,
+    exportable: false,
+    exportableReason: 'No events.jsonl is present.',
     exported: exportInventory?.complete
       ? exportInventory.sessionIds.has(folder.sessionId.toLowerCase()) : null,
     running: sourceHasLock([{ path: folder.path, root: path.dirname(folder.path), kind: 'sdk-folder' }]),
@@ -685,7 +730,7 @@ const CATEGORY_LABELS: Record<CleanupCategory, string> = {
 const CATEGORY_GROUP_MEANINGS: Record<CleanupCategory, string> = {
   'uncatalogued-sdk-folder': 'No app or VS Code catalog lists it',
   'one-shot-run': 'Mostly scripted or CLI runs',
-  'possible-orphaned-chat': 'VS Code made it, then lost track',
+  'possible-orphaned-chat': 'A VS Code client marker has no supported catalog match',
   'workspace-missing': 'Its workspace path no longer exists',
   'duplicate-content': 'Another file has the same exact hash',
   'confirmed-empty': 'No prompts at all',
@@ -830,7 +875,7 @@ function wrappedLines (value: string, width: number): string[] {
   return lines;
 }
 function wrappedValue (label: string, value: string, width: number, color: boolean, dim = false): string[] {
-  const prefix = `    ${label.padEnd(10)}`;
+  const prefix = `    ${label.padEnd(10)} `;
   const available = Math.max(20, width - prefix.length);
   const lines = wrappedLines(value, available);
   return lines.map((line, index) => {
@@ -839,10 +884,20 @@ function wrappedValue (label: string, value: string, width: number, color: boole
   });
 }
 function categoryReason (candidate: CleanupCandidate, category: CleanupCategory): string {
+  if ((category === 'possible-orphaned-chat' || category === 'workspace-missing')
+    && isWorktreeRemoved(candidate) && candidate.exportable) {
+    return 'Its worktree folder was deleted; the chat log is intact and exportable. '
+      + `Source: ${candidate.producer.label} (${candidate.producer.confidence}).`;
+  }
   const evidence = candidate.evidence.filter((item) =>
     item.code === category || candidate.categories.includes(item.code as CleanupCategory))
     .map((item) => item.text).join(' ');
-  return `${evidence || '?'} Producer/client: ${candidate.producer.label} (${candidate.producer.confidence}).`;
+  return `${evidence || '?'} Source: ${candidate.producer.label} (${candidate.producer.confidence}).`;
+}
+
+export function isWorktreeRemoved (candidate: CleanupCandidate): boolean {
+  return candidate.workspaceExists === false
+    && (candidate.workspaceStatus === 'gone · worktree' || candidate.repository !== null);
 }
 function workspaceMark (exists: boolean | null, unicode: boolean): string {
   if (exists === null)
@@ -907,7 +962,17 @@ function formatCleanupSummary (review: CleanupReview, warning: string, options: 
     if (!present.length)
       return;
     lines.push(heading(title), colored(columns, options.color === true, bold), rule);
-    present.forEach((total) => lines.push(tableRow(total, stripe++)));
+    present.forEach((total) => {
+      lines.push(tableRow(total, stripe++));
+      if (total.category === 'possible-orphaned-chat') {
+        for (const group of possibleOrphanSubgroups(review.candidates)) {
+          lines.push(colored(
+            `   └ ${group.label.padEnd(labelWidth - 5)}  ${String(group.count).padStart(countWidth)}  ${cleanSize(group.knownBytes, group.unknownBytes).padStart(sizeWidth)}`,
+            options.color === true,
+          ));
+        }
+      }
+    });
     lines.push('');
   };
   renderGroup('FILES ON DISK (deleting frees space)', ([
@@ -956,6 +1021,7 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
     `${candidateCount(total.count)} · size: ${cleanSize(total.knownBytes, total.unknownBytes)} · ${total.unknownBytes} sizes unknown`,
     '',
   ];
+  let oneShotEvidence: string[] = [];
   if (category === 'one-shot-run') {
     const counts = new Map<string, { label: string; confidence: CleanupProducer['confidence']; count: number }>();
     for (const candidate of shown) {
@@ -967,19 +1033,31 @@ function formatCleanupCategoryRows (review: CleanupReview, category: CleanupCate
       counts.set(key, value);
     }
     if (counts.size) {
-      lines.splice(5, 0,
+      oneShotEvidence = [
+        'Recorded source groups and client evidence',
         'Top recorded source groups (cwd + first-prompt prefix):',
         ...formatOneShotSourceGroups(groupCleanupOneShotSources(shown)),
-        'Producer/client detail (secondary):',
+        'Last-opened client and producer detail:',
         ...[...counts.values()].sort((left, right) => right.count - left.count || left.label.localeCompare(right.label))
           .map((item) => `  ${item.label} (${item.confidence}) · ${item.count}`),
-        '');
+      ];
     }
   }
-  if (layout === 'cards')
-    lines.push(...formatCleanupCards(shown, category, width, color, unicode));
-  else
-    lines.push(...formatCleanupTable(shown, width, color, unicode, year));
+  const groups = category === 'possible-orphaned-chat'
+    ? possibleOrphanSubgroups(shown).filter((group) => group.candidates.length)
+    : [{ label: '', candidates: shown }];
+  const originalNumbers = new Map(shown.map((candidate, index) => [candidate, index + 1]));
+  for (const group of groups) {
+    if (group.label)
+      lines.push(colored(group.label.toLocaleUpperCase(), color, '\u001b[1m'), '');
+    lines.push(...(layout === 'cards'
+      ? formatCleanupCards(group.candidates, category, width, color, unicode, originalNumbers)
+      : formatCleanupTable(group.candidates, width, color, unicode, year, originalNumbers)));
+    if (group !== groups.at(-1))
+      lines.push('');
+  }
+  if (oneShotEvidence.length)
+    lines.push('', ...oneShotEvidence);
   if (shown.length) {
     const scriptIndex = shown.findIndex((candidate) => candidate.recent !== true && candidate.running !== true);
     const first = shown[scriptIndex >= 0 ? scriptIndex : 0]!;
@@ -1007,10 +1085,11 @@ function formatCleanupCards (
   width: number,
   color: boolean,
   unicode: boolean,
+  originalNumbers = new Map(shown.map((candidate, index) => [candidate, index + 1])),
 ): string[] {
   const lines: string[] = [];
   shown.forEach((candidate, index) => {
-    const number = ` ${String(index + 1).padStart(2)}  `;
+    const number = ` ${String(originalNumbers.get(candidate) ?? index + 1).padStart(2)}  `;
     const markerWidth = '● RECENT  '.length;
     const marker = candidate.recent ? '● RECENT  ' : ' '.repeat(markerWidth);
     const titleStart = Array.from(number + marker).length;
@@ -1021,6 +1100,15 @@ function formatCleanupCards (
         ? candidate.recent ? styled(marker, color, '\u001b[33m') : marker : '';
       lines.push(`${styled(leading, color, '\u001b[1m')}${markerText}${styled(line, color, '\u001b[1m')}`);
     });
+    const worktreeRemoved = category === 'possible-orphaned-chat' && isWorktreeRemoved(candidate);
+    if (worktreeRemoved) {
+      const findingLines = wrappedValue('',
+        `NOT orphaned · worktree removed · repo ${candidate.repository ?? '?'} · branch ${candidate.branch ?? '?'}`,
+        width, color);
+      lines.push(...(color
+        ? findingLines.map((line) => styled(line, true, '\u001b[36m'))
+        : findingLines));
+    }
     const composition = candidate.byteComposition;
     lines.push(...wrappedValue('when',
       `last ${shortDate(candidate.updated, null)} (${candidate.ageDays === null ? '?' : `${candidate.ageDays}d`}) · created ${shortLocalDateTime(candidate.created)}`,
@@ -1031,19 +1119,31 @@ function formatCleanupCards (
     lines.push(...wrappedValue('work',
       `${counted(candidate.prompts, 'prompt')} · ${counted(candidate.responses, 'reply', 'replies')} · ${counted(candidate.toolCalls, 'tool')} · ${counted(candidate.subagents, 'sub-agent')} · ${counted(candidate.filesEdited, 'file edited', 'files edited')} · ${candidate.models.join(', ') || '?'}`,
       width, color));
+    lines.push(...wrappedValue('repo',
+      `${candidate.repository ?? '?'} · branch ${candidate.branch ?? '?'} · ${candidate.repositoryHost ?? candidate.hostType ?? '?'}`,
+      width, color));
     const mark = workspaceMark(candidate.workspaceExists, unicode);
+    const displayedMark = worktreeRemoved ? '✗' : mark;
     const workspace = candidate.workspace ?? '?';
-    const workspaceText = `${candidate.workspaceExists === false ? `${mark} ${workspace}  (folder gone)` : `${mark} ${workspace}`}`;
-    const workspaceLines = wrappedValue('workspace', workspaceText, width, color);
-    if (color && candidate.workspaceExists !== null)
-      workspaceLines[0] = workspaceLines[0]!.replace(mark, styled(mark, true,
-        candidate.workspaceExists ? '\u001b[32m' : '\u001b[31m'));
+    const workspaceText = worktreeRemoved
+      ? `${displayedMark} worktree deleted · ${workspace}`
+      : candidate.workspaceExists === false
+        ? `${mark} missing · ${workspace}`
+        : `${mark} ${candidate.workspaceExists === true ? 'exists' : '?'} · ${workspace}`;
+    const workspaceLines = wrappedValue('folder', workspaceText, width, color);
+    if (color && candidate.workspaceExists !== null) {
+      const markColor = worktreeRemoved ? '\u001b[36m'
+        : candidate.workspaceExists ? '\u001b[32m' : '\u001b[31m';
+      workspaceLines[0] = workspaceLines[0]!.replace(displayedMark, styled(displayedMark, true,
+        markColor));
+    }
     lines.push(...workspaceLines);
     const exported = candidate.exported === true ? styled('exported', color, '\u001b[32m')
       : candidate.exported === null ? 'exported ?' : 'not exported';
     const running = candidate.running === true ? 'running' : candidate.running === null ? 'running ?' : 'not running';
     const recent = candidate.recent === true ? 'recent' : candidate.recent === null ? 'recent ?' : 'not recent';
-    lines.push(...wrappedValue('state', `${exported} · ${running} · ${recent}`, width, color, false));
+    const exportable = candidate.exportable ? 'exportable' : `not exportable (${candidate.exportableReason ?? '?'})`;
+    lines.push(...wrappedValue('state', `${exported} · ${exportable} · ${running} · ${recent}`, width, color, false));
     lines.push(...wrappedValue('why', categoryReason(candidate, category), width, color, true));
     lines.push(...wrappedValue('selector', candidate.selector, width, color, true));
     if (candidate.notes.length)
@@ -1059,9 +1159,10 @@ function formatCleanupTable (
   color: boolean,
   unicode: boolean,
   year: number | null,
+  originalNumbers = new Map(shown.map((candidate, index) => [candidate, index + 1])),
 ): string[] {
   const plainRows = shown.map((candidate, index) => [
-    String(index + 1),
+    String(originalNumbers.get(candidate) ?? index + 1),
     shortDate(candidate.updated, year),
     candidate.ageDays === null ? '?' : `${candidate.ageDays}d`,
     [candidate.prompts, candidate.responses, candidate.toolCalls, candidate.subagents].map(fact).join('/'),
@@ -1103,6 +1204,11 @@ function formatCleanupTable (
       candidate.created === null ? '' : `created ${shortLocalDateTime(candidate.created)}`,
       candidate.filesEdited === null ? '' : counted(candidate.filesEdited, 'file edited', 'files edited'),
       candidate.models.length ? candidate.models.join(', ') : '',
+      `repo ${candidate.repository ?? '?'}@${candidate.branch ?? '?'}`,
+      isWorktreeRemoved(candidate)
+        ? `folder worktree deleted · ${candidate.workspace ?? '?'}`
+        : `folder ${candidate.workspace ?? '?'} (${candidate.workspaceStatus ?? '?'})`,
+      candidate.exportable ? 'exportable' : `not exportable (${candidate.exportableReason ?? '?'})`,
       candidate.exported === true ? 'exported' : candidate.exported === false ? 'not exported' : '',
       candidate.running === true ? 'running' : candidate.running === false ? 'not running' : '',
     ].filter(Boolean);
@@ -1159,7 +1265,8 @@ function csvCell (value: unknown): string {
 export const CLEANUP_CSV_COLUMNS = [
   'candidateId', 'categories', 'title', 'selector', 'source', 'route', 'created', 'updated', 'ageDays',
   'prompts', 'responses', 'toolCalls', 'subagents', 'filesEdited', 'models',
-  'workspace', 'workspaceExists', 'exported', 'running', 'recent',
+  'workspace', 'workspaceExists', 'workspaceStatus', 'repository', 'hostType', 'repositoryHost',
+  'branch', 'gitRoot', 'headCommit', 'exportable', 'exportableReason', 'exported', 'running', 'recent',
   'bytes', 'byteBasis', 'bytesComplete', 'mainBytes', 'subagentBytes', 'subagentScopes',
   'workspaceBytes', 'workspaceFiles', 'evidence', 'confidence', 'state', 'notes', 'changedDuringReview',
 ] as const;
@@ -1215,15 +1322,18 @@ export function formatCleanupReviewHtml (review: CleanupReview): string {
 <td>${html(candidate.toolCalls ?? '?')}</td><td>${html(candidate.subagents ?? '?')}</td>
 <td>${html(candidate.filesEdited ?? '?')}</td><td>${html(candidate.models.join(', ') || '?')}</td>
 <td>${html(candidate.bytes.value ?? '?')}</td><td>${html(candidate.bytes.basis)}</td>
+<td>${total.category === 'possible-orphaned-chat'
+      ? html(isWorktreeRemoved(candidate) ? 'worktree removed' : 'possibly orphaned') : ''}</td>
 <td>${html(candidate.title)}</td><td><code>${html(candidate.selector)}</code></td>
-<td>${html(candidate.workspace ?? '?')}<br>Exists: ${html(yesNoUnknown(candidate.workspaceExists))}</td>
-<td>Exported: ${html(yesNoUnknown(candidate.exported))}<br>Running: ${html(yesNoUnknown(candidate.running))}<br>Recent: ${html(yesNoUnknown(candidate.recent))}</td>
+<td>${html(candidate.workspace ?? '?')}<br>Status: ${html(candidate.workspaceStatus ?? '?')}<br>Repository: ${html(candidate.repository ?? '?')}<br>Host: ${html(candidate.repositoryHost ?? candidate.hostType ?? '?')}<br>Branch: ${html(candidate.branch ?? '?')}<br>Git root: ${html(candidate.gitRoot ?? '?')}<br>Head commit: ${html(candidate.headCommit ?? '?')}</td>
+<td>Exportable: ${html(yesNoUnknown(candidate.exportable))}${candidate.exportableReason ? `<br>${html(candidate.exportableReason)}` : ''}<br>Previously exported: ${html(yesNoUnknown(candidate.exported))}<br>Running: ${html(yesNoUnknown(candidate.running))}<br>Recent: ${html(yesNoUnknown(candidate.recent))}</td>
 <td>${html(candidate.state ?? 'visible')}</td><td>${html(candidate.evidence
       .filter((item) => item.code === total.category).map((item) => item.text).join(' ') || '?')}
+<br>Last-opened client / producer: ${html(candidate.producer.label)} (${html(candidate.producer.confidence)}).
 <br>Main ${html(candidate.byteComposition.mainBytes ?? '?')}; sub-agents ${html(candidate.byteComposition.subagentBytes ?? '?')} across ${html(candidate.byteComposition.subagentScopes ?? '?')} scope(s); workspace storage ${html(candidate.byteComposition.workspaceBytes ?? '?')} in ${html(candidate.byteComposition.workspaceFiles ?? '?')} file(s).</td></tr>`).join('');
     return `<section><h2>${html(categoryLabel(total.category))}</h2><p>${total.count} candidate(s), ${html(total.knownBytes)} known bytes, ${total.unknownBytes} unknown-byte candidate(s).</p>
 <p><strong>Category totals overlap. Use the distinct total above.</strong></p>
-<table><thead><tr><th>Candidate</th><th>Created</th><th>Last activity</th><th>Age days</th><th>Prompts</th><th>Responses</th><th>Tool calls</th><th>Sub-agents</th><th>Files edited</th><th>Model</th><th>Bytes</th><th>Byte basis</th><th>Title</th><th>Selector</th><th>Workspace</th><th>Status</th><th>State</th><th>Reason and evidence</th></tr></thead><tbody>${rows}</tbody></table>
+<table><thead><tr><th>Candidate</th><th>Created</th><th>Last activity</th><th>Age days</th><th>Prompts</th><th>Responses</th><th>Tool calls</th><th>Sub-agents</th><th>Files edited</th><th>Model</th><th>Bytes</th><th>Byte basis</th><th>Subgroup</th><th>Title</th><th>Selector</th><th>Workspace</th><th>Status</th><th>State</th><th>Reason and evidence</th></tr></thead><tbody>${rows}</tbody></table>
 <p><strong>Next step:</strong> ${nextStep}</p></section>`;
   }).join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

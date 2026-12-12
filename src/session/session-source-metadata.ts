@@ -261,20 +261,21 @@ function deriveSessionSourceMetadata (row: SessionOccurrence): SessionSourceMeta
     selector,
     createdByClient: row.createdByClient
       ? {
-        value: row.createdByClient, confidence: 'recorded', sourceRoute: 'sdk-workspace-metadata',
-        evidence: route === 'sdk-folder-scan'
-          ? 'workspace.yaml records this creating-client marker. It does not prove catalog ownership.'
-          : 'A matching SDK workspace record identifies the creating client.',
+        value: row.createdByClient, confidence: 'recorded',
+        sourceRoute: route === 'app-catalog' ? 'app-catalog' : route,
+        evidence: route === 'app-catalog'
+          ? 'The Copilot app catalog records this client. The field name is kept for compatibility.'
+          : 'Inventory metadata records this client. The field does not prove which client created the chat.',
       }
-      : unknown('No matching SDK workspace creator marker is available.'),
+      : unknown('No independent session-creator marker is available. workspace.yaml:client_name is a last-opened client marker.'),
     lastUsedByClient: row.lastUsedByClient
       ? {
         value: row.lastUsedByClient, confidence: 'recorded', sourceRoute: 'sdk-workspace-metadata',
         evidence: route === 'sdk-folder-scan'
-          ? 'workspace.yaml records this last-client marker. It does not prove catalog ownership.'
-          : 'A matching SDK workspace record identifies the last client.',
+          ? 'workspace.yaml:last_client_name or client_name records the last client that opened this chat. It does not prove origin.'
+          : 'A matching SDK workspace record identifies the last client that opened this chat.',
       }
-      : unknown('No matching SDK workspace last-client marker is available.'),
+      : unknown('No matching SDK workspace last-opened client marker is available.'),
   };
   return metadata;
 }

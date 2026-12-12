@@ -151,7 +151,8 @@ async function workspaceMetadata (file: string, folderId: string): Promise<{
 }> {
   const diagnostics: InventoryDiagnostic[] = [];
   const empty: SdkFolderMetadata = {
-    id: null, cwd: null, name: null, forkCount: null, createdAt: null, updatedAt: null,
+    id: null, cwd: null, gitRoot: null, repository: null, hostType: null, repositoryHost: null,
+    branch: null, headCommit: null, name: null, forkCount: null, createdAt: null, updatedAt: null,
     clientName: null, lastClientName: null,
   };
   let raw: string;
@@ -184,13 +185,17 @@ async function workspaceMetadata (file: string, folderId: string): Promise<{
     diagnostics.push({ path: file, category: 'invalid-data', description: 'workspace.yaml fork_count is not a safe nonnegative integer.' });
   const metadata: SdkFolderMetadata = {
     id: one(values, 'id'), cwd: one(values, 'cwd'), name: one(values, 'name'), forkCount,
+    gitRoot: one(values, 'git_root'), repository: one(values, 'repository'),
+    hostType: one(values, 'host_type'), repositoryHost: one(values, 'repository_host')
+      ?? one(values, 'repositoryHost'),
+    branch: one(values, 'branch'), headCommit: one(values, 'head_commit') ?? one(values, 'headCommit'),
     createdAt: one(values, 'created_at'), updatedAt: one(values, 'updated_at'),
     clientName: one(values, 'client_name'), lastClientName: one(values, 'last_client_name'),
   };
   if (metadata.clientName && metadata.lastClientName && metadata.clientName !== metadata.lastClientName)
     diagnostics.push({
       path: file, category: 'ambiguous',
-      description: 'workspace.yaml records different created-client and last-client markers. Both are retained as evidence, not as a catalog-owner claim.',
+      description: 'workspace.yaml records different client_name and last_client_name markers. Neither proves which client created the session.',
     });
   return { metadata, identityValid, diagnostics };
 }
@@ -437,8 +442,8 @@ export async function discoverUncataloguedSdkFolders (
       route: 'sdk-folder-scan', diagnostics: workspace.diagnostics, storage: 'sdk-events', client: null,
       itemKind: 'chat', execution: 'unknown', itemId: entry.name, sdkSessionId: entry.name,
       selector: `sdk-folder:/${entry.name}`,
-      createdByClient: normalizedClient(workspace.metadata.clientName),
-      lastUsedByClient: normalizedClient(workspace.metadata.lastClientName),
+      createdByClient: null,
+      lastUsedByClient: normalizedClient(workspace.metadata.lastClientName ?? workspace.metadata.clientName),
       cleanupHints: hints, sdkEventLogBytes: eventStat.size, sdkFolder: workspace.metadata,
     };
     const measured = await safeMeasureFolder(directory);

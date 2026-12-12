@@ -1,7 +1,7 @@
 import type { ListingEvidence } from './listing-evidence-types.ts';
 import type { ConversationGroup, SessionListingOptions } from './listing-model.ts';
 import { groupOccurrences, sessionType, shortIds } from './listing-model.ts';
-import { listingMetadataMap } from './listing-metadata.ts';
+import { listingMetadataMap, type ListingMetadataMap } from './listing-metadata.ts';
 import { listingSourceLabel } from './listing-source-metadata.ts';
 import type { SessionOccurrence } from './sources.ts';
 import { sessionSourceMetadata } from './session-source-metadata.ts';
@@ -36,6 +36,8 @@ export interface ListingSelection {
   sizes: Map<string, ListingConversationSize>;
   turns: Map<string, number | null>;
   workspaces: Map<string, string | null>;
+  metadata: ListingMetadataMap;
+  exportability: Map<string, { exportable: boolean; reason: string }>;
   inventoryOccurrences: number;
   inventoryConversations: number;
   eligibleConversations: number;
@@ -178,6 +180,7 @@ function workspaceSearchValues (
   const rich = metadata.get(group.key);
   return [...new Set([
     rich?.workspace.value ?? '', rich?.repository.value ?? '', rich?.branch.value ?? '',
+    rich?.gitRoot.value ?? '', rich?.repositoryHost.value ?? '', rich?.hostType.value ?? '',
     ...group.occurrences.flatMap((row) => [
       row.provenance.workspaceIdentity?.uri ?? '',
       ...(row.appCatalog?.workspaces.flatMap((workspace) => [
@@ -198,10 +201,27 @@ function matchesWorkspace (group: ConversationGroup, queries: ReadonlySet<string
   return values.length > 0 && [...queries].some((query) => values.some((value) => value.includes(query)));
 }
 
-export function listingConversationExportability (group: ConversationGroup): { exportable: boolean; reason: string } {
+export function listingConversationExportability (
+  group: ConversationGroup,
+  evidence?: ReadonlyMap<string, ListingEvidence>,
+): { exportable: boolean; reason: string } {
   const exact = group.occurrences.some((row) => sessionSourceMetadata(row).selector.value !== null);
-  if (exact)
+  const checkedEvidence = evidence && group.occurrences.some((row) => evidence.has(row.occurrenceId));
+  if (exact && !checkedEvidence)
     return { exportable: true, reason: 'A unique, verified export selector is available.' };
+  if (exact && checkedEvidence) {
+    const parsed = group.occurrences.find((row) => row.backing.status === 'verified'
+      && evidence.get(row.occurrenceId)?.state === 'read');
+    if (parsed)
+      return { exportable: true, reason: 'The verified source log parsed successfully.' };
+    const changed = group.occurrences.some((row) => evidence.get(row.occurrenceId)?.state === 'changed');
+    if (changed)
+      return { exportable: false, reason: 'The source log changed during review. Refresh before export.' };
+    const diagnostics = [...new Set(group.occurrences.flatMap((row) =>
+      evidence.get(row.occurrenceId)?.diagnostics.map((item) => item.description) ?? []))];
+    return { exportable: false, reason: diagnostics[0]
+      ? `The source log did not parse: ${diagnostics[0]}` : 'The source log was not parsed.' };
+  }
   if (group.occurrences.some((row) => row.execution === 'cloud' && row.route !== 'journal-enumeration'))
     return { exportable: false, reason: 'The conversation runs in cloud storage and has no local exportable backing.' };
   if (group.occurrences.some((row) => row.route === 'app-catalog'))
@@ -325,6 +345,7 @@ export function selectListingSessions (
   const sizes = new Map(groups.map((group) => [group.key, conversationSize(group, evidence)]));
   const turns = new Map(groups.map((group) => [group.key, metadata.get(group.key)!.turns.value]));
   const workspaces = new Map(groups.map((group) => [group.key, metadata.get(group.key)!.workspace.value]));
+  const exportability = new Map(groups.map((group) => [group.key, listingConversationExportability(group, evidence)]));
   if (minSize === null && options.minSize !== undefined)
     throw new Error(`Invalid --min-size: ${options.minSize}.`);
   if (maxSize === null && options.maxSize !== undefined)
@@ -352,7 +373,7 @@ export function selectListingSessions (
     if (!matchesClient(group, clients) || !matchesKind(group, kinds)
       || !matchesWorkspace(group, workspaceQueries, metadata) || !matchesHints(group, hints))
       return false;
-    const exportable = listingConversationExportability(group).exportable;
+    const exportable = exportability.get(group.key)!.exportable;
     if (options.exportable === true && !exportable)
       return false;
     if (options.exportable === false && exportable)
@@ -393,7 +414,7 @@ export function selectListingSessions (
   return {
     groups, selectedGroups, occurrences: selectedGroups.flatMap((group) => group.occurrences),
     ids, dates, updatedDates, createdDates, sizes, turns,
-    workspaces,
+    workspaces, metadata, exportability,
     inventoryOccurrences: occurrences.length,
     inventoryConversations: groups.length,
     eligibleConversations: pool.length,
