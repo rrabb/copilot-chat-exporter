@@ -14,6 +14,12 @@ export const UNDIM = '\u001b[22m';
 const ID_CAP = 36;
 const TITLE_CAP = 90;
 
+function shortHintTitle (value: string): string {
+  const cleaned = cleanCell(value);
+  const characters = Array.from(cleaned);
+  return characters.length <= 60 ? cleaned : `${characters.slice(0, 59).join('')}…`;
+}
+
 function consoleType (session: SessionOccurrence): string {
   return listingSourceLabel(session);
 }
@@ -31,7 +37,7 @@ export function formatSessionListing (
   const ids = selection.ids;
   const isChild = (group: ConversationGroup) => sessionType(group.representative) === 'sub-agent';
   const selectorOf = (group: ConversationGroup) => {
-    const appOnly = group.representative.route === 'app-catalog'
+    const appOnly = group.representative.route === 'app-catalog' && !group.representative.cloud
       && !group.occurrences.some((row) => row.selector);
     if (appOnly)
       return '-';
@@ -71,9 +77,10 @@ export function formatSessionListing (
       turns: group.promptCount === null ? '?' : String(group.promptCount),
       created: dateCell(group.createdTimestamp, options.referenceYear, sharedOffset),
       updated: dateCell(group.activityTimestamp, options.referenceYear, sharedOffset),
+      location: selection.metadata.get(group.key)?.location.value ?? 'no-workspace',
     };
   });
-  const headings = ['CREATED', 'UPDATED', 'TURNS', 'TYPE', 'ID/PREFIX', 'TITLE', 'STATUS'] as const;
+  const headings = ['CREATED', 'UPDATED', 'TURNS', 'TYPE', 'ID/PREFIX', 'TITLE', 'LOCATION', 'STATUS'] as const;
   const idWidth = Math.max(10, ...rows.map((row) => Array.from(cleanCell(row.selector)).length));
   const createdWidth = Math.max(headings[0].length, ...rows.map((row) => row.created.length));
   const updatedWidth = Math.max(headings[1].length, ...rows.map((row) => row.updated.length));
@@ -81,8 +88,8 @@ export function formatSessionListing (
   const typeWidth = Math.max(headings[3].length, ...rows.map((row) => row.type.length));
   const statusWidth = 8;
   const titleWidth = Math.min(TITLE_CAP, Math.max(24, terminalWidth
-    - (createdWidth + updatedWidth + turnsWidth + typeWidth + idWidth + statusWidth + 6 * 3)));
-  const widths = [createdWidth, updatedWidth, turnsWidth, typeWidth, idWidth, titleWidth, statusWidth];
+    - (createdWidth + updatedWidth + turnsWidth + typeWidth + idWidth + statusWidth + 12 + 7 * 3)));
+  const widths = [createdWidth, updatedWidth, turnsWidth, typeWidth, idWidth, titleWidth, 12, statusWidth];
   const duplicateCount = occurrences.length - groups.length;
   const dim = (text: string) => options.color ? `${DIM}${text}${UNDIM}` : text;
   const renderLine = (cells: readonly string[], dimRow = false) => {
@@ -118,7 +125,7 @@ export function formatSessionListing (
     renderLine(headings),
     renderLine(widths.map((width) => '-'.repeat(width))),
   ];
-  for (const { group, created, updated, selector, type, turns } of rows) {
+  for (const { group, created, updated, selector, type, turns, location } of rows) {
     const session = group.representative;
     const suggestedSelector = ids.get(group.key) ?? session.sessionId;
     const selectorStatus = session.provider === 'local'
@@ -134,7 +141,10 @@ export function formatSessionListing (
     const children = childCounts.get(session.sessionId) ?? 0;
     const cleanupCodes = [...new Set(group.occurrences.flatMap((row) => row.cleanupHints?.map((hint) => hint.code) ?? []))];
     const cleanupMarker = cleanupCodes.length ? ` [cleanup: ${cleanupCodes.join(',')}]` : '';
-    const title = `${session.title || '(untitled)'}${session.archived ? ' [archived]' : ''}${cleanupMarker}${children ? ` (+${children} sub)` : ''}`;
+    const rich = selection.metadata.get(group.key)!;
+    const seen = rich.seenInWorkspaces.value ?? 0;
+    const title = `${session.cloud ? `☁ ${session.title || '(untitled)'} · conversation on GitHub · not stored locally`
+      : session.title || '(untitled)'}${session.archived ? ' [archived]' : ''}${cleanupMarker}${children ? ` (+${children} sub)` : ''}${seen > 1 ? ` · seen in ${seen} workspaces` : ''}`;
     lines.push(renderLine([
       created,
       updated,
@@ -142,10 +152,25 @@ export function formatSessionListing (
       type,
       selector,
       title,
+      location,
       selectorStatus,
     ], session.backing.status !== 'verified' || group.visibility.status === 'hidden'));
   }
   notes.forEach((note, index) => lines.push(`[${index + 1}] ${note}`));
+  for (const group of shown.filter((item) => item.representative.execution === 'cloud')) {
+    const rich = selection.metadata.get(group.key)!;
+    lines.push(`☁ cloud · conversation on GitHub · not stored locally · seen in ${rich.seenInWorkspaces.value ?? 1} workspaces · ${cleanCell(group.representative.title)}`);
+  }
+  for (const group of shown.filter((item) => item.representative.execution !== 'cloud')) {
+    const rich = selection.metadata.get(group.key)!;
+    if ((rich.seenInWorkspaces.value ?? 0) > 1)
+      lines.push(`Merged references · seen in ${rich.seenInWorkspaces.value} workspaces · ${cleanCell(group.representative.title)}`);
+  }
+  for (const group of shown) {
+    const mainFolder = selection.metadata.get(group.key)?.mainFolderHint.value;
+    if (mainFolder)
+      lines.push(`Main folder hint · ${shortHintTitle(group.representative.title || '(untitled)')} · ${mainFolder}`);
+  }
   const appSelectors = new Map<string, string>();
   for (const group of shown) {
     const app = group.occurrences.find((row) => row.route === 'app-catalog' && row.selector?.startsWith('copilot-app:/'));

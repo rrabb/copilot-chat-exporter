@@ -48,3 +48,30 @@ Fetching conversations from GitHub. Remote agent hosts beyond marking them.
 - **Main folder hint** for chats whose folder is gone: show a local folder of the same repo, found only among paths the tool already knows (other chats' workspace paths). No disk scanning.
 - **Duplicate cache rows:** when the same session appears in several workspace caches (seen: 1 cloud task in 9 caches), show one row with "seen in N workspaces". Check whether Agent Host or Local rows are duplicated the same way, and report counts before and after.
 - Build on WI-104 (repo, branch, folder status).
+
+## Implementation and real-data evidence 261212
+
+Implemented in the prototype branch:
+
+- `agentSessions.model.cache`, `agentSessions.state.cache`, `chat.ChatSessionStore.index` and global `sessions.cloudSandbox.inventory...` records are read locally and grouped by task ID.
+- VS Code cloud and remote rows show `location`, repository, timing, raw status, archive state, environment and workspace-reference count.
+- Copilot app `data.db` cloud rows keep repository, branch, PR, remote-state and recorded usage columns when the installed schema has them.
+- `--info` and JSON keep the complete local cloud metadata. Direct export stops with a plain explanation and tells the user to open the conversation from VS Code's Chat Sessions view.
+- `--location`, `--repo`, cleanup "By repo" totals and same-repository main-folder hints are implemented.
+- Console, JSON and both HTML listings use the shared metadata and grouping path.
+
+Observed here on read-only real data:
+
+- 1 cloud conversation came from 12 local source references. The model cache reported it in 9 workspaces.
+- The inventory had 990 source occurrences and 778 conversations after dedupe.
+- Agent Host: 792 source occurrences became 595 conversations. Local: 130 became 130. Copilot CLI: 25 became 24.
+- The default main-chat selection had 219 rows: 86 `local-repo`, 122 `local-folder`, 7 `worktree`, 3 `no-workspace` and 1 `cloud-github`.
+- The current Copilot app catalog had 0 cloud rows. A synthetic fixture proves that future cloud rows are read.
+- `--repo copilot-chat-exporter` selected 69 rows on this machine. Cleanup review found 3 matching candidates in one repository group.
+
+Limits confirmed by this run:
+
+- The cloud status number and event type still have no local meaning. The UI labels them as unknown.
+- The cloud task has no local conversation body, prompt, model, PR or branch.
+- Main-folder hints use only workspace paths already known from listed chats. No disk scan is performed.
+- The offline "open cloud chat with network off" check remains for the user.

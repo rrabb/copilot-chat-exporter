@@ -37,6 +37,7 @@ import type { SchemaDiagnosticRecord } from './verify/diagnostic-evidence.ts';
 import { SessionSelectionError } from './session/locate.ts';
 import { UserDataRootError } from './session/roots.ts';
 import type { SessionOccurrence } from './session/sources.ts';
+import { groupOccurrences } from './session/listing-model.ts';
 
 export interface SdkCommandOptions {
   root: string;
@@ -220,8 +221,32 @@ async function runSdkCommandFromCopy (options: SdkCommandOptions): Promise<numbe
     copilotHome: existing?.copilotHome,
     identityOnly: !isChildScopeKey(options.selector),
   });
+  const cloudGroups = groupOccurrences(inventory.occurrences.filter((row) => {
+    if (!row.cloud)
+      return false;
+    const wanted = options.selector.replaceAll('-', '').toLowerCase();
+    return [row.cloud.taskId, row.cloud.resource, row.cloud.legacyResource, row.cloud.cloudSessionId]
+      .filter((value): value is string => Boolean(value))
+      .some((value) => value.toLowerCase() === options.selector.toLowerCase()
+        || /^[0-9a-f]{8,32}$/iu.test(options.selector)
+          && value.replaceAll('-', '').toLowerCase().startsWith(wanted));
+  }));
   const checked = inspectSdkSelection(inventory.occurrences, inventory.diagnostics, options.selector);
   const { sdk: selection } = checked;
+  if (cloudGroups.length > 1)
+    throw selectionError(options.selector, 'the selector matches more than one cloud conversation', checked);
+  if (cloudGroups.length === 1) {
+    if (checked.local.length || selection || checked.unresolvedSdk.length)
+      throw selectionError(options.selector, 'the selector matches a cloud conversation and a local source', checked);
+    if (checked.blockingDiagnostics.length)
+      throw selectionError(options.selector, 'candidate discovery is incomplete', checked);
+    throw new SessionSelectionError(
+      `${options.selector}: ☁ cloud · conversation on GitHub · not stored locally.\n`
+      + `${cloudGroups[0]!.representative.title}\n`
+      + 'Open VS Code, open Chat Sessions, and select this conversation. '
+      + 'The exporter can list local metadata, but it cannot export the GitHub conversation body.',
+    );
+  }
   if (checked.qualified) {
     if (checked.unresolvedSdk.length) {
       const reasons = [...new Set(checked.unresolvedSdk.map((row) =>

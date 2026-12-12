@@ -180,6 +180,7 @@ test('listing filters ignored entries, groups exact duplicate journals, and summ
 
   assert.match(listing, /Showing 2 of 2 eligible conversations/);
   assert.match(listing, /6 source occurrences across 5 conversations; 1 duplicate occurrence merged/);
+  assert.match(listing, /seen in 2 workspaces/u);
   assert.match(listing, /1 chat with a title starting with \/fix/);
   assert.match(listing, /1 entry with unresolved identity or scope/);
   assert.match(listing, /1 ambiguous child scope/);
@@ -748,7 +749,7 @@ test('JSON listing has stable keys, redacts titles and reports scope totals', ()
   const parsed = JSON.parse(formatListingJson(selection));
 
   assert.deepEqual(Object.keys(parsed), ['scope', 'conversations']);
-  assert.deepEqual(Object.keys(parsed.conversations[0]), [...LISTING_CSV_COLUMNS]);
+  assert.deepEqual(Object.keys(parsed.conversations[0]), [...LISTING_CSV_COLUMNS, 'cloud']);
   assert.match(parsed.conversations.find((row: ListingConversationOutput) => row.title.includes('api_key')).title,
     /api_key=\[REDACTED\]/u);
   assert.equal(parsed.scope.totals.sizeBytes, 1536);

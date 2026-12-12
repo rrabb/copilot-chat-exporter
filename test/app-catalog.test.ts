@@ -122,6 +122,56 @@ test('an app catalog occurrence merges with an existing SDK route using checked 
   assert.equal(sessionSourceMetadata(catalog).selector.value, `copilotcli:/${IDS.cli}`);
 });
 
+test('future app cloud rows keep catalog cloud, repository and remote fields', async (context) => {
+  const { userDataRoot, home, databasePath } = await fixture(context);
+  const database = new DatabaseSync(databasePath);
+  database.exec(`
+    ALTER TABLE sessions ADD COLUMN model TEXT;
+    ALTER TABLE sessions ADD COLUMN remote_session_mode TEXT;
+    ALTER TABLE sessions ADD COLUMN remote_availability TEXT;
+    ALTER TABLE sessions ADD COLUMN remote_create_state TEXT;
+    ALTER TABLE sessions ADD COLUMN provider_id TEXT;
+    ALTER TABLE sessions ADD COLUMN remote_connect_target TEXT;
+    ALTER TABLE sessions ADD COLUMN total_nano_aiu REAL;
+    ALTER TABLE sessions ADD COLUMN total_input_tokens INTEGER;
+    ALTER TABLE sessions ADD COLUMN total_output_tokens INTEGER;
+    ALTER TABLE projects ADD COLUMN github_owner TEXT;
+    ALTER TABLE projects ADD COLUMN github_repo TEXT;
+    ALTER TABLE workspaces ADD COLUMN source_pr_repo_full_name TEXT;
+    ALTER TABLE workspaces ADD COLUMN source_pr_number INTEGER;
+    ALTER TABLE workspaces ADD COLUMN source_pr_html_url TEXT;
+    ALTER TABLE workspaces ADD COLUMN created_pr_repo_full_name TEXT;
+    ALTER TABLE workspaces ADD COLUMN created_pr_number INTEGER;
+    ALTER TABLE workspaces ADD COLUMN created_pr_html_url TEXT;
+  `);
+  database.prepare(`
+    UPDATE sessions SET model = 'synthetic-model', remote_session_mode = 'export',
+      remote_availability = 'ready', remote_create_state = 'completed',
+      provider_id = 'synthetic-environment', remote_connect_target = 'synthetic-sandbox',
+      total_nano_aiu = 123, total_input_tokens = 456, total_output_tokens = 789
+    WHERE id = ?
+  `).run(IDS.cloud);
+  database.prepare('UPDATE projects SET github_owner = ?, github_repo = ?')
+    .run('owner', 'repository');
+  database.prepare('UPDATE workspaces SET project_id = ? WHERE session_id IS NULL')
+    .run('p1');
+  database.prepare('INSERT INTO workspace_session_aliases VALUES (?, ?)').run(IDS.cloud, 'w2');
+  database.prepare('UPDATE workspaces SET source_pr_repo_full_name = ?, source_pr_number = ?, source_pr_html_url = ? WHERE id = ?')
+    .run('owner/repository', 42, 'https://example.invalid/owner/repository/pull/42', 'w2');
+  database.close();
+  const result = await discoverCopilotAppCatalog(userDataRoot, [], { copilotHome: home });
+  const cloud = result.occurrences.find((row) => row.sessionId === IDS.cloud)!;
+  assert.equal(cloud.cloud?.repository, 'owner/repository');
+  assert.equal(cloud.cloud?.environment, 'synthetic-sandbox');
+  assert.equal(cloud.cloud?.status, 'completed');
+  assert.equal(cloud.cloud?.branch, 'feature/chat-alias');
+  assert.equal(cloud.cloud?.model, 'synthetic-model');
+  assert.equal(cloud.cloud?.pullRequest?.number, 42);
+  assert.equal(cloud.appCatalog?.model, 'synthetic-model');
+  assert.equal(cloud.appCatalog?.totalInputTokens, 456);
+  assert.match(formatSessionListing([cloud]), /cloud-github/u);
+});
+
 test('unknown app schema reports a diagnostic without guessed rows', async (context) => {
   const { userDataRoot, home, databasePath } = await fixture(context);
   const database = new DatabaseSync(databasePath);

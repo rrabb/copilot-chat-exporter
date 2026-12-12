@@ -53,6 +53,14 @@ test('--review-cleanup is a listing mode and rejects conflicting selectors', () 
   assert.match(err(['--restore', 'C:\\quarantine', '--no-cache']), /standalone/u);
 });
 
+test('--repo and --location are listing filters', () => {
+  assert.deepEqual(ok(['--list', '--repo', 'Copilot-Chat', '--location', 'cloud-github,repo-only']).repositories,
+    ['copilot-chat']);
+  assert.deepEqual(ok(['--review-cleanup', '--repo', 'owner/repo']).locations, []);
+  assert.match(err(['--list', '--location', 'unknown']), /Valid values: .*cloud-github/u);
+  assert.match(err(['--repo', 'owner/repo', 'session-id']), /Listing options/u);
+});
+
 test('a near-miss of a real flag is refused rather than silently ignored', () => {
   for (const typo of ['--verify-strict', '--stict', '--outdir', '--golden-check'])
     assert.match(err([typo]), /Unknown option/);
@@ -117,6 +125,8 @@ test('no arguments is valid: it means listing, never implicit export', () => {
     clients: [],
     kinds: [],
     workspaces: [],
+    repositories: [],
+    locations: [],
     hints: [],
     uncatalogued: null,
     minSize: null,

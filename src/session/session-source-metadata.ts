@@ -298,6 +298,10 @@ export function setSessionSourceFields (row: SessionOccurrence): void {
 }
 
 export function sessionSourceLabel (row: SessionOccurrence): string {
+  if (row.cloud && row.execution === 'cloud')
+    return 'Cloud conversation';
+  if (row.cloud && row.execution === 'remote-host')
+    return 'Remote host conversation';
   if (row.route === 'sdk-folder-scan')
     return 'Uncatalogued SDK folder';
   const metadata = sessionSourceMetadata(row);

@@ -16,6 +16,7 @@ import { occurrenceId } from './occurrence.ts';
 import { listJournalFiles } from './journal-files.ts';
 import { setSessionSourceFields } from './session-source-metadata.ts';
 import { discoverCopilotAppCatalog } from './app-catalog.ts';
+import { discoverVscodeCloudSessions } from './cloud-sessions.ts';
 import { applyCleanupHints, discoverUncataloguedSdkFolders } from './sdk-folder-discovery.ts';
 import type { SdkFolderDiscovery, SdkFolderDiscoverySummary } from './sdk-folder-discovery.ts';
 import type {
@@ -384,6 +385,30 @@ export async function inventorySessions (userDataRoot: string, options: Provider
       occurrences.push(row);
     }
   }
+  const cloudSessions = await discoverVscodeCloudSessions(root);
+  for (const row of occurrences) {
+    const cloud = row.provenance.indexKey
+      ? cloudSessions.byIndexKey.get(row.provenance.indexKey) : undefined;
+    if (!cloud)
+      continue;
+    row.cloud = cloud;
+    row.storage = 'remote-only';
+    row.execution = cloud.providerType.toLowerCase().startsWith('remote-') ? 'remote-host' : 'cloud';
+    row.itemKind = 'agent-session';
+    row.itemId = cloud.taskId;
+    row.archived = cloud.archived ?? undefined;
+    row.createdTimestamp = cloud.createdAt;
+    row.activityTimestamp = cloud.updatedAt ?? cloud.lastRequestEndedAt ?? row.activityTimestamp;
+    row.backing = {
+      status: 'unresolved',
+      reason: row.execution === 'remote-host'
+        ? 'The conversation runs on a remote host and is not stored in this local listing cache.'
+        : 'The conversation is stored on GitHub and is not available in a local journal or transcript.',
+    };
+  }
+  occurrences.push(...cloudSessions.occurrences);
+  diagnostics.push(...cloudSessions.diagnostics.filter((item) => !diagnostics.some((existing) =>
+    existing.path === item.path && existing.category === item.category && existing.description === item.description)));
   await resolveProviderOccurrences(occurrences, options);
   try {
     for (const diagnostic of await readAgentHostV2CatalogDiagnostics(root))

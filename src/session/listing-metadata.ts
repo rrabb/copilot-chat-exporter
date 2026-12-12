@@ -1,9 +1,12 @@
 import type { ConversationGroup } from './listing-model.ts';
+import path from 'node:path';
 import type { ListingCleanupHint } from './sources.ts';
 import type { ListingEvidence } from './listing-evidence-types.ts';
 import { previewListingPrompt, sdkListingPromptOverview } from './listing-preview.ts';
 import { redactText } from '../redaction.ts';
 import { classifyListingFolder, type ListingFolderStatus } from './listing-location.ts';
+import { classifyListingLocation } from './listing-location.ts';
+import type { SessionListLocation } from './sources.ts';
 
 export type ListingConfidence = 'recorded' | 'inferred' | 'unknown';
 export interface ListingMetadataField<T> {
@@ -23,6 +26,9 @@ export interface ListingMetadata {
   gitRoot: ListingMetadataField<string>;
   headCommit: ListingMetadataField<string>;
   folderStatus: ListingMetadataField<ListingFolderStatus>;
+  location: ListingMetadataField<SessionListLocation>;
+  mainFolderHint: ListingMetadataField<string>;
+  seenInWorkspaces: ListingMetadataField<number>;
   models: ListingMetadataField<string[]>;
   created: ListingMetadataField<number>;
   updated: ListingMetadataField<number>;
@@ -65,6 +71,7 @@ export function listingMetadata (
   const pathSource = sourcePath ? `${row.route ?? 'inventory'}:${sourcePath}` : row.route ?? 'inventory';
   const context = data?.context ?? [];
   const app = group.occurrences.find((item) => item.appCatalog)?.appCatalog;
+  const cloud = group.occurrences.find((item) => item.cloud)?.cloud;
   const sdkFolder = group.occurrences.find((item) => item.sdkFolder)?.sdkFolder;
   const sdkWorkspace = context.find((item) => item.field === 'cwd' || item.field === 'workingDirectory')?.value
     ?? sdkFolder?.cwd;
@@ -76,6 +83,8 @@ export function listingMetadata (
     ?? context.find((item) => item.field === 'git_root')?.value;
   const repositoryValue = context.find((item) => item.field === 'repository')?.value
     ?? sdkFolder?.repository
+    ?? cloud?.repository
+    ?? app?.repository
     ?? app?.workspaces.find((item) => item.projectName)?.projectName;
   const branchValue = app?.workspaces.find((item) => item.branch)?.branch
     ?? context.find((item) => item.field === 'branch')?.value
@@ -86,6 +95,11 @@ export function listingMetadata (
   const gitRootValue = context.find((item) => item.field === 'git_root')?.value ?? sdkFolder?.gitRoot;
   const headCommitValue = context.find((item) => item.field === 'head_commit')?.value ?? sdkFolder?.headCommit;
   const folderStatusValue = classifyListingFolder(workspaceValue ?? null, gitRootValue ?? null, branchValue ?? null);
+  const workspaceUri = row.provenance.workspaceIdentity?.uri ?? null;
+  const locationValue = classifyListingLocation(
+    row.execution ?? null, workspaceValue ?? null, repositoryValue ?? null, gitRootValue ?? null,
+    workspaceValue ? folderStatusValue : null, workspaceUri, cloud?.providerType ?? null,
+  );
   const dates = data?.dates ?? [];
   const creation = dates.find((item) => /(?:creationDate|created_at)$/u.test(item.source));
   const scopedDates = row.backing.status === 'verified' && row.backing.source.kind === 'sdk-events'
@@ -98,20 +112,29 @@ export function listingMetadata (
       ...hint, text: redactText(hint.text).text, evidence: hint.evidence.map((value) => redactText(value).text),
     }] as const)).values()];
   const scanFolder = group.occurrences.find((item) => item.route === 'sdk-folder-scan');
+  const workspaceCount = cloud?.seenInWorkspaces ?? new Set(group.occurrences
+      .filter((item) => path.basename(path.dirname(item.provenance.workspaceStoragePath)).toLowerCase() === 'workspacestorage')
+      .map((item) => item.provenance.workspaceStoragePath.toLowerCase())).size;
   return {
     title: !title ? unknown() : row.titleSource === 'fallback' ? inferred(title, pathSource) : recorded(title, `listing.${row.titleSource}`),
     firstPrompt: first ? recorded(first, quick?.first?.source ?? pathSource) : unknown(),
     lastPrompt: last ? recorded(last, quick?.last?.source ?? pathSource) : unknown(),
     workspace: workspaceValue ? recorded(workspaceValue, app ? 'copilot-app:data.db:workspace' : context.length ? 'listing.context' : 'vscode:workspaceStorage') : unknown(),
     repository: repositoryValue ? recorded(repositoryValue, context.some((item) => item.field === 'repository')
-      ? 'listing.context:repository' : app ? 'copilot-app:data.db:project' : 'sdk-folder:workspace.yaml:repository') : unknown(),
+      ? 'listing.context:repository' : cloud ? `listing:${cloud.providerType}:repository`
+        : app ? 'copilot-app:data.db:project' : 'sdk-folder:workspace.yaml:repository') : unknown(),
     hostType: hostTypeValue ? recorded(hostTypeValue, 'listing.context:host_type') : unknown(),
     repositoryHost: repositoryHostValue ? recorded(repositoryHostValue, 'listing.context:repository_host') : unknown(),
     branch: branchValue ? recorded(branchValue, app ? 'copilot-app:data.db:branch' : 'listing.context:branch') : unknown(),
     gitRoot: gitRootValue ? recorded(gitRootValue, 'listing.context:git_root') : unknown(),
     headCommit: headCommitValue ? recorded(headCommitValue, 'listing.context:head_commit') : unknown(),
     folderStatus: workspaceValue ? recorded(folderStatusValue, 'filesystem:recorded workspace path') : unknown(),
-    models: data?.models.length ? recorded([...data.models], pathSource) : unknown(),
+    location: recorded(locationValue, cloud ? `listing:${cloud.providerType}:location` : 'listing:workspace metadata'),
+    mainFolderHint: unknown(),
+    seenInWorkspaces: workspaceCount > 0 ? recorded(workspaceCount, cloud ? 'vscode:cloud cache workspace count' : 'listing:workspace references') : unknown(),
+    models: data?.models.length ? recorded([...data.models], pathSource)
+      : cloud?.model ? recorded([cloud.model], `listing:${cloud.providerType}:model`)
+        : app?.model ? recorded([app.model], 'copilot-app:data.db:model') : unknown(),
     created: created == null ? unknown() : recorded(created, creation?.source ?? `listing.${row.activitySource}.created`),
     updated: updated == null ? unknown() : recorded(updated, updatedDate?.source ?? `listing.${row.activitySource}`),
     lastEvent: scopedDates.length ? recorded(scopedDates.at(-1)!.timestamp, scopedDates.at(-1)!.source) : unknown(),
@@ -129,5 +152,23 @@ export function listingMetadata (
 export function listingMetadataMap (
   groups: readonly ConversationGroup[], evidence: ReadonlyMap<string, ListingEvidence>,
 ): ListingMetadataMap {
-  return new Map(groups.map((group) => [group.key, listingMetadata(group, evidence)]));
+  const result = new Map(groups.map((group) => [group.key, listingMetadata(group, evidence)]));
+  const knownFolders = new Map<string, string[]>();
+  for (const metadata of result.values()) {
+    const repository = metadata.repository.value?.toLowerCase();
+    const workspace = metadata.workspace.value;
+    if (!repository || !workspace || metadata.folderStatus.value !== 'exists')
+      continue;
+    knownFolders.set(repository, [...(knownFolders.get(repository) ?? []), workspace]);
+  }
+  for (const metadata of result.values()) {
+    const repository = metadata.repository.value?.toLowerCase();
+    if (!repository || (metadata.folderStatus.value !== 'gone' && metadata.folderStatus.value !== 'gone-worktree'))
+      continue;
+    const candidates = [...new Set(knownFolders.get(repository) ?? [])]
+      .sort((left, right) => left.length - right.length || left.localeCompare(right));
+    if (candidates[0])
+      metadata.mainFolderHint = inferred(candidates[0], 'listing:existing workspace path for the same repository');
+  }
+  return result;
 }

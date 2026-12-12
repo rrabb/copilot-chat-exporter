@@ -71,6 +71,7 @@ test('cleanup review merges overlapping evidence and keeps machine rows distinct
   test('cleanup rows report repository, worktree status and parsed-log exportability', () => {
     const candidate = row('worktree', { status: 'hidden', reason: 'uncatalogued-one-shot' }, {
       route: 'sdk-folder-scan',
+      lastUsedByClient: 'copilot-cli',
       cleanupHints: [{
         code: 'workspace-missing', text: 'The recorded workspace path does not exist.',
         evidence: ['synthetic'], confidence: 'recorded',
@@ -92,18 +93,46 @@ test('cleanup review merges overlapping evidence and keeps machine rows distinct
     const item = review.candidates[0]!;
     assert.equal(item.workspaceStatus, 'gone · worktree');
     assert.equal(item.repository, 'owner/project');
+    item.mainFolderHint = 'C:\\main';
+    item.recent = true;
+    assert.equal(review.repositories[0]?.repository, 'owner/project');
+    assert.equal(review.repositories[0]?.chats, 1);
     assert.equal(item.exportable, true);
     assert.match(formatCleanupReview(review, 'workspace-missing', {
       layout: 'cards', unicode: false,
     }), /owner\/project · branch agents\/feature · github\.com/u);
+    assert.match(formatCleanupReview(review), /BY REPO \(top 5\)/u);
     assert.match(formatCleanupReview(review, 'workspace-missing', {
       layout: 'cards', unicode: false,
     }), /Its worktree folder was deleted; the chat log is intact and exportable/u);
+    const plainCards = formatCleanupReview(review, 'workspace-missing', {
+      layout: 'cards', unicode: false, color: false,
+    });
+    const plainLines = plainCards.split('\n');
+    const titleIndex = plainLines.findIndex((line) => line.includes('Chat worktree'));
+    assert.equal(plainLines[titleIndex]!.search(/\d/u), 0);
+    assert.equal(plainLines[titleIndex]!.search(/●/u), 11);
+    assert.equal(plainLines.find((line) => line.includes('when'))!.search(/when/u), 2);
+    assert.equal(plainLines.find((line) => line.includes('when'))!.search(/last/u), 11);
+    const mainFolderIndex = plainLines.findIndex((line) => /^\s{2}main\s/u.test(line));
+    assert.equal(plainLines[mainFolderIndex]!.search(/main/u), 2);
+    assert.equal(plainLines[mainFolderIndex]!.search(/C:\\main/u), 11);
+    assert.match(plainCards, /last opened in copilot CLI/u);
+    assert.doesNotMatch(plainCards, /Producer\/client|client VS Code/u);
+    assert.match(plainCards, /✗ C:\\synthetic\.worktrees\\feature\s+\(worktree deleted\)/u);
+    assert.doesNotMatch(plainCards, /\u001b\[/u);
+    const colorCards = formatCleanupReview(review, 'workspace-missing', {
+      layout: 'cards', unicode: false, color: true,
+    });
+    assert.match(colorCards, /\u001b\[2m · \u001b\[(?:22|0)m/u);
+    assert.match(colorCards, /\u001b\[2mmain\u001b\[(?:22|0)m /u);
+    assert.equal(colorCards.replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, ''), plainCards);
     const json = JSON.parse(formatCleanupJson(review)).candidates[0];
     assert.equal(json.branch, 'agents/feature');
     assert.equal(json.headCommit, 'abc123');
     assert.equal(json.workspaceStatus, 'gone · worktree');
     assert.equal(json.exportable, true);
+    assert.equal(json.lastOpenedIn, 'copilot CLI');
   });
   const data = new Map([[candidate.occurrenceId, evidence(500)]]);
   const selection = selectListingSessions([candidate], { showIgnored: true, uncatalogued: 'include' }, data);
@@ -116,6 +145,7 @@ test('cleanup review merges overlapping evidence and keeps machine rows distinct
   assert.equal(csv.trim().split('\r\n').length, 2);
   assert.match(csv, /'=2\+2/u);
   const text = formatCleanupReview(review);
+  assert.match(text, /Uncatalogued chats: worktree removed or possibly orphaned/u);
   for (const category of review.candidates[0]!.categories)
     assert.ok(text.includes(category === 'uncatalogued-sdk-folder' ? 'Uncatalogued SDK folders'
       : category === 'one-shot-run' ? 'one-shot runs'
@@ -177,11 +207,11 @@ test('possible-orphaned chats split into worktree removed and possibly orphaned 
   });
   assert.match(cards, /WORKTREE REMOVED/u);
   assert.match(cards, /NOT orphaned · worktree removed · repo owner\/repo · branch agents\/feature/u);
-  assert.match(cards, /folder\s+✗ worktree deleted · C:\\synthetic-missing\\feature/u);
-  assert.match(cards, /state\s+not exported · exportable · running \? · not recent/u);
+  assert.match(cards, /folder\s+✗ C:\\synthetic-missing\\feature \(worktree deleted\)/u);
+  assert.match(cards, /export\s+yes/u);
   assert.match(cards, /last opened in VS Code/u);
   assert.doesNotMatch(cards, /client VS Code \(recorded\)/u);
-  assert.ok(cards.indexOf('  2  ') < cards.indexOf('  1  '), 'presentation groups rows without changing category row numbers');
+  assert.ok(cards.indexOf('2 NOT orphaned') < cards.indexOf('1          '), 'presentation groups rows without changing category row numbers');
   const cyan = formatCleanupReview(review, 'possible-orphaned-chat', {
     layout: 'cards', unicode: true, color: true,
   });
@@ -209,6 +239,68 @@ test('one-shot source groups normalize prompt whitespace, keep prefixes short an
       last: null,
     },
   });
+
+  test('cleanup cards fall back from last client to recorded client names', () => {
+    const sdk = {
+      id: 'clients', cwd: 'C:\\project', name: null, forkCount: null,
+      gitRoot: 'C:\\project', repository: 'owner/project', hostType: 'github',
+      repositoryHost: 'github.com', branch: 'main', headCommit: null,
+      createdAt: null, updatedAt: null,
+      clientName: 'github/cli', lastClientName: 'vscode-agent-host',
+    };
+    const withLast = row('with-last', { status: 'hidden', reason: 'confirmed-empty' }, { sdkFolder: sdk });
+    const withCreator = row('with-creator', { status: 'hidden', reason: 'confirmed-empty' }, {
+      sdkFolder: { ...sdk, lastClientName: null },
+    });
+    const evidenceMap = new Map([
+      [withLast.occurrenceId, evidence(10)],
+      [withCreator.occurrenceId, evidence(10)],
+    ]);
+    const review = buildCleanupReview(
+      selectListingSessions([withLast, withCreator], { showIgnored: true }, evidenceMap),
+      {}, evidenceMap,
+    );
+    assert.equal(review.candidates.find((candidate) => candidate.selector.includes('with-last'))?.lastOpenedIn,
+      'VS Code');
+    assert.equal(review.candidates.find((candidate) => candidate.selector.includes('with-creator'))?.lastOpenedIn,
+      'copilot CLI');
+  });
+
+test('cleanup cards omit unknown-only repository rows and use folder status wording', () => {
+  const candidates = [
+    row('unknown-repo', { status: 'hidden', reason: 'confirmed-empty' }, {
+      sdkFolder: {
+        id: 'unknown-repo', cwd: 'C:\\gone', gitRoot: null, repository: null,
+        hostType: null, repositoryHost: null, branch: null, headCommit: null,
+        name: null, forkCount: null, createdAt: null, updatedAt: null,
+        clientName: null, lastClientName: null,
+      },
+    }),
+    row('exists-repo', { status: 'hidden', reason: 'confirmed-empty' }, {
+      sdkFolder: {
+        id: 'exists-repo', cwd: path.resolve('.'), gitRoot: path.resolve('.'), repository: null,
+        hostType: null, repositoryHost: null, branch: null, headCommit: null,
+        name: null, forkCount: null, createdAt: null, updatedAt: null,
+        clientName: null, lastClientName: null,
+      },
+    }),
+  ];
+  const evidenceMap = new Map(candidates.map((candidate) => [candidate.occurrenceId, evidence(10)]));
+  const review = buildCleanupReview(
+    selectListingSessions(candidates, { showIgnored: true }, evidenceMap),
+    {}, evidenceMap,
+  );
+  const cards = formatCleanupReview(review, 'confirmed-empty', {
+    layout: 'cards', unicode: false, color: false,
+  });
+  assert.doesNotMatch(cards, /^\s+repo\s+\? · branch \? · \?/mu);
+  assert.match(cards, /✗ C:\\gone\s+\(folder gone\)|✗ C:\\gone\s+\(\?\)/u);
+  assert.match(cards, /✓ .* \(exists\)/u);
+  const firstTitle = cards.split('\n').find((line) => line.startsWith('1 ')
+    && line.includes('Chat unknown-repo'));
+  assert.ok(firstTitle);
+  assert.equal(firstTitle!.search(/Chat unknown-repo/u), 11);
+});
   const second = row('source-two', { status: 'hidden', reason: 'uncatalogued-one-shot' }, {
     route: 'sdk-folder-scan',
     sdkFolder: {

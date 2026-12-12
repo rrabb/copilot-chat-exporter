@@ -36,6 +36,20 @@ export interface CleanupEvidence {
   source: string;
 }
 
+function lastOpenedIn (group: ConversationGroup): string | null {
+  for (const row of group.occurrences) {
+    if (row.lastUsedByClient)
+      return producerLabel(row.lastUsedByClient);
+    if (row.sdkFolder?.lastClientName)
+      return producerLabel(row.sdkFolder.lastClientName);
+  }
+  for (const row of group.occurrences) {
+    if (row.sdkFolder?.clientName)
+      return producerLabel(row.sdkFolder.clientName);
+  }
+  return null;
+}
+
 function possibleOrphanSubgroups (candidates: readonly CleanupCandidate[]) {
   const members = candidates.filter((candidate) => candidate.categories.includes('possible-orphaned-chat'));
   const groups = [
@@ -68,6 +82,9 @@ export interface CleanupCandidate {
   workspace: string | null;
   workspaceExists: boolean | null;
   workspaceStatus: string | null;
+  mainFolderHint: string | null;
+  location: string | null;
+  lastOpenedIn: string | null;
   repository: string | null;
   hostType: string | null;
   repositoryHost: string | null;
@@ -127,6 +144,12 @@ export interface CleanupCategoryTotal {
   knownBytes: number;
   unknownBytes: number;
 }
+export interface CleanupRepoTotal {
+  repository: string;
+  chats: number;
+  knownBytes: number;
+  unknownBytes: number;
+}
 export interface CleanupReview {
   generatedAt: string;
   largeReviewOnlyBytes: number;
@@ -140,6 +163,7 @@ export interface CleanupReview {
   largeReviewOnlyKnownBytes: number;
   largeReviewOnlyUnknownBytes: number;
   categoryStorageGroups: ReadonlyMap<CleanupCategory, 'files-on-disk' | 'index-only'>;
+  repositories: CleanupRepoTotal[];
 }
 export interface CleanupExportInventory {
   sessionIds: ReadonlySet<string>;
@@ -515,6 +539,9 @@ function chatCandidate (
     workspace,
     workspaceExists: workspaceExists(workspace),
     workspaceStatus: normal.workspaceStatus,
+    mainFolderHint: normal.mainFolderHint,
+    location: normal.location,
+    lastOpenedIn: lastOpenedIn(group),
     repository: normal.repository,
     hostType: normal.hostType,
     repositoryHost: normal.repositoryHost,
@@ -577,6 +604,9 @@ function emptyFolderCandidate (
     workspace: null,
     workspaceExists: null,
     workspaceStatus: null,
+    mainFolderHint: null,
+    location: null,
+    lastOpenedIn: null,
     repository: null,
     hostType: null,
     repositoryHost: null,
@@ -688,6 +718,24 @@ export function buildCleanupReview (
       cleanupPaths.set(sourcePath, value.bytes);
   }
   const largeReviewOnly = limited.filter((candidate) => candidate.categories.includes('large-review-only'));
+  const repositoryGroups = new Map<string, CleanupRepoTotal>();
+  for (const { candidate } of cleanupRows) {
+    if (!candidate.repository)
+      continue;
+    const key = candidate.repository.toLowerCase();
+    const total = repositoryGroups.get(key) ?? {
+      repository: candidate.repository, chats: 0, knownBytes: 0, unknownBytes: 0,
+    };
+    total.chats += 1;
+    if (candidate.bytes.value === null)
+      total.unknownBytes += 1;
+    else
+      total.knownBytes += candidate.bytes.value;
+    repositoryGroups.set(key, total);
+  }
+  const repositories = [...repositoryGroups.values()].sort((left, right) =>
+    right.chats - left.chats || right.knownBytes - left.knownBytes
+      || left.repository.localeCompare(right.repository)).slice(0, 5);
   return {
     generatedAt: new Date(now).toISOString(),
     largeReviewOnlyBytes: CLEANUP_LARGE_REVIEW_ONLY_BYTES,
@@ -701,6 +749,7 @@ export function buildCleanupReview (
     largeReviewOnlyKnownBytes: largeReviewOnly.reduce((sum, candidate) => sum + (candidate.bytes.value ?? 0), 0),
     largeReviewOnlyUnknownBytes: largeReviewOnly.filter((candidate) => candidate.bytes.value === null).length,
     categoryStorageGroups,
+    repositories,
   };
 }
 export function formatCleanupByteSize (bytes: number): string {
@@ -730,7 +779,7 @@ const CATEGORY_LABELS: Record<CleanupCategory, string> = {
 const CATEGORY_GROUP_MEANINGS: Record<CleanupCategory, string> = {
   'uncatalogued-sdk-folder': 'No app or VS Code catalog lists it',
   'one-shot-run': 'Mostly scripted or CLI runs',
-  'possible-orphaned-chat': 'A VS Code client marker has no supported catalog match',
+  'possible-orphaned-chat': 'Uncatalogued chats: worktree removed or possibly orphaned',
   'workspace-missing': 'Its workspace path no longer exists',
   'duplicate-content': 'Another file has the same exact hash',
   'confirmed-empty': 'No prompts at all',
@@ -806,6 +855,11 @@ function singleLine (value: unknown): string {
   return value === null || value === undefined ? '?' : String(value)
     .replace(/[\r\n\t]+/gu, ' ').replace(/\s{2,}/gu, ' ').trim();
 }
+const ANSI_PATTERN = /\u001b\[[0-?]*[ -/]*[@-~]/gu;
+const visibleText = (value: string) => value.replace(ANSI_PATTERN, '');
+const visibleLength = (value: string) => Array.from(visibleText(value)).length;
+const padVisibleEnd = (value: string, width: number) =>
+  `${value}${' '.repeat(Math.max(0, width - visibleLength(value)))}`;
 function fact (value: unknown): string {
   return value === null || value === undefined ? '?' : String(value);
 }
@@ -874,25 +928,60 @@ function wrappedLines (value: string, width: number): string[] {
     lines.push(current);
   return lines;
 }
+const CARD_INDENT = '  ';
+const CARD_LABEL_WIDTH = 8;
+const CARD_VALUE_COLUMN = CARD_INDENT.length + CARD_LABEL_WIDTH + 1;
 function wrappedValue (label: string, value: string, width: number, color: boolean, dim = false): string[] {
-  const prefix = `    ${label.padEnd(10)} `;
+  const prefix = `${CARD_INDENT}${label.padEnd(CARD_LABEL_WIDTH)} `;
   const available = Math.max(20, width - prefix.length);
-  const lines = wrappedLines(value, available);
+  const lines = wrappedLines(visibleText(value), available);
   return lines.map((line, index) => {
-    const text = `${index === 0 ? styled(prefix, color, DIM) : ' '.repeat(prefix.length)}${line}`;
-    return dim ? styled(text, color, DIM) : text;
+    const shownLabel = index === 0 ? styled(prefix, color, DIM) : ' '.repeat(prefix.length);
+    const shownValue = dim ? styled(line, color, DIM) : styleDotSegments(line, color);
+    return `${shownLabel}${shownValue}`;
   });
 }
+const DOT_LABELS = [
+  'last opened in', 'last', 'created', 'main', 'sub-agents', 'workspace', 'branch', 'repo',
+] as const;
+function styleDotSegments (value: string, color: boolean): string {
+  if (!color || !value.includes(' · '))
+    return value;
+  return value.split(' · ').map((segment, index) => {
+    const match = DOT_LABELS.map((label) => [label, segment.startsWith(`${label} `)] as const)
+      .find((item) => item[1]);
+    let shown: string;
+    if (match) {
+      const label = match[0];
+      shown = `${styled(label, color, DIM)}${segment.slice(label.length)}`;
+    } else if (segment.startsWith('exported')) {
+      shown = styled(segment, color, '\u001b[32m');
+    } else {
+      shown = index % 2 === 1 ? styled(segment, color, DIM) : segment;
+    }
+    return shown;
+  }).join(styled(' · ', color, DIM));
+}
+function styleCallout (value: string, color: boolean): string {
+  if (!color)
+    return value;
+  return value.split(' · ').map((segment) => styled(segment, color, '\u001b[36m'))
+    .join(styled(' · ', color, DIM));
+}
 function categoryReason (candidate: CleanupCandidate, category: CleanupCategory): string {
+  const producer = candidate.producer.label
+    .split('; ')
+    .filter((part) => part.startsWith('producer '))
+    .join('; ') || 'producer unknown';
   if ((category === 'possible-orphaned-chat' || category === 'workspace-missing')
     && isWorktreeRemoved(candidate) && candidate.exportable) {
     return 'Its worktree folder was deleted; the chat log is intact and exportable. '
-      + `Source: ${candidate.producer.label} (${candidate.producer.confidence}).`;
+      + `${producer} (${candidate.producer.confidence}).`;
   }
   const evidence = candidate.evidence.filter((item) =>
     item.code === category || candidate.categories.includes(item.code as CleanupCategory))
     .map((item) => item.text).join(' ');
-  return `${evidence || '?'} Source: ${candidate.producer.label} (${candidate.producer.confidence}).`;
+  return `${evidence || '?'} ${producer} (${candidate.producer.confidence}).`;
 }
 
 export function isWorktreeRemoved (candidate: CleanupCandidate): boolean {
@@ -938,7 +1027,10 @@ function formatCleanupSummary (review: CleanupReview, warning: string, options: 
   const summaryLabel = (category: CleanupCategory) => strictUncataloguedSubset(category)
     ? CATEGORY_LABELS[category] : CATEGORY_LABELS[category].replace(/^└ /u, '');
   const tableRow = (total: CleanupCategoryTotal, stripe: number) => {
-    const line = ` ${summaryLabel(total.category).padEnd(labelWidth)}  ${String(total.count).padStart(countWidth)}  ${cleanSize(total.knownBytes, total.unknownBytes).padStart(sizeWidth)}  ${clipped(CATEGORY_GROUP_MEANINGS[total.category], meaningWidth)}`;
+    const meaning = total.category === 'possible-orphaned-chat'
+      ? CATEGORY_GROUP_MEANINGS[total.category]
+      : clipped(CATEGORY_GROUP_MEANINGS[total.category], meaningWidth);
+    const line = ` ${summaryLabel(total.category).padEnd(labelWidth)}  ${String(total.count).padStart(countWidth)}  ${cleanSize(total.knownBytes, total.unknownBytes).padStart(sizeWidth)}  ${meaning}`;
     return stripe % 2 ? colored(line, options.color === true) : line;
   };
   const heading = (label: string) => colored(` ${label}`, options.color === true, bold);
@@ -986,6 +1078,13 @@ function formatCleanupSummary (review: CleanupReview, warning: string, options: 
   ] satisfies CleanupCategory[]).filter((category) => review.categories.find((item) =>
     item.category === category && review.categoryStorageGroups.get(item.category) === 'index-only')));
   renderGroup('REVIEW ONLY (big ≠ junk)', ['large-review-only']);
+  if (review.repositories.length) {
+    lines.push(heading('BY REPO (top 5)'),
+      ` ${'REPOSITORY'.padEnd(54)}  ${'CHATS'.padStart(5)}  KNOWN SIZE`);
+    for (const repository of review.repositories)
+      lines.push(` ${clipped(repository.repository, 54).padEnd(54)}  ${String(repository.chats).padStart(5)}  ${cleanSize(repository.knownBytes, repository.unknownBytes)}`);
+    lines.push('');
+  }
   const ZERO_LABELS: Partial<Record<CleanupCategory, string>> = {
     'duplicate-content': 'duplicates',
     ambiguous: 'ambiguous',
@@ -1089,26 +1188,29 @@ function formatCleanupCards (
 ): string[] {
   const lines: string[] = [];
   shown.forEach((candidate, index) => {
-    const number = ` ${String(originalNumbers.get(candidate) ?? index + 1).padStart(2)}  `;
+    const number = `${String(originalNumbers.get(candidate) ?? index + 1)} `;
+    const worktreeRemoved = category === 'possible-orphaned-chat' && isWorktreeRemoved(candidate);
+    const worktreeCallout = worktreeRemoved
+      ? `NOT orphaned · worktree removed · repo ${candidate.repository ?? '?'} · branch ${candidate.branch ?? '?'}`
+      : null;
+    if (worktreeCallout)
+      lines.push(`${styled(number, color, '\u001b[1m')}${styleCallout(worktreeCallout, color)}`);
     const markerWidth = '● RECENT  '.length;
     const marker = candidate.recent ? '● RECENT  ' : ' '.repeat(markerWidth);
-    const titleStart = Array.from(number + marker).length;
-    const title = titleLines(candidate.title, width - titleStart);
+    const firstTitlePrefix = worktreeCallout
+      ? `${' '.repeat(CARD_VALUE_COLUMN)}${candidate.recent ? marker : ''}`
+      : `${padVisibleEnd(styled(number, color, '\u001b[1m'), CARD_VALUE_COLUMN)}${candidate.recent ? marker : ''}`;
+    const titleWidth = Math.max(20, width - CARD_VALUE_COLUMN - (candidate.recent ? markerWidth : 0));
+    const title = titleLines(candidate.title, titleWidth);
     title.forEach((line, lineIndex) => {
-      const leading = lineIndex === 0 ? number : ' '.repeat(titleStart);
-      const markerText = lineIndex === 0
-        ? candidate.recent ? styled(marker, color, '\u001b[33m') : marker : '';
-      lines.push(`${styled(leading, color, '\u001b[1m')}${markerText}${styled(line, color, '\u001b[1m')}`);
+      const prefix = lineIndex === 0 ? firstTitlePrefix
+        : ' '.repeat(CARD_VALUE_COLUMN);
+      const markerPrefix = lineIndex === 0 && candidate.recent
+        ? styled(marker, color, '\u001b[33m') : '';
+      const titlePrefix = lineIndex === 0 && candidate.recent
+        ? prefix.slice(0, -markerWidth) : prefix;
+      lines.push(`${titlePrefix}${markerPrefix}${styled(line, color, '\u001b[1m')}`);
     });
-    const worktreeRemoved = category === 'possible-orphaned-chat' && isWorktreeRemoved(candidate);
-    if (worktreeRemoved) {
-      const findingLines = wrappedValue('',
-        `NOT orphaned · worktree removed · repo ${candidate.repository ?? '?'} · branch ${candidate.branch ?? '?'}`,
-        width, color);
-      lines.push(...(color
-        ? findingLines.map((line) => styled(line, true, '\u001b[36m'))
-        : findingLines));
-    }
     const composition = candidate.byteComposition;
     lines.push(...wrappedValue('when',
       `last ${shortDate(candidate.updated, null)} (${candidate.ageDays === null ? '?' : `${candidate.ageDays}d`}) · created ${shortLocalDateTime(candidate.created)}`,
@@ -1119,17 +1221,21 @@ function formatCleanupCards (
     lines.push(...wrappedValue('work',
       `${counted(candidate.prompts, 'prompt')} · ${counted(candidate.responses, 'reply', 'replies')} · ${counted(candidate.toolCalls, 'tool')} · ${counted(candidate.subagents, 'sub-agent')} · ${counted(candidate.filesEdited, 'file edited', 'files edited')} · ${candidate.models.join(', ') || '?'}`,
       width, color));
-    lines.push(...wrappedValue('repo',
-      `${candidate.repository ?? '?'} · branch ${candidate.branch ?? '?'} · ${candidate.repositoryHost ?? candidate.hostType ?? '?'}`,
-      width, color));
+    const repository = candidate.repository ?? null;
+    const branch = candidate.branch ?? null;
+    const host = candidate.repositoryHost ?? candidate.hostType ?? null;
+    if (repository || branch || host)
+      lines.push(...wrappedValue('repo',
+        `${repository ?? '?'} · branch ${branch ?? '?'} · ${host ?? '?'}`,
+        width, color));
     const mark = workspaceMark(candidate.workspaceExists, unicode);
-    const displayedMark = worktreeRemoved ? '✗' : mark;
+    const displayedMark = mark === 'ok' ? '✓' : mark === 'gone' ? '✗' : mark;
     const workspace = candidate.workspace ?? '?';
-    const workspaceText = worktreeRemoved
-      ? `${displayedMark} worktree deleted · ${workspace}`
-      : candidate.workspaceExists === false
-        ? `${mark} missing · ${workspace}`
-        : `${mark} ${candidate.workspaceExists === true ? 'exists' : '?'} · ${workspace}`;
+    const folderState = candidate.workspaceStatus === 'gone · worktree' ? 'worktree deleted'
+      : candidate.workspaceStatus === 'gone' ? 'folder gone'
+        : candidate.workspaceStatus === 'exists' ? 'exists'
+          : '?';
+    const workspaceText = `${displayedMark} ${workspace} (${folderState})`;
     const workspaceLines = wrappedValue('folder', workspaceText, width, color);
     if (color && candidate.workspaceExists !== null) {
       const markColor = worktreeRemoved ? '\u001b[36m'
@@ -1138,12 +1244,18 @@ function formatCleanupCards (
         markColor));
     }
     lines.push(...workspaceLines);
-    const exported = candidate.exported === true ? styled('exported', color, '\u001b[32m')
+    if (candidate.mainFolderHint)
+      lines.push(...wrappedValue('main', candidate.mainFolderHint, width, color));
+    const exported = candidate.exported === true ? 'exported'
       : candidate.exported === null ? 'exported ?' : 'not exported';
     const running = candidate.running === true ? 'running' : candidate.running === null ? 'running ?' : 'not running';
     const recent = candidate.recent === true ? 'recent' : candidate.recent === null ? 'recent ?' : 'not recent';
-    const exportable = candidate.exportable ? 'exportable' : `not exportable (${candidate.exportableReason ?? '?'})`;
-    lines.push(...wrappedValue('state', `${exported} · ${exportable} · ${running} · ${recent}`, width, color, false));
+    lines.push(...wrappedValue('state',
+      `${exported} · ${running} · ${recent} · last opened in ${candidate.lastOpenedIn ?? '?'}`,
+      width, color, false));
+    lines.push(...wrappedValue('export',
+      candidate.exportable ? 'yes' : `no (${candidate.exportableReason ?? '?'})`,
+      width, color));
     lines.push(...wrappedValue('why', categoryReason(candidate, category), width, color, true));
     lines.push(...wrappedValue('selector', candidate.selector, width, color, true));
     if (candidate.notes.length)
@@ -1182,7 +1294,8 @@ function formatCleanupTable (
   widths[6] = Math.max(16, Math.min(widths[6]!, width - fixed));
   const main = (cells: readonly string[]) => cells.map((cell, index) => {
     const clippedCell = index === 6 ? clipped(cell, widths[index]!) : cell;
-    return index <= 2 ? clippedCell.padStart(widths[index]!) : clippedCell.padEnd(widths[index]!);
+    const padding = ' '.repeat(Math.max(0, widths[index]! - visibleLength(clippedCell)));
+    return index <= 2 ? `${padding}${clippedCell}` : `${clippedCell}${padding}`;
   }).join('  ');
   const lines = [
     styled(main(headings), color, '\u001b[1m'),
@@ -1193,7 +1306,10 @@ function formatCleanupTable (
     const cells = [...row];
     const mark = workspaceMark(candidate.workspaceExists, unicode);
     if (color && candidate.workspaceExists !== null)
-      cells[5] = `${styled(mark, true, candidate.workspaceExists ? '\u001b[32m' : '\u001b[31m')} ${candidate.workspace ? path.basename(candidate.workspace) : '?'}`.padEnd(widths[5]! + 9);
+      cells[5] = padVisibleEnd(
+        `${styled(mark, true, candidate.workspaceExists ? '\u001b[32m' : '\u001b[31m')} ${candidate.workspace ? path.basename(candidate.workspace) : '?'}`,
+        widths[5]!,
+      );
     if (color && candidate.recent)
       cells[7] = styled(cells[7]!, true, '\u001b[33m');
     lines.push(main(cells));
@@ -1208,7 +1324,8 @@ function formatCleanupTable (
       isWorktreeRemoved(candidate)
         ? `folder worktree deleted · ${candidate.workspace ?? '?'}`
         : `folder ${candidate.workspace ?? '?'} (${candidate.workspaceStatus ?? '?'})`,
-      candidate.exportable ? 'exportable' : `not exportable (${candidate.exportableReason ?? '?'})`,
+      candidate.mainFolderHint ? `main ${candidate.mainFolderHint}` : '',
+      candidate.exportable ? 'export yes' : `export no (${candidate.exportableReason ?? '?'})`,
       candidate.exported === true ? 'exported' : candidate.exported === false ? 'not exported' : '',
       candidate.running === true ? 'running' : candidate.running === false ? 'not running' : '',
     ].filter(Boolean);
@@ -1239,6 +1356,7 @@ export function formatCleanupJson (review: CleanupReview): string {
       largeReviewOnlyCandidates: review.largeReviewOnlyCandidates,
       largeReviewOnlyKnownBytes: review.largeReviewOnlyKnownBytes,
       largeReviewOnlyUnknownBytes: review.largeReviewOnlyUnknownBytes,
+      repositories: review.repositories,
       categoryTotals: review.categories,
       reclaimableBytes: null,
     },
@@ -1265,7 +1383,7 @@ function csvCell (value: unknown): string {
 export const CLEANUP_CSV_COLUMNS = [
   'candidateId', 'categories', 'title', 'selector', 'source', 'route', 'created', 'updated', 'ageDays',
   'prompts', 'responses', 'toolCalls', 'subagents', 'filesEdited', 'models',
-  'workspace', 'workspaceExists', 'workspaceStatus', 'repository', 'hostType', 'repositoryHost',
+  'workspace', 'workspaceExists', 'workspaceStatus', 'mainFolderHint', 'location', 'lastOpenedIn', 'repository', 'hostType', 'repositoryHost',
   'branch', 'gitRoot', 'headCommit', 'exportable', 'exportableReason', 'exported', 'running', 'recent',
   'bytes', 'byteBasis', 'bytesComplete', 'mainBytes', 'subagentBytes', 'subagentScopes',
   'workspaceBytes', 'workspaceFiles', 'evidence', 'confidence', 'state', 'notes', 'changedDuringReview',
@@ -1325,7 +1443,7 @@ export function formatCleanupReviewHtml (review: CleanupReview): string {
 <td>${total.category === 'possible-orphaned-chat'
       ? html(isWorktreeRemoved(candidate) ? 'worktree removed' : 'possibly orphaned') : ''}</td>
 <td>${html(candidate.title)}</td><td><code>${html(candidate.selector)}</code></td>
-<td>${html(candidate.workspace ?? '?')}<br>Status: ${html(candidate.workspaceStatus ?? '?')}<br>Repository: ${html(candidate.repository ?? '?')}<br>Host: ${html(candidate.repositoryHost ?? candidate.hostType ?? '?')}<br>Branch: ${html(candidate.branch ?? '?')}<br>Git root: ${html(candidate.gitRoot ?? '?')}<br>Head commit: ${html(candidate.headCommit ?? '?')}</td>
+<td>${html(candidate.workspace ?? '?')}<br>Status: ${html(candidate.workspaceStatus ?? '?')}<br>Main folder: ${html(candidate.mainFolderHint ?? '?')}<br>Location: ${html(candidate.location ?? '?')}<br>Repository: ${html(candidate.repository ?? '?')}<br>Host: ${html(candidate.repositoryHost ?? candidate.hostType ?? '?')}<br>Branch: ${html(candidate.branch ?? '?')}<br>Git root: ${html(candidate.gitRoot ?? '?')}<br>Head commit: ${html(candidate.headCommit ?? '?')}</td>
 <td>Exportable: ${html(yesNoUnknown(candidate.exportable))}${candidate.exportableReason ? `<br>${html(candidate.exportableReason)}` : ''}<br>Previously exported: ${html(yesNoUnknown(candidate.exported))}<br>Running: ${html(yesNoUnknown(candidate.running))}<br>Recent: ${html(yesNoUnknown(candidate.recent))}</td>
 <td>${html(candidate.state ?? 'visible')}</td><td>${html(candidate.evidence
       .filter((item) => item.code === total.category).map((item) => item.text).join(' ') || '?')}
@@ -1340,6 +1458,7 @@ export function formatCleanupReviewHtml (review: CleanupReview): string {
 <title>Copilot cleanup review</title><style>body{font:16px system-ui;margin:2rem}table{border-collapse:collapse;width:100%;font-size:.85rem}th,td{border:1px solid #ccc;padding:.4rem;text-align:left;vertical-align:top}th{background:#eef3f8}.metric{font-size:1.2rem}</style></head>
 <body><h1>Cleanup review</h1><p class="metric">${review.distinctCandidates} distinct cleanup candidates, ${html(review.knownBytes)} known source bytes, ${review.unknownByteCandidates} unknown-byte candidates.</p>
 <p class="metric">Large review-only total: ${review.largeReviewOnlyCandidates} candidates, ${html(review.largeReviewOnlyKnownBytes)} known bytes, ${review.largeReviewOnlyUnknownBytes} unknown-byte candidates. It is excluded from the distinct cleanup total.</p>
+${review.repositories.length ? `<h2>By repo (top 5)</h2><table><thead><tr><th>Repository</th><th>Chats</th><th>Known size</th></tr></thead><tbody>${review.repositories.map((repo) => `<tr><td>${html(repo.repository)}</td><td>${repo.chats}</td><td>${html(cleanSize(repo.knownBytes, repo.unknownBytes))}</td></tr>`).join('')}</tbody></table>` : ''}
 <p><strong>Read only.</strong> A category is not evidence that a source is safe to remove. Bytes aren't reclaimable disk space. Unknown bytes aren't zero. Age counts from last activity and is context only.</p>
 <p><strong>Already exported</strong> means a Markdown export under <code>%USERPROFILE%\\.copilot\\cce-quarantine\\...\\exports\\</code> records the same Session ID. <strong>Running</strong> means a matching source contains <code>inuse.*.lock</code>. Unknown values show <code>?</code>.</p>${categories}</body></html>`;
 }

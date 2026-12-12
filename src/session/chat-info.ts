@@ -2,10 +2,10 @@ import path from 'node:path';
 import { redactText } from '../redaction.ts';
 import type { SessionInventory } from './inventory.ts';
 import type { ListingEvidence, ListingFileChange, ListingTurnEvidence } from './listing-evidence-types.ts';
-import type { SessionOccurrence } from './sources.ts';
+import type { CloudSessionMetadata, SessionListLocation, SessionOccurrence } from './sources.ts';
 import { collectListingEvidence } from './listing-evidence.ts';
 import { createListingFileCache } from './listing-file-cache.ts';
-import { listingMetadata } from './listing-metadata.ts';
+import { listingMetadataMap } from './listing-metadata.ts';
 import { inspectSdkSelection } from './sdk-export.ts';
 import { currentSessionFromEnv } from './locate.ts';
 import { dateCell, groupOccurrences, offsetLabel, parentKey, sessionType, shortIds } from './listing-model.ts';
@@ -78,6 +78,9 @@ export interface ChatInfo {
   selector: string; fullKey: string; backingId: string; sourceKind: string; sourcePath: string | null;
   identityEvidence: string[]; indexKeys: string[]; occurrenceIds: string[];
   projects: ChatInfoProject[]; cwd: string | null; workspaceStatus: ListingFolderStatus | null;
+  location: SessionListLocation;
+  mainFolderHint: string | null;
+  cloud: CloudSessionMetadata | null;
   repository: string | null; hostType: string | null; repositoryHost: string | null; branch: string | null;
   gitRoot: string | null; headCommit: string | null;
   created: number | null; updated: number | null; updatedBasis?: string | null; promptCount: number | null; replyCount: number | null;
@@ -143,6 +146,12 @@ export function selectChatInfoOccurrence (inventory: SessionInventory, selector?
   if (exactChildGroups.length === 1) return exactChildGroups[0]!.representative;
   if (exactChildGroups.length > 1)
     throw new ChatInfoSelectionError(`The selector matches ${exactChildGroups.length} SDK child conversations. Pass a verified qualified SDK key.`);
+  const compact = wanted.replaceAll('-', '').toLowerCase();
+  const cloudGroups = groupOccurrences(inventory.occurrences.filter((row) => row.cloud
+    && [row.cloud.taskId, row.cloud.resource, row.cloud.legacyResource, row.cloud.cloudSessionId]
+      .filter((value): value is string => Boolean(value))
+      .some((value) => value.toLowerCase() === wanted!.toLowerCase()
+        || /^[0-9a-f]{8,32}$/iu.test(wanted!) && value.replaceAll('-', '').toLowerCase().startsWith(compact))));
   const checked = inspectSdkSelection(inventory.occurrences, inventory.diagnostics, wanted);
   if (checked.blockingDiagnostics.length)
     throw new ChatInfoSelectionError('The selector could hide a chat and cannot be resolved safely. Exact Local paths and verified SDK keys are available in --list.');
@@ -151,6 +160,12 @@ export function selectChatInfoOccurrence (inventory: SessionInventory, selector?
   const sdkMatches = sdk === null ? [] : Array.isArray(sdk) ? sdk : [sdk];
   if (local.length > 1) throw new ChatInfoSelectionError(`The selector matches ${local.length} Local conversations. Pass an exact .jsonl path.`);
   if (sdkMatches.length > 1) throw new ChatInfoSelectionError(`The selector matches ${sdkMatches.length} SDK conversations. Pass a verified qualified SDK key.`);
+  if (cloudGroups.length > 1)
+    throw new ChatInfoSelectionError(`The selector matches ${cloudGroups.length} cloud or remote conversations. Pass the full task ID.`);
+  if (cloudGroups.length === 1 && (local.length || sdkMatches.length || checked.unresolvedSdk.length))
+    throw new ChatInfoSelectionError('The selector matches a cloud or remote conversation and a local source. Pass a full task ID or an exact local selector.');
+  if (cloudGroups.length === 1)
+    return cloudGroups[0]!.representative;
   if (local.length === 1 && sdkMatches.length === 1)
     throw new ChatInfoSelectionError('The selector matches both a Local and an SDK chat. Pass an exact Local .jsonl path or a verified qualified SDK key.');
   if (local.length === 1) return local[0]!;
@@ -319,7 +334,7 @@ export async function buildChatInfo (inventory: SessionInventory, selected: Sess
   };
   const titles = detailedTitles(selectedGroup, evidence);
   const title = redacted(detailedTitle(selectedGroup, titles));
-  const normalized = listingMetadata(selectedGroup, evidence);
+  const normalized = listingMetadataMap(groups, evidence).get(selectedGroup.key)!;
   const metrics = detailedMetrics(selectedGroup, data);
   const counts = turnCountAndReplyCount(data);
   const edits = sumEditLines(data);
@@ -361,6 +376,7 @@ export async function buildChatInfo (inventory: SessionInventory, selected: Sess
   const groupedStorage = storageGroups(artifacts);
   const ownBytes = groupedStorage.filter((group) => group.kind !== 'shared' && group.bytes !== null).map((group) => group.bytes!);
   const source = selected.backing.status === 'verified' ? selected.backing.source : null;
+  const cloud = selectedGroup.occurrences.find((row) => row.cloud)?.cloud ?? null;
   const sourceMetadata = listingSourceMetadata(selected);
   const selectedUpdated = listingSelectionDate(selectedGroup, 'updated');
   const sourceOccurrences = selectedGroup.occurrences.map((row) => ({
@@ -368,7 +384,9 @@ export async function buildChatInfo (inventory: SessionInventory, selected: Sess
     metadata: listingSourceMetadata(row),
   }));
   const warningSet = new Set<string>();
-  if (source === null) warningSet.add(selected.backing.status === 'unsupported' ? 'Backing uses an unsupported provider.' : 'Backing is unresolved.');
+  if (source === null && !cloud) warningSet.add(selected.backing.status === 'unsupported' ? 'Backing uses an unsupported provider.' : 'Backing is unresolved.');
+  if (cloud?.providerType !== undefined && selected.execution === 'cloud')
+    warningSet.add('☁ Cloud · conversation on GitHub · not stored locally. VS Code can open it from the Chat Sessions view.');
   data.flags.forEach((flag) => warningSet.add(redacted(flag)));
   data.diagnostics.forEach((item) => warningSet.add(redacted(`${item.path}: ${item.description}`)));
   if (source?.kind === 'sdk-events') [...source.identityWarnings, ...source.scopeWarnings].forEach((item) => warningSet.add(redacted(item)));
@@ -381,14 +399,17 @@ export async function buildChatInfo (inventory: SessionInventory, selected: Sess
   const mainSelector = sessionType(selected) === 'sub-agent' ? selected.sessionId : shortIds(groups).get(selectedGroup.key) ?? selected.sessionId;
   const exportSupport = source && data.state === 'read' ? 'yes' : 'no';
   const exportReason = exportSupport === 'yes' ? null
-    : data.diagnostics[0] ? data.diagnostics[0].description : 'The source log did not parse.';
+    : selected.execution === 'cloud' ? 'The conversation is stored on GitHub and is not stored locally.'
+      : data.diagnostics[0] ? data.diagnostics[0].description : 'The source log did not parse.';
   return {
     schemaVersion: 0, unstable: true, title, titleSources: titles.map((item) => ({ source: item.source, value: redacted(item.value) })),
     type: typeFor(selected), status: statusFor(selected), exportSupport, exportReason,
     source: sourceMetadata, sources: sourceOccurrences,
     selector: mainSelector, fullKey: selected.sessionId,
     backingId: source?.sessionId ?? selected.sessionId,
-    sourceKind: source ? source.kind === 'local-journal' ? 'Local journal' : 'SDK events' : 'Unresolved backing',
+    sourceKind: source ? source.kind === 'local-journal' ? 'Local journal' : 'SDK events'
+      : cloud ? selected.execution === 'cloud' ? 'GitHub cloud list metadata' : 'Remote host list metadata'
+        : 'Unresolved backing',
     sourcePath: source ? redacted(source.path) : null,
     identityEvidence: source?.kind === 'sdk-events' ? [...source.identityEvidence, ...source.identityWarnings, ...source.scopeWarnings].map(redacted) : [],
     indexKeys: [...new Set(selectedGroup.occurrences.flatMap((row) => row.provenance.indexKey ? [row.provenance.indexKey] : []))].map(redacted),
@@ -396,6 +417,9 @@ export async function buildChatInfo (inventory: SessionInventory, selected: Sess
     projects: detailedProjects(selectedGroup).map((project) => ({ name: redacted(project.label), uri: redacted(project.key), kind: project.kind })),
     cwd: normalized.workspace.value ? redacted(normalized.workspace.value) : null,
     workspaceStatus: normalized.folderStatus.value,
+    location: normalized.location.value ?? 'no-workspace',
+    mainFolderHint: normalized.mainFolderHint.value ? redacted(normalized.mainFolderHint.value) : null,
+    cloud: cloud ? { ...cloud, sources: cloud.sources.map(redacted) } : null,
     repository: normalized.repository.value ? redacted(normalized.repository.value) : null,
     hostType: normalized.hostType.value ? redacted(normalized.hostType.value) : null,
     repositoryHost: normalized.repositoryHost.value ? redacted(normalized.repositoryHost.value) : null,
@@ -404,7 +428,9 @@ export async function buildChatInfo (inventory: SessionInventory, selected: Sess
     headCommit: normalized.headCommit.value ? redacted(normalized.headCommit.value) : null,
     created: metrics.created, updated: metrics.updated, updatedBasis: selectedUpdated.basis, promptCount: counts.promptCount, replyCount: counts.replyCount,
     canceledTurns: turns.filter((turn) => turn.canceled).length, errorTurns: turns.filter((turn) => turn.error).length,
-    subagentCount: children.length, models: [...new Set(data.models.map(listingModelLabel))], modelChain: modelSequence(data.turns),
+    subagentCount: children.length,
+    models: [...new Set((data.models.length ? data.models : cloud?.model ? [cloud.model] : []).map(listingModelLabel))],
+    modelChain: data.turns.length ? modelSequence(data.turns) : cloud?.model ? listingModelLabel(cloud.model) : '',
     usage, editCount: edits.editCount, addedLines: edits.added, removedLines: edits.removed, files: edits.files,
     firstPrompt: normalized.firstPrompt.value ?? prompts.first, lastPrompt: normalized.lastPrompt.value ?? prompts.last, topTurns, turns, subagents, relationships, artifacts,
     storageGroups: groupedStorage, scopedPayloadBytes: normalized.eventLogBytes.value,
@@ -413,7 +439,9 @@ export async function buildChatInfo (inventory: SessionInventory, selected: Sess
     totalBytes: ownBytes.length ? ownBytes.reduce((sum, value) => sum + value, 0) : null,
     totalBytesPartial: groupedStorage.filter((group) => group.kind !== 'shared').some((group) => group.partial),
     dates, warnings: [...warningSet], diagnostics: data.diagnostics.map((item) => redacted(`${item.path}: ${item.description}`)),
-    exportCommand: `node src/cli.ts ${parentKey(mainSelector)}${root ? ` --user-data-root "${redacted(root)}"` : ''}`,
+    exportCommand: cloud
+      ? `Open VS Code, open Chat Sessions, and select "${title}".`
+      : `node src/cli.ts ${parentKey(mainSelector)}${root ? ` --user-data-root "${redacted(root)}"` : ''}`,
   };
 }
 function bytesText (bytes: number | null): string {
@@ -535,9 +563,25 @@ function sharedHeader (info: ChatInfo, options: ChatInfoFormatOptions, width: nu
     info.errorTurns ? `${plural(info.errorTurns, 'error')} ⚠️` : '', plural(info.subagentCount, 'sub-agent')].filter(Boolean).join(' · ');
   return [
     `${effects.bold(titleLine)}${'━'.repeat(Math.max(4, width - Array.from(titleLine).length))}`, `${effects.green(statusText(info.status))} · ${info.type}`,
+    ...(info.cloud && info.location === 'cloud-github'
+      ? [effects.bold('☁ cloud · conversation on GitHub · not stored locally')] : []),
+    ...aligned('Location', info.location, 9, width),
     noWrap('Select', info.selector, 9), noWrap('Key', info.fullKey, 9),
     noWrap('Backing', `${info.backingId} (${info.sourceKind})`, 9), ...aligned('Project', context, 9, width),
     ...aligned('Folder', `${info.cwd ?? '?'} · ${listingFolderStatusText(info.workspaceStatus)}`, 9, width),
+    ...aligned('Main folder', info.mainFolderHint ?? '?', 9, width),
+    ...(info.cloud ? [
+      ...aligned('Cloud env', info.cloud.environment ?? '?', 9, width),
+      ...aligned('Cloud state', `${String(info.cloud.status ?? '?')} · meaning unknown`, 9, width),
+      ...aligned('Cloud event', `${info.cloud.eventType ?? '?'} · meaning unknown`, 9, width),
+      ...aligned('Cloud model', info.cloud.model ?? '?', 9, width),
+      ...aligned('Cloud branch', info.cloud.branch ?? '?', 9, width),
+      ...aligned('Cloud PR', info.cloud.pullRequest ? [info.cloud.pullRequest.repository,
+        info.cloud.pullRequest.number === null ? '' : `#${info.cloud.pullRequest.number}`,
+        info.cloud.pullRequest.url].filter(Boolean).join(' · ') : '?', 9, width),
+      ...aligned('Last request', `${date(info.cloud.lastRequestStartedAt)} → ${date(info.cloud.lastRequestEndedAt)}`, 9, width),
+      ...aligned('Cloud refs', `seen in ${info.cloud.seenInWorkspaces} workspaces`, 9, width),
+    ] : []),
     ...aligned('Git root', info.gitRoot ?? '?', 9, width), ...aligned('Commit', info.headCommit ?? '?', 9, width),
     section(`Activity (local, ${offset})`, width, effects),
     ...aligned('Created', `${date(info.created)} · Updated ${date(info.updated)} · Span ${spanText(info.created, info.updated)}`, 9, width),
