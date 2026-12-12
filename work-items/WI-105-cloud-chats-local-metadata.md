@@ -15,7 +15,7 @@ Show every cloud chat that VS Code or the GitHub Copilot app knows about, clearl
 
 ## Background
 
-See [research](../temp-tool-output/261211-wi105-cloud-sessions/research.md). It isn't committed; summarize it here when this item closes.
+See [source research](notes/WI-105/research.md) and [local findings](notes/WI-105/local-findings.md). Local findings 261212: only 1 cloud task (copied into 9 workspace caches); no local conversation, prompts, model, PR or branch.
 
 - VS Code lists cloud sessions from a per-workspace cache (`agentSessions.model.cache` in `state.vscdb`): type, resource, label, timing, metadata, archived.
 - VS Code fetches the conversation from GitHub when you open it (source-based; not checked offline).
