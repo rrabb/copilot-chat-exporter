@@ -50,6 +50,7 @@ function reviewFor (
       workspaceStatus: null,
       mainFolderHint: null,
       location: null,
+      lastOpenedIn: null,
       repository: null,
       hostType: null,
       repositoryHost: null,

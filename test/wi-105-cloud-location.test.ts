@@ -149,6 +149,7 @@ test('location and repo filters use known metadata and a same-repo main folder h
   const gone = path.join(root, 'gone.worktrees', 'old');
   const existing = occurrence('11111111-1111-4111-8111-111111111111', main, 'owner/repository', main);
   const missing = occurrence('22222222-2222-4222-8222-222222222222', gone, 'owner/repository', gone);
+  missing.title = `${'A very long first prompt describes the task in detail. '.repeat(10)}`;
   const groups = groupOccurrences([existing, missing]);
   const metadata = listingMetadataMap(groups, new Map());
   const missingMetadata = metadata.get(groups.find((group) => group.representative === missing)!.key)!;
@@ -159,5 +160,10 @@ test('location and repo filters use known metadata and a same-repo main folder h
   assert.equal(selectListingSessions([existing, missing], { repositories: ['REPOSITORY'] }).selectedGroups.length, 2);
   assert.equal(selectListingSessions([existing, missing], { locations: ['local-repo'] }).selectedGroups.length, 1);
   assert.equal(selectListingSessions([existing, missing], { locations: ['worktree'] }).selectedGroups.length, 1);
-  assert.match(formatSessionListing([existing, missing]), /Main folder hint/u);
+  const listing = formatSessionListing([existing, missing]);
+  const hintLine = listing.split('\n').find((line) => line.startsWith('Main folder hint'));
+  assert.ok(hintLine);
+  assert.match(hintLine!, /^Main folder hint · .{1,60}… · /u);
+  assert.ok(hintLine!.endsWith(main));
+  assert.doesNotMatch(hintLine!, /A very long first prompt.*A very long first prompt/u);
 });

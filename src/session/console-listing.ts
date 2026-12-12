@@ -14,6 +14,12 @@ export const UNDIM = '\u001b[22m';
 const ID_CAP = 36;
 const TITLE_CAP = 90;
 
+function shortHintTitle (value: string): string {
+  const cleaned = cleanCell(value);
+  const characters = Array.from(cleaned);
+  return characters.length <= 60 ? cleaned : `${characters.slice(0, 59).join('')}…`;
+}
+
 function consoleType (session: SessionOccurrence): string {
   return listingSourceLabel(session);
 }
@@ -138,7 +144,7 @@ export function formatSessionListing (
     const rich = selection.metadata.get(group.key)!;
     const seen = rich.seenInWorkspaces.value ?? 0;
     const title = `${session.cloud ? `☁ ${session.title || '(untitled)'} · conversation on GitHub · not stored locally`
-      : session.title || '(untitled)'}${session.archived ? ' [archived]' : ''}${cleanupMarker}${children ? ` (+${children} sub)` : ''}${seen > 1 ? ` · seen in ${seen} workspaces` : ''}${rich.mainFolderHint.value ? ` · main folder: ${rich.mainFolderHint.value}` : ''}`;
+      : session.title || '(untitled)'}${session.archived ? ' [archived]' : ''}${cleanupMarker}${children ? ` (+${children} sub)` : ''}${seen > 1 ? ` · seen in ${seen} workspaces` : ''}`;
     lines.push(renderLine([
       created,
       updated,
@@ -163,7 +169,7 @@ export function formatSessionListing (
   for (const group of shown) {
     const mainFolder = selection.metadata.get(group.key)?.mainFolderHint.value;
     if (mainFolder)
-      lines.push(`Main folder hint · ${cleanCell(group.representative.title)} · ${mainFolder}`);
+      lines.push(`Main folder hint · ${shortHintTitle(group.representative.title || '(untitled)')} · ${mainFolder}`);
   }
   const appSelectors = new Map<string, string>();
   for (const group of shown) {
