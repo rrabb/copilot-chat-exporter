@@ -29,8 +29,8 @@ export const sourceMetadataFields: readonly [keyof ListingSourceMetadata, string
   ['sdkSessionId', 'SDK session ID'],
   ['parentId', 'Parent ID'],
   ['selector', 'Exact selector'],
-  ['createdByClient', 'Created by client'],
-  ['lastUsedByClient', 'Last used by client'],
+  ['createdByClient', 'Catalog client'],
+  ['lastUsedByClient', 'Last opened in client'],
 ];
 
 const redacted = (value: string): string => redactText(value).text;

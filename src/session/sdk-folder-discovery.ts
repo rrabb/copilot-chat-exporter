@@ -195,7 +195,7 @@ async function workspaceMetadata (file: string, folderId: string): Promise<{
   if (metadata.clientName && metadata.lastClientName && metadata.clientName !== metadata.lastClientName)
     diagnostics.push({
       path: file, category: 'ambiguous',
-      description: 'workspace.yaml records different created-client and last-client markers. Both are retained as evidence, not as a catalog-owner claim.',
+      description: 'workspace.yaml records different client_name and last_client_name markers. Neither proves which client created the session.',
     });
   return { metadata, identityValid, diagnostics };
 }
@@ -442,8 +442,8 @@ export async function discoverUncataloguedSdkFolders (
       route: 'sdk-folder-scan', diagnostics: workspace.diagnostics, storage: 'sdk-events', client: null,
       itemKind: 'chat', execution: 'unknown', itemId: entry.name, sdkSessionId: entry.name,
       selector: `sdk-folder:/${entry.name}`,
-      createdByClient: normalizedClient(workspace.metadata.clientName),
-      lastUsedByClient: normalizedClient(workspace.metadata.lastClientName),
+      createdByClient: null,
+      lastUsedByClient: normalizedClient(workspace.metadata.lastClientName ?? workspace.metadata.clientName),
       cleanupHints: hints, sdkEventLogBytes: eventStat.size, sdkFolder: workspace.metadata,
     };
     const measured = await safeMeasureFolder(directory);

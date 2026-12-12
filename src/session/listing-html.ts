@@ -34,7 +34,7 @@ export function sourceDetails (group: ConversationGroup): string {
       ['itemKind', 'Item kind'], ['execution', 'Execution'],
     ] as const;
     const clientHistoryFields = [
-      ['createdByClient', 'Created by client'], ['lastUsedByClient', 'Last used by client'],
+      ['createdByClient', 'Catalog client'], ['lastUsedByClient', 'Last opened in client'],
     ] as const;
     const compactFields = [
       ...classificationFields,
