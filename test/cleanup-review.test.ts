@@ -92,10 +92,13 @@ test('cleanup review merges overlapping evidence and keeps machine rows distinct
     const item = review.candidates[0]!;
     assert.equal(item.workspaceStatus, 'gone · worktree');
     assert.equal(item.repository, 'owner/project');
+    assert.equal(review.repositories[0]?.repository, 'owner/project');
+    assert.equal(review.repositories[0]?.chats, 1);
     assert.equal(item.exportable, true);
     assert.match(formatCleanupReview(review, 'workspace-missing', {
       layout: 'cards', unicode: false,
     }), /owner\/project · branch agents\/feature · github\.com/u);
+    assert.match(formatCleanupReview(review), /BY REPO \(top 5\)/u);
     assert.match(formatCleanupReview(review, 'workspace-missing', {
       layout: 'cards', unicode: false,
     }), /Its worktree folder was deleted; the chat log is intact and exportable/u);

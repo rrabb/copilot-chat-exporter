@@ -48,6 +48,8 @@ function reviewFor (
       workspace: null,
       workspaceExists: null,
       workspaceStatus: null,
+      mainFolderHint: null,
+      location: null,
       repository: null,
       hostType: null,
       repositoryHost: null,
@@ -86,6 +88,7 @@ function reviewFor (
     largeReviewOnlyKnownBytes: 0,
     largeReviewOnlyUnknownBytes: 0,
     categoryStorageGroups: new Map([[category, 'files-on-disk']]),
+    repositories: [],
   };
 }
 async function runScript (script: string, args: string[] = []) {

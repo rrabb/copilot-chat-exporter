@@ -61,6 +61,15 @@ function itemKind (sessionType: string): SessionItemKind | null {
   return null;
 }
 
+function tableColumns (database: DatabaseSync, table: string): Set<string> {
+  return new Set((database.prepare(`PRAGMA table_info(${table})`).all() as { name?: unknown }[])
+    .flatMap((column) => typeof column.name === 'string' ? [column.name] : []));
+}
+
+function optionalColumn (columns: ReadonlySet<string>, table: string, column: string, alias: string): string {
+  return columns.has(column) ? `${table}.${column} AS ${alias}` : `NULL AS ${alias}`;
+}
+
 function execution (location: string | null, cloudWorker: unknown): SessionExecution {
   if (cloudWorker === 1 || cloudWorker === true || location === 'cloud')
     return 'cloud';
@@ -112,6 +121,17 @@ interface CatalogRow {
   archivedAt: string | null;
   execution: SessionExecution;
   parentId: string | null;
+  repository: string | null;
+  model: string | null;
+  remoteSessionMode: string | null;
+  remoteAvailability: string | null;
+  remoteCreateState: string | null;
+  providerId: string | null;
+  remoteConnectTarget: string | null;
+  pullRequest: { repository: string | null; number: number | null; url: string | null } | null;
+  totalNanoAiu: number | null;
+  totalInputTokens: number | null;
+  totalOutputTokens: number | null;
   workspaces: AppCatalogWorkspace[];
 }
 
@@ -123,13 +143,33 @@ function readCatalog (databasePath: string): { rows: CatalogRow[]; diagnostics: 
     const schemaProblems = validateSchema(database, databasePath);
     if (schemaProblems.length)
       return { rows: [], diagnostics: schemaProblems };
+    const sessionColumns = tableColumns(database, 'sessions');
+    const projectColumns = tableColumns(database, 'projects');
+    const workspaceColumns = tableColumns(database, 'workspaces');
     const records = database.prepare(`
       SELECT
         s.id, s.title, s.session_type, s.created_at, s.updated_at, s.archived_at,
         s.execution_location, s.is_cloud_worker, s.forked_from_session_id,
         w.id AS workspace_id, w.project_id, w.name AS workspace_name,
         w.branch AS workspace_branch, w.source_path, w.archived_at AS workspace_archived_at,
-        p.name AS project_name, p.main_repo_path
+        p.name AS project_name, p.main_repo_path,
+        ${optionalColumn(sessionColumns, 's', 'model', 'session_model')},
+        ${optionalColumn(sessionColumns, 's', 'remote_session_mode', 'remote_session_mode')},
+        ${optionalColumn(sessionColumns, 's', 'remote_availability', 'remote_availability')},
+        ${optionalColumn(sessionColumns, 's', 'remote_create_state', 'remote_create_state')},
+        ${optionalColumn(sessionColumns, 's', 'provider_id', 'provider_id')},
+        ${optionalColumn(sessionColumns, 's', 'remote_connect_target', 'remote_connect_target')},
+        ${optionalColumn(sessionColumns, 's', 'total_nano_aiu', 'total_nano_aiu')},
+        ${optionalColumn(sessionColumns, 's', 'total_input_tokens', 'total_input_tokens')},
+        ${optionalColumn(sessionColumns, 's', 'total_output_tokens', 'total_output_tokens')},
+        ${optionalColumn(projectColumns, 'p', 'github_owner', 'github_owner')},
+        ${optionalColumn(projectColumns, 'p', 'github_repo', 'github_repo')},
+        ${optionalColumn(workspaceColumns, 'w', 'source_pr_repo_full_name', 'source_pr_repo_full_name')},
+        ${optionalColumn(workspaceColumns, 'w', 'source_pr_number', 'source_pr_number')},
+        ${optionalColumn(workspaceColumns, 'w', 'source_pr_html_url', 'source_pr_html_url')},
+        ${optionalColumn(workspaceColumns, 'w', 'created_pr_repo_full_name', 'created_pr_repo_full_name')},
+        ${optionalColumn(workspaceColumns, 'w', 'created_pr_number', 'created_pr_number')},
+        ${optionalColumn(workspaceColumns, 'w', 'created_pr_html_url', 'created_pr_html_url')}
       FROM sessions AS s
       LEFT JOIN workspaces AS w ON w.session_id = s.id
         OR EXISTS (SELECT 1 FROM workspace_session_aliases AS a WHERE a.session_id = s.id AND a.workspace_id = w.id)
@@ -148,6 +188,8 @@ function readCatalog (databasePath: string): { rows: CatalogRow[]; diagnostics: 
         const updatedAt = text(record.updated_at, 'updated_at');
         const archivedAt = text(record.archived_at, 'archived_at');
         const parentId = text(record.forked_from_session_id, 'forked_from_session_id');
+        const owner = text(record.github_owner, 'github_owner');
+        const repo = text(record.github_repo, 'github_repo');
         const workspace: AppCatalogWorkspace = {
           id: text(record.workspace_id, 'workspace_id'),
           projectId: text(record.project_id, 'project_id'),
@@ -155,11 +197,37 @@ function readCatalog (databasePath: string): { rows: CatalogRow[]; diagnostics: 
           workspaceName: text(record.workspace_name, 'workspace_name'),
           path: text(record.main_repo_path, 'main_repo_path') ?? text(record.source_path, 'source_path'),
           branch: text(record.workspace_branch, 'workspace_branch'),
+          sourcePrRepository: text(record.source_pr_repo_full_name, 'source_pr_repo_full_name'),
+          sourcePrNumber: typeof record.source_pr_number === 'number' ? record.source_pr_number : null,
+          sourcePrUrl: text(record.source_pr_html_url, 'source_pr_html_url'),
+          createdPrRepository: text(record.created_pr_repo_full_name, 'created_pr_repo_full_name'),
+          createdPrNumber: typeof record.created_pr_number === 'number' ? record.created_pr_number : null,
+          createdPrUrl: text(record.created_pr_html_url, 'created_pr_html_url'),
         };
+        const pullRequest = text(record.source_pr_html_url, 'source_pr_html_url')
+          || typeof record.source_pr_number === 'number'
+          ? {
+            repository: text(record.source_pr_repo_full_name, 'source_pr_repo_full_name')
+              ?? (owner && repo ? `${owner}/${repo}` : null),
+            number: typeof record.source_pr_number === 'number' ? record.source_pr_number : null,
+            url: text(record.source_pr_html_url, 'source_pr_html_url'),
+          }
+          : text(record.created_pr_html_url, 'created_pr_html_url')
+            || typeof record.created_pr_number === 'number'
+            ? {
+              repository: text(record.created_pr_repo_full_name, 'created_pr_repo_full_name')
+                ?? (owner && repo ? `${owner}/${repo}` : null),
+              number: typeof record.created_pr_number === 'number' ? record.created_pr_number : null,
+              url: text(record.created_pr_html_url, 'created_pr_html_url'),
+            }
+            : null;
         const existing = grouped.get(id);
         if (existing) {
           if (workspace.id !== null && !existing.workspaces.some((item) => item.id === workspace.id))
             existing.workspaces.push(workspace);
+          existing.pullRequest ??= pullRequest;
+          existing.repository ??= owner && repo ? `${owner}/${repo}`
+            : workspace.sourcePrRepository ?? workspace.createdPrRepository ?? null;
           continue;
         }
         const kind = itemKind(sessionType);
@@ -171,7 +239,21 @@ function readCatalog (databasePath: string): { rows: CatalogRow[]; diagnostics: 
         grouped.set(id, {
           id, title, sessionType, kind, client: client(sessionType), createdAt, updatedAt, archivedAt,
           execution: execution(text(record.execution_location, 'execution_location'), record.is_cloud_worker),
-          parentId, workspaces: workspace.id === null ? [] : [workspace],
+          parentId,
+          repository: owner && repo ? `${owner}/${repo}`
+            : text(record.source_pr_repo_full_name, 'source_pr_repo_full_name')
+              ?? text(record.created_pr_repo_full_name, 'created_pr_repo_full_name'),
+          model: text(record.session_model, 'model'),
+          remoteSessionMode: text(record.remote_session_mode, 'remote_session_mode'),
+          remoteAvailability: text(record.remote_availability, 'remote_availability'),
+          remoteCreateState: text(record.remote_create_state, 'remote_create_state'),
+          providerId: text(record.provider_id, 'provider_id'),
+          remoteConnectTarget: text(record.remote_connect_target, 'remote_connect_target'),
+          pullRequest,
+          totalNanoAiu: typeof record.total_nano_aiu === 'number' ? record.total_nano_aiu : null,
+          totalInputTokens: typeof record.total_input_tokens === 'number' ? record.total_input_tokens : null,
+          totalOutputTokens: typeof record.total_output_tokens === 'number' ? record.total_output_tokens : null,
+          workspaces: workspace.id === null ? [] : [workspace],
         });
       } catch (error) {
         const identity = typeof record.id === 'string' ? record.id : '(unknown id)';
@@ -232,6 +314,13 @@ export async function discoverCopilotAppCatalog (
       databasePath, sessionType: record.sessionType, archived: record.archivedAt !== null,
       archivedAt: record.archivedAt, createdAt: record.createdAt, updatedAt: record.updatedAt,
       workspaces: record.workspaces, parentId: record.parentId,
+      repository: record.repository, model: record.model,
+      remoteSessionMode: record.remoteSessionMode,
+      remoteAvailability: record.remoteAvailability,
+      remoteCreateState: record.remoteCreateState,
+      totalNanoAiu: record.totalNanoAiu,
+      totalInputTokens: record.totalInputTokens,
+      totalOutputTokens: record.totalOutputTokens,
     };
     const matching = existing.filter((row) => row.backing.status === 'verified'
       && row.backing.source.kind === 'sdk-events'
@@ -329,6 +418,33 @@ export async function discoverCopilotAppCatalog (
       sdkSessionId: backing.status === 'verified' && backing.source.kind === 'sdk-events' ? backing.source.sessionId : null,
       parentId: record.parentId, selector, createdByClient, lastUsedByClient,
       archived: record.archivedAt !== null, appCatalog, diagnostics: diagnostics.slice(diagnosticStart),
+      ...(record.execution === 'cloud' ? {
+        cloud: {
+          providerType: 'copilot-app',
+          taskId: record.id,
+          resource: `copilot-app:/${record.id}`,
+          legacyResource: null,
+          cloudSessionId: record.id,
+          environmentId: record.providerId,
+          environment: record.remoteConnectTarget ?? record.providerId,
+          repository: record.repository,
+          branch: record.workspaces.find((workspace) => workspace.branch)?.branch ?? null,
+          model: record.model,
+          pullRequest: record.pullRequest,
+          status: record.remoteCreateState ?? record.remoteAvailability,
+          statusKnown: record.remoteCreateState !== null || record.remoteAvailability !== null,
+          eventType: record.remoteSessionMode,
+          createdAt: timestamp(record.createdAt, 'created_at', diagnostics, databasePath),
+          lastRequestStartedAt: null,
+          lastRequestEndedAt: null,
+          updatedAt: timestamp(record.updatedAt, 'updated_at', diagnostics, databasePath),
+          readAt: null,
+          archived: record.archivedAt !== null,
+          seenInWorkspaces: record.workspaces.length,
+          conversationAvailableLocally: false as const,
+          sources: [databasePath],
+        },
+      } : {}),
     };
     if (record.kind === null)
       row.diagnostics.push({ path: databasePath, category: 'unsupported', description: `Unsupported catalog session_type ${record.sessionType}.` });

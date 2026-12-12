@@ -54,6 +54,8 @@ export interface CleanupCandidate {
   workspace: string | null;
   workspaceExists: boolean | null;
   workspaceStatus: string | null;
+  mainFolderHint: string | null;
+  location: string | null;
   repository: string | null;
   hostType: string | null;
   repositoryHost: string | null;
@@ -113,6 +115,12 @@ export interface CleanupCategoryTotal {
   knownBytes: number;
   unknownBytes: number;
 }
+export interface CleanupRepoTotal {
+  repository: string;
+  chats: number;
+  knownBytes: number;
+  unknownBytes: number;
+}
 export interface CleanupReview {
   generatedAt: string;
   largeReviewOnlyBytes: number;
@@ -126,6 +134,7 @@ export interface CleanupReview {
   largeReviewOnlyKnownBytes: number;
   largeReviewOnlyUnknownBytes: number;
   categoryStorageGroups: ReadonlyMap<CleanupCategory, 'files-on-disk' | 'index-only'>;
+  repositories: CleanupRepoTotal[];
 }
 export interface CleanupExportInventory {
   sessionIds: ReadonlySet<string>;
@@ -501,6 +510,8 @@ function chatCandidate (
     workspace,
     workspaceExists: workspaceExists(workspace),
     workspaceStatus: normal.workspaceStatus,
+    mainFolderHint: normal.mainFolderHint,
+    location: normal.location,
     repository: normal.repository,
     hostType: normal.hostType,
     repositoryHost: normal.repositoryHost,
@@ -563,6 +574,8 @@ function emptyFolderCandidate (
     workspace: null,
     workspaceExists: null,
     workspaceStatus: null,
+    mainFolderHint: null,
+    location: null,
     repository: null,
     hostType: null,
     repositoryHost: null,
@@ -674,6 +687,24 @@ export function buildCleanupReview (
       cleanupPaths.set(sourcePath, value.bytes);
   }
   const largeReviewOnly = limited.filter((candidate) => candidate.categories.includes('large-review-only'));
+  const repositoryGroups = new Map<string, CleanupRepoTotal>();
+  for (const { candidate } of cleanupRows) {
+    if (!candidate.repository)
+      continue;
+    const key = candidate.repository.toLowerCase();
+    const total = repositoryGroups.get(key) ?? {
+      repository: candidate.repository, chats: 0, knownBytes: 0, unknownBytes: 0,
+    };
+    total.chats += 1;
+    if (candidate.bytes.value === null)
+      total.unknownBytes += 1;
+    else
+      total.knownBytes += candidate.bytes.value;
+    repositoryGroups.set(key, total);
+  }
+  const repositories = [...repositoryGroups.values()].sort((left, right) =>
+    right.chats - left.chats || right.knownBytes - left.knownBytes
+      || left.repository.localeCompare(right.repository)).slice(0, 5);
   return {
     generatedAt: new Date(now).toISOString(),
     largeReviewOnlyBytes: CLEANUP_LARGE_REVIEW_ONLY_BYTES,
@@ -687,6 +718,7 @@ export function buildCleanupReview (
     largeReviewOnlyKnownBytes: largeReviewOnly.reduce((sum, candidate) => sum + (candidate.bytes.value ?? 0), 0),
     largeReviewOnlyUnknownBytes: largeReviewOnly.filter((candidate) => candidate.bytes.value === null).length,
     categoryStorageGroups,
+    repositories,
   };
 }
 export function formatCleanupByteSize (bytes: number): string {
@@ -957,6 +989,13 @@ function formatCleanupSummary (review: CleanupReview, warning: string, options: 
   ] satisfies CleanupCategory[]).filter((category) => review.categories.find((item) =>
     item.category === category && review.categoryStorageGroups.get(item.category) === 'index-only')));
   renderGroup('REVIEW ONLY (big ≠ junk)', ['large-review-only']);
+  if (review.repositories.length) {
+    lines.push(heading('BY REPO (top 5)'),
+      ` ${'REPOSITORY'.padEnd(54)}  ${'CHATS'.padStart(5)}  KNOWN SIZE`);
+    for (const repository of review.repositories)
+      lines.push(` ${clipped(repository.repository, 54).padEnd(54)}  ${String(repository.chats).padStart(5)}  ${cleanSize(repository.knownBytes, repository.unknownBytes)}`);
+    lines.push('');
+  }
   const ZERO_LABELS: Partial<Record<CleanupCategory, string>> = {
     'duplicate-content': 'duplicates',
     ambiguous: 'ambiguous',
@@ -1078,6 +1117,8 @@ function formatCleanupCards (
       workspaceLines[0] = workspaceLines[0]!.replace(mark, styled(mark, true,
         candidate.workspaceExists ? '\u001b[32m' : '\u001b[31m'));
     lines.push(...workspaceLines);
+    if (candidate.mainFolderHint)
+      lines.push(...wrappedValue('main folder', candidate.mainFolderHint, width, color));
     const exported = candidate.exported === true ? styled('exported', color, '\u001b[32m')
       : candidate.exported === null ? 'exported ?' : 'not exported';
     const running = candidate.running === true ? 'running' : candidate.running === null ? 'running ?' : 'not running';
@@ -1147,6 +1188,7 @@ function formatCleanupTable (
       candidate.models.length ? candidate.models.join(', ') : '',
       `repo ${candidate.repository ?? '?'}@${candidate.branch ?? '?'}`,
       `folder ${candidate.workspace ?? '?'} (${candidate.workspaceStatus ?? '?'})`,
+      candidate.mainFolderHint ? `main folder ${candidate.mainFolderHint}` : '',
       candidate.exportable ? 'exportable yes' : `exportable no (${candidate.exportableReason ?? '?'})`,
       candidate.exported === true ? 'exported' : candidate.exported === false ? 'not exported' : '',
       candidate.running === true ? 'running' : candidate.running === false ? 'not running' : '',
@@ -1178,6 +1220,7 @@ export function formatCleanupJson (review: CleanupReview): string {
       largeReviewOnlyCandidates: review.largeReviewOnlyCandidates,
       largeReviewOnlyKnownBytes: review.largeReviewOnlyKnownBytes,
       largeReviewOnlyUnknownBytes: review.largeReviewOnlyUnknownBytes,
+      repositories: review.repositories,
       categoryTotals: review.categories,
       reclaimableBytes: null,
     },
@@ -1204,7 +1247,7 @@ function csvCell (value: unknown): string {
 export const CLEANUP_CSV_COLUMNS = [
   'candidateId', 'categories', 'title', 'selector', 'source', 'route', 'created', 'updated', 'ageDays',
   'prompts', 'responses', 'toolCalls', 'subagents', 'filesEdited', 'models',
-  'workspace', 'workspaceExists', 'workspaceStatus', 'repository', 'hostType', 'repositoryHost',
+  'workspace', 'workspaceExists', 'workspaceStatus', 'mainFolderHint', 'location', 'repository', 'hostType', 'repositoryHost',
   'branch', 'gitRoot', 'headCommit', 'exportable', 'exportableReason', 'exported', 'running', 'recent',
   'bytes', 'byteBasis', 'bytesComplete', 'mainBytes', 'subagentBytes', 'subagentScopes',
   'workspaceBytes', 'workspaceFiles', 'evidence', 'confidence', 'state', 'notes', 'changedDuringReview',
@@ -1262,7 +1305,7 @@ export function formatCleanupReviewHtml (review: CleanupReview): string {
 <td>${html(candidate.filesEdited ?? '?')}</td><td>${html(candidate.models.join(', ') || '?')}</td>
 <td>${html(candidate.bytes.value ?? '?')}</td><td>${html(candidate.bytes.basis)}</td>
 <td>${html(candidate.title)}</td><td><code>${html(candidate.selector)}</code></td>
-<td>${html(candidate.workspace ?? '?')}<br>Status: ${html(candidate.workspaceStatus ?? '?')}<br>Repository: ${html(candidate.repository ?? '?')}<br>Host: ${html(candidate.repositoryHost ?? candidate.hostType ?? '?')}<br>Branch: ${html(candidate.branch ?? '?')}<br>Git root: ${html(candidate.gitRoot ?? '?')}<br>Head commit: ${html(candidate.headCommit ?? '?')}</td>
+<td>${html(candidate.workspace ?? '?')}<br>Status: ${html(candidate.workspaceStatus ?? '?')}<br>Main folder: ${html(candidate.mainFolderHint ?? '?')}<br>Location: ${html(candidate.location ?? '?')}<br>Repository: ${html(candidate.repository ?? '?')}<br>Host: ${html(candidate.repositoryHost ?? candidate.hostType ?? '?')}<br>Branch: ${html(candidate.branch ?? '?')}<br>Git root: ${html(candidate.gitRoot ?? '?')}<br>Head commit: ${html(candidate.headCommit ?? '?')}</td>
 <td>Exportable: ${html(yesNoUnknown(candidate.exportable))}${candidate.exportableReason ? `<br>${html(candidate.exportableReason)}` : ''}<br>Previously exported: ${html(yesNoUnknown(candidate.exported))}<br>Running: ${html(yesNoUnknown(candidate.running))}<br>Recent: ${html(yesNoUnknown(candidate.recent))}</td>
 <td>${html(candidate.state ?? 'visible')}</td><td>${html(candidate.evidence
       .filter((item) => item.code === total.category).map((item) => item.text).join(' ') || '?')}
@@ -1276,6 +1319,7 @@ export function formatCleanupReviewHtml (review: CleanupReview): string {
 <title>Copilot cleanup review</title><style>body{font:16px system-ui;margin:2rem}table{border-collapse:collapse;width:100%;font-size:.85rem}th,td{border:1px solid #ccc;padding:.4rem;text-align:left;vertical-align:top}th{background:#eef3f8}.metric{font-size:1.2rem}</style></head>
 <body><h1>Cleanup review</h1><p class="metric">${review.distinctCandidates} distinct cleanup candidates, ${html(review.knownBytes)} known source bytes, ${review.unknownByteCandidates} unknown-byte candidates.</p>
 <p class="metric">Large review-only total: ${review.largeReviewOnlyCandidates} candidates, ${html(review.largeReviewOnlyKnownBytes)} known bytes, ${review.largeReviewOnlyUnknownBytes} unknown-byte candidates. It is excluded from the distinct cleanup total.</p>
+${review.repositories.length ? `<h2>By repo (top 5)</h2><table><thead><tr><th>Repository</th><th>Chats</th><th>Known size</th></tr></thead><tbody>${review.repositories.map((repo) => `<tr><td>${html(repo.repository)}</td><td>${repo.chats}</td><td>${html(cleanSize(repo.knownBytes, repo.unknownBytes))}</td></tr>`).join('')}</tbody></table>` : ''}
 <p><strong>Read only.</strong> A category is not evidence that a source is safe to remove. Bytes aren't reclaimable disk space. Unknown bytes aren't zero. Age counts from last activity and is context only.</p>
 <p><strong>Already exported</strong> means a Markdown export under <code>%USERPROFILE%\\.copilot\\cce-quarantine\\...\\exports\\</code> records the same Session ID. <strong>Running</strong> means a matching source contains <code>inuse.*.lock</code>. Unknown values show <code>?</code>.</p>${categories}</body></html>`;
 }

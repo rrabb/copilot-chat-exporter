@@ -19,6 +19,8 @@ function listingStatus (group: ConversationGroup): string {
 
 function statusExplanation (group: ConversationGroup): string {
   const session = group.representative;
+  if (session.execution === 'cloud')
+    return '☁ Cloud · conversation on GitHub · not stored locally. This report only has list metadata from local VS Code or Copilot app caches.';
   if (group.visibility.status === 'hidden') {
     if (group.visibility.reason === 'new-chat-unknown')
       return 'Hidden by the New Chat placeholder filter because both created date and prompt count are unknown. This does not prove the chat is empty.';
@@ -81,7 +83,7 @@ export function formatSessionListingHtml (
     const suggestedSelector = ids.get(group.key) ?? session.sessionId;
     const isPathRequired = session.provider === 'local'
       && ((localCounts.get(session.sessionId) ?? 0) > 1 || suggestedSelector.endsWith('.jsonl'));
-    const appOnly = session.route === 'app-catalog'
+    const appOnly = session.route === 'app-catalog' && !session.cloud
       && !group.occurrences.some((row) => row.selector);
     const child = sessionType(session) === 'sub-agent';
     const selector = appOnly || (child && !session.selector) ? '-'
@@ -92,6 +94,7 @@ export function formatSessionListingHtml (
       ? group.occurrences.flatMap((item) => item.backing.status === 'verified' && item.backing.source.kind === 'local-journal'
         ? [item.backing.source.path] : [])
       : [];
+    const cloud = group.occurrences.find((row) => row.cloud)?.cloud;
     const details = [
       `<p class="callout">${escapeHtml(statusExplanation(group))}</p>`,
       sourceDetails(group),
@@ -100,30 +103,45 @@ export function formatSessionListingHtml (
       group.childWarnings > 0 ? `<p>${group.childWarnings} child scope(s) have unresolved identity evidence; the verified parent remains available.</p>` : '',
     ].filter(Boolean).join('');
     const promptCount = group.promptCount === null ? 'unknown' : String(group.promptCount);
-    const title = `${session.title || '(untitled)'}${session.archived ? ' [archived]' : ''}`;
+    const rich = metadata.get(group.key)!;
+    const seen = rich.seenInWorkspaces.value ?? 0;
+    const title = `${session.execution === 'cloud' ? '☁ ' : ''}${session.title || '(untitled)'}${session.archived ? ' [archived]' : ''}${seen > 1 ? ` · seen in ${seen} workspaces` : ''}`;
     const status = listingStatus(group);
     const typeLabel = listingSourceLabel(session);
     const detailsId = `${tableId}-source-${index}`;
-    const rich = metadata.get(group.key)!;
     const location = `<section class="source-card"><h4>Repository / folder</h4><dl class="source-fields">
+<dt>Location</dt><dd><code>${escapeHtml(rich.location.value ?? '?')}</code></dd>
 <dt>Repository</dt><dd><code>${escapeHtml(rich.repository.value ?? '?')}</code></dd>
 <dt>Host</dt><dd>${escapeHtml(rich.repositoryHost.value ?? rich.hostType.value ?? '?')}</dd>
 <dt>Branch</dt><dd>${escapeHtml(rich.branch.value ?? '?')}</dd>
 <dt>Folder</dt><dd><code>${escapeHtml(rich.workspace.value ?? '?')}</code> · ${escapeHtml(listingFolderStatusText(rich.folderStatus.value))}</dd>
 <dt>Git root</dt><dd><code>${escapeHtml(rich.gitRoot.value ?? '?')}</code></dd>
 <dt>Head commit</dt><dd><code>${escapeHtml(rich.headCommit.value ?? '?')}</code></dd>
+<dt>Main folder hint</dt><dd><code>${escapeHtml(rich.mainFolderHint.value ?? '?')}</code></dd>
+${cloud ? `<dt>Cloud environment</dt><dd>${escapeHtml(cloud.environment ?? '?')}</dd>
+<dt>Cloud status</dt><dd>${escapeHtml(String(cloud.status ?? '?'))} · meaning unknown</dd>
+<dt>Cloud event type</dt><dd>${escapeHtml(cloud.eventType ?? '?')} · meaning unknown</dd>
+<dt>Cloud model</dt><dd>${escapeHtml(cloud.model ?? '?')}</dd>
+<dt>Cloud branch</dt><dd>${escapeHtml(cloud.branch ?? '?')}</dd>
+<dt>Cloud pull request</dt><dd>${escapeHtml(cloud.pullRequest ? [cloud.pullRequest.repository, cloud.pullRequest.number === null ? '' : `#${cloud.pullRequest.number}`, cloud.pullRequest.url].filter(Boolean).join(' · ') : '?')}</dd>
+<dt>Cloud created</dt><dd>${escapeHtml(cloud.createdAt === null ? '?' : new Date(cloud.createdAt).toISOString())}</dd>
+<dt>Last request started</dt><dd>${escapeHtml(cloud.lastRequestStartedAt === null ? '?' : new Date(cloud.lastRequestStartedAt).toISOString())}</dd>
+<dt>Last request ended</dt><dd>${escapeHtml(cloud.lastRequestEndedAt === null ? '?' : new Date(cloud.lastRequestEndedAt).toISOString())}</dd>
+<dt>Cloud updated</dt><dd>${escapeHtml(cloud.updatedAt === null ? '?' : new Date(cloud.updatedAt).toISOString())}</dd>
+<dt>Archived</dt><dd>${escapeHtml(cloud.archived === null ? '?' : String(cloud.archived))}</dd>
+<dt>Seen in</dt><dd>${cloud.seenInWorkspaces} workspace${cloud.seenInWorkspaces === 1 ? '' : 's'}</dd>` : ''}
 </dl></section>`;
     const firstPrompt = rich.firstPrompt.value;
     const rowText = [sessionType(session), typeLabel, selector, session.sessionId, title, status, promptCount,
       localDateCell(group.createdTimestamp), localDateCell(group.activityTimestamp), firstPrompt ?? '',
-      rich.workspace.value ?? '', rich.repository.value ?? '', rich.branch.value ?? ''].join(' ');
+      rich.location.value ?? '', rich.workspace.value ?? '', rich.repository.value ?? '', rich.branch.value ?? ''].join(' ');
     return `<tr data-type="${escapeHtml(sessionType(session))}" data-details="${detailsId}" data-status="${escapeHtml(status)}" data-workspace="${escapeHtml(JSON.stringify(rich.workspace.value === null ? null : redactText(rich.workspace.value).text))}" data-search="${escapeHtml(rowText.toLocaleLowerCase())}">
       <td class="datetime" data-timestamp="${group.createdTimestamp ?? ''}">${escapeHtml(localDateCell(group.createdTimestamp))}</td>
       <td class="datetime" data-timestamp="${group.activityTimestamp ?? ''}">${escapeHtml(localDateCell(group.activityTimestamp))}</td>
       <td class="numeric"><strong>${escapeHtml(promptCount)}</strong></td>
       <td><span class="type-badge">${escapeHtml(typeLabel)}</span></td>
       <td><code class="selector">${escapeHtml(selector)}</code> <button class="copy" type="button" data-copy="${escapeHtml(selector)}" aria-label="Copy selector for ${escapeHtml(title)}">Copy</button>${isPathRequired ? '<strong class="path-required">path required</strong>' : ''}</td>
-      <td class="title-cell">${escapeHtml(title)}${firstPrompt ? `<div class="prompt-preview"><strong>First:</strong> ${escapeHtml(firstPrompt)}</div>` : ''}</td>
+      <td class="title-cell"><span class="type-badge">${escapeHtml(rich.location.value ?? '?')}</span> ${escapeHtml(title)}${session.execution === 'cloud' ? '<div class="prompt-preview">☁ conversation on GitHub · not stored locally</div>' : ''}${firstPrompt ? `<div class="prompt-preview"><strong>First:</strong> ${escapeHtml(firstPrompt)}</div>` : ''}</td>
       <td><span class="status status-${session.backing.status}">${escapeHtml(session.backing.status)}</span>${status !== session.backing.status ? `<span class="status status-filter">${escapeHtml(status)}</span>` : ''}<button class="source-toggle" type="button" aria-expanded="false" aria-controls="${detailsId}" hidden>Why / source</button></td>
     </tr>
     <tr class="source-detail-row" id="${detailsId}"><td colspan="7"><details class="row-details"><summary>Why / source: ${escapeHtml(title)}</summary><div class="source-panel"><div class="source-panel-heading"><h3>${escapeHtml(title)}</h3><button class="source-close" type="button" hidden>Close details</button></div>${location}${details}</div></details></td></tr>`;

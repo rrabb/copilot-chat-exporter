@@ -6,6 +6,7 @@
 
 import type { ToolGroupOrder } from './types.ts';
 import { parseListingByteSize } from './session/listing-size.ts';
+import { LISTING_LOCATIONS } from './session/listing-location.ts';
 
 export interface CliOptions {
   help: boolean;
@@ -35,6 +36,8 @@ export interface CliOptions {
   clients: string[];
   kinds: string[];
   workspaces: string[];
+  repositories: string[];
+  locations: typeof LISTING_LOCATIONS[number][];
   hints: string[];
   uncatalogued: 'include' | 'only' | null;
   minSize: string | null;
@@ -114,6 +117,8 @@ const VALUE_FLAGS: Record<string, string> = {
   '--client': '--client <value[,value]>',
   '--kind': '--kind <value[,value]>',
   '--workspace': '--workspace <text[,text]>',
+  '--repo': '--repo <text>',
+  '--location': '--location <value[,value]>',
   '--hint': '--hint <code[,code]>',
   '--min-size': '--min-size <size>',
   '--max-size': '--max-size <size>',
@@ -275,9 +280,15 @@ export function parseArgs (argv: string[]): ParsedArgs {
   const clients = csvValues('--client');
   const kinds = csvValues('--kind');
   const workspaces = csvValues('--workspace');
+  const repositories = csvValues('--repo');
+  const locations = csvValues('--location') as CliOptions['locations'];
   const hints = csvValues('--hint');
   if (values.has('--workspace') && workspaces.some((value) => !value))
     return { ok: false, error: 'Usage: --workspace <text[,text]>' };
+  if (values.has('--repo') && repositories.some((value) => !value))
+    return { ok: false, error: 'Usage: --repo <text>' };
+  if (values.has('--location') && locations.some((value) => !LISTING_LOCATIONS.includes(value)))
+    return { ok: false, error: `Unknown --location value. Valid values: ${LISTING_LOCATIONS.join(', ')}.` };
   if (values.has('--hint') && hints.some((value) => !value))
     return { ok: false, error: 'Usage: --hint <code[,code]>' };
   const validHints = new Set(['deleted-in-client', 'one-shot-run', 'possible-orphaned-chat', 'workspace-missing', 'forked', 'duplicate-content']);
@@ -339,7 +350,7 @@ export function parseArgs (argv: string[]): ParsedArgs {
     || booleans.has('--review-cleanup')
     || booleans.has('--subagents') || values.has('--find') || values.has('--limit') || values.has('--since') || values.has('--until')
     || values.has('--past') || values.has('--date-field') || values.has('--sort') || values.has('--format') || values.has('--group-by')
-    || booleans.has('--archived') || booleans.has('--active') || values.has('--client') || values.has('--kind') || values.has('--workspace') || values.has('--hint') || booleans.has('--uncatalogued')
+    || booleans.has('--archived') || booleans.has('--active') || values.has('--client') || values.has('--kind') || values.has('--workspace') || values.has('--repo') || values.has('--location') || values.has('--hint') || booleans.has('--uncatalogued')
     || values.has('--min-size') || values.has('--max-size') || booleans.has('--exportable') || booleans.has('--not-exportable')
     || booleans.has('--open') || booleans.has('--no-cache') || booleans.has('--clear-cache') || values.has('--report-dir') || booleans.has('--no-html') || booleans.has('--detailed') || booleans.has('--compressed') || values.has('--compression') || values.has('--html-output')) && !listRequested)
     return { ok: false, error: 'Listing options are available only when listing sessions.' };
@@ -428,6 +439,8 @@ export function parseArgs (argv: string[]): ParsedArgs {
       clients: values.has('--client') ? clients : [],
       kinds: values.has('--kind') ? kinds : [],
       workspaces: values.has('--workspace') ? workspaces : [],
+      repositories: values.has('--repo') ? repositories : [],
+      locations: values.has('--location') ? locations : [],
       hints: values.has('--hint') ? hints : [],
       uncatalogued,
       minSize: minSize ?? null,
@@ -497,6 +510,8 @@ Listing:
   --client <value[,value]>       Filter by normalized client
   --kind <value[,value]>         Filter by normalized item kind
   --workspace <text[,text]>      Match workspace, project or branch (repeatable)
+  --repo <text>                  Match repository owner/name (partial, case-insensitive)
+  --location <value[,value]>     Filter by local, cloud or remote location
   --hint <code[,code]>           Match cleanup hints (repeatable)
   --uncatalogued [only]          Include hidden one-shot SDK folders; only limits to folder rows
   --min-size <size>              Match conversation storage at or above this size

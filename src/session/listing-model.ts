@@ -1,7 +1,9 @@
 import type { InventoryDiagnostic, SessionOccurrence } from './sources.ts';
+import path from 'node:path';
 import type { SdkFolderDiscoverySummary } from './sdk-folder-discovery.ts';
 import { isChildScopeKey } from './sources.ts';
 import { formatLocalListingDate } from './listing-preview.ts';
+import type { SessionListLocation } from './sources.ts';
 
 export interface SessionListingOptions {
   reviewCleanup?: boolean;
@@ -32,6 +34,8 @@ export interface SessionListingOptions {
   clients?: readonly string[];
   kinds?: readonly string[];
   workspaces?: readonly string[];
+  repositories?: readonly string[];
+  locations?: readonly SessionListLocation[];
   hints?: readonly string[];
   uncatalogued?: 'include' | 'only';
   sdkFolderDiscovery?: SdkFolderDiscoverySummary;
@@ -55,6 +59,8 @@ export interface ConversationGroup {
 }
 
 function groupKey (session: SessionOccurrence): string | null {
+  if (session.cloud)
+    return JSON.stringify(['remote-list', session.cloud.taskId]);
   if (session.backing.status === 'verified') {
     const source = session.backing.source;
     if (source.kind === 'local-journal')
@@ -89,6 +95,15 @@ export function shortIds (groups: readonly ConversationGroup[]): Map<string, str
     }));
   const pick = (group: ConversationGroup): string => {
     const session = group.representative;
+    const remoteId = group.occurrences.find((row) => row.cloud)?.cloud?.taskId ?? null;
+    if (remoteId && UUID.test(remoteId)) {
+      const compact = remoteId.replaceAll('-', '').toLowerCase();
+      let length = 8;
+      while (length < compact.length && aliases.some((candidate) =>
+        candidate.group !== group && candidate.id.startsWith(compact.slice(0, length))))
+        length += 1;
+      return compact.slice(0, length);
+    }
     if (session.provider !== 'local' && session.backing.status !== 'verified')
       return '-';
     const id = nativeId(session.sessionId);
@@ -156,7 +171,9 @@ export function groupOccurrences (occurrences: readonly SessionOccurrence[]): Co
     group.occurrences.sort((left, right) =>
       (right.activityTimestamp ?? -Infinity) - (left.activityTimestamp ?? -Infinity)
       || left.occurrenceId.localeCompare(right.occurrenceId));
-    group.representative = group.occurrences.find((row) => row.route === 'app-catalog') ?? group.occurrences[0];
+    group.representative = group.occurrences.find((row) => row.route === 'app-catalog')
+      ?? group.occurrences.find((row) => row.route === 'vscode-cloud-cache')
+      ?? group.occurrences[0];
     const latest = group.occurrences.reduce((timestamp, session) =>
       Math.max(timestamp, session.activityTimestamp ?? -Infinity), -Infinity);
     group.activityTimestamp = Number.isFinite(latest) ? latest : null;
@@ -166,6 +183,7 @@ export function groupOccurrences (occurrences: readonly SessionOccurrence[]): Co
       ? { status: 'included' }
       : group.occurrences[0].visibility;
   }
+
   for (const group of result) {
     if (group.representative.sessionId.includes('#subagent/'))
       continue;
@@ -177,6 +195,14 @@ export function groupOccurrences (occurrences: readonly SessionOccurrence[]): Co
   return result.sort((left, right) =>
     (right.activityTimestamp ?? -Infinity) - (left.activityTimestamp ?? -Infinity)
     || left.representative.sessionId.localeCompare(right.representative.sessionId));
+}
+
+export function seenInWorkspaceCount (group: ConversationGroup): number {
+  const recorded = group.occurrences.flatMap((row) => row.cloud?.seenInWorkspaces ? [row.cloud.seenInWorkspaces] : []);
+  const references = new Set(group.occurrences
+    .filter((row) => path.basename(path.dirname(row.provenance.workspaceStoragePath)).toLowerCase() === 'workspacestorage')
+    .map((row) => row.provenance.workspaceStoragePath.toLowerCase()));
+  return Math.max(recorded.length ? Math.max(...recorded) : 0, references.size);
 }
 
 export function cleanCell (value: string): string {

@@ -6,10 +6,11 @@ import { formatListingByteSize } from './listing-size.ts';
 import { sessionSourceMetadata } from './session-source-metadata.ts';
 import { listingFolderStatusText } from './listing-location.ts';
 import type { ListingCleanupHint } from './sources.ts';
+import type { CloudSessionMetadata, SessionListLocation } from './sources.ts';
 
 export const LISTING_CSV_COLUMNS = [
   'selector', 'itemId', 'chatId', 'sdkSessionId', 'title', 'client', 'kind', 'storage', 'route',
-  'execution', 'workspace', 'workspaceStatus', 'repository', 'hostType', 'repositoryHost', 'branch',
+  'execution', 'location', 'workspace', 'workspaceStatus', 'mainFolderHint', 'repository', 'seenInWorkspaces', 'hostType', 'repositoryHost', 'branch',
   'gitRoot', 'headCommit', 'created', 'updated', 'dateBasis', 'sizeBytes', 'turns', 'exportable',
   'unavailableReason', 'archived', 'sdkEventLogBytes', 'cleanupHints', 'recordedClient',
   'recordedLastClient', 'stateLabel', 'mainBytes', 'subagentBytes', 'subagentScopes',
@@ -26,9 +27,12 @@ export interface ListingConversationOutput {
   storage: string | null;
   route: string | null;
   execution: string | null;
+  location: SessionListLocation | null;
   workspace: string | null;
   workspaceStatus: string | null;
+  mainFolderHint: string | null;
   repository: string | null;
+  seenInWorkspaces: number | null;
   hostType: string | null;
   repositoryHost: string | null;
   branch: string | null;
@@ -50,6 +54,7 @@ export interface ListingConversationOutput {
   mainBytes: number | null;
   subagentBytes: number | null;
   subagentScopes: number;
+  cloud: CloudSessionMetadata | null;
 }
 
 function iso (timestamp: number | null): string | null {
@@ -89,6 +94,7 @@ export function listingConversationOutputs (
   return selection.selectedGroups.map((group) => {
     const availability = selection.exportability.get(group.key) ?? listingConversationExportability(group);
     const rich = metadata.get(group.key)!;
+    const cloud = group.occurrences.find((row) => row.cloud)?.cloud ?? null;
     return {
       selector: selectorFor(group, selection, options),
       itemId: normalized(group, 'itemId'),
@@ -100,10 +106,13 @@ export function listingConversationOutputs (
       storage: normalized(group, 'storage'),
       route: normalized(group, 'route'),
       execution: normalized(group, 'execution'),
+      location: rich.location.value,
       workspace: redactText(selection.workspaces.get(group.key) ?? '').text || null,
       workspaceStatus: listingFolderStatusText(rich.folderStatus.value) === '?' ? null
         : listingFolderStatusText(rich.folderStatus.value),
+      mainFolderHint: rich.mainFolderHint.value ? redactText(rich.mainFolderHint.value).text : null,
       repository: rich.repository.value ? redactText(rich.repository.value).text : null,
+      seenInWorkspaces: rich.seenInWorkspaces.value,
       hostType: rich.hostType.value,
       repositoryHost: rich.repositoryHost.value,
       branch: rich.branch.value ? redactText(rich.branch.value).text : null,
@@ -125,6 +134,11 @@ export function listingConversationOutputs (
       mainBytes: selection.sizes.get(group.key)?.mainBytes ?? null,
       subagentBytes: selection.sizes.get(group.key)?.subagentBytes ?? null,
       subagentScopes: selection.sizes.get(group.key)?.subagentScopes ?? 0,
+      cloud: cloud ? {
+        ...cloud,
+        repository: cloud.repository ? redactText(cloud.repository).text : null,
+        sources: cloud.sources.map((source) => redactText(source).text),
+      } : null,
     };
   });
 }
@@ -143,6 +157,8 @@ export function listingScopeObject (selection: ListingSelection, options: Sessio
       clients: options.clients ?? [],
       kinds: options.kinds ?? [],
       workspaces: options.workspaces ?? [],
+      repositories: options.repositories ?? [],
+      locations: options.locations ?? [],
       hints: options.hints ?? [],
       uncatalogued: options.uncatalogued ?? null,
       minSize: options.minSize ?? null,

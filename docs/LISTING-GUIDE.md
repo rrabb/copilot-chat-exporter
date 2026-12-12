@@ -32,6 +32,8 @@ If the list is empty or misses VS Code chats, point the tool at your VS Code dat
 | See chats between two dates | `node src/cli.ts --list --since 2026-12-01 --until 2026-12-07` |
 | Find a chat by words in its title, first or last prompt, or workspace | `node src/cli.ts --list --find "golden test"` |
 | See chats for one project | `node src/cli.ts --list --workspace copilot-chat-exporter` |
+| Match only an `owner/name` repository field | `node src/cli.ts --list --repo copilot-chat-exporter` |
+| See chats stored on GitHub | `node src/cli.ts --list --location cloud-github` |
 | See which projects I chat in most | `node src/cli.ts --list --past 30d --group-by workspace` |
 | See only Copilot app chats | `node src/cli.ts --list --client copilot-app` |
 | Include likely automated SDK one-shot runs | `node src/cli.ts --list --uncatalogued` |
@@ -65,6 +67,8 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 | What | `--client` | `vscode-local`, `vscode-agent-host`, `copilot-cli`, `copilot-app`. Comma-separate to pick several. |
 | | `--kind` | `chat`, `agent-session`, `project`, `cli-session`, `sub-agent`. |
 | | `--workspace <text>` | Matches part of the folder, repository, project or branch name. Commas mean "any of these". |
+| | `--repo <text>` | Matches part of the recorded `owner/name` repository, without case sensitivity. It also works with `--review-cleanup`. |
+| | `--location <value>` | Matches `local-folder`, `local-repo`, `worktree`, `repo-only`, `no-workspace`, `cloud-github` or `remote-host`. |
 | | `--find <text>` | Searches the title, ID, selector, client, workspace, and first and last prompts. Prompts in the middle aren't searched. |
 | Recovery | `--uncatalogued` | Includes hidden uncatalogued SDK folders with 0-2 recorded user prompts. A folder with a recorded VS Code client marker stays visible by default. Add `only` to limit the whole list to uncatalogued folders. |
 | | `--show-ignored` | Shows all rows hidden by default, including chats tombstoned in the Agent Host V2 catalog. |
@@ -91,11 +95,25 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 - **`?`** means unknown, not zero.
 - **Repository details** use `workspace.yaml` first, then the SDK `session.start` context. The fields are repository, repository host, branch, Git root and head commit. JSON keeps each field separate. Checked Local journals didn't record equivalent repository fields, so those values remain unknown unless another checked source records them.
 - **Folder status** always keeps the recorded folder path. `exists` means the path resolves. `gone · worktree` means it is missing and has strong worktree evidence. `gone` means it is missing without that evidence. Unknown remains `?`.
+- **Location** tells you where the conversation and its workspace metadata point. The terminal, `--info`, JSON and both HTML reports show one location value.
+- **Main folder hint** appears when a recorded folder is gone. It uses one existing folder from another listed chat with the same repository. The tool doesn't scan the disk for clones.
 - **Sub-agents** are hidden by default. Exporting a parent chat includes its sub-agents. Add `--subagents` to list them as rows.
 - **Uncatalogued SDK folders** have the factual label `Uncatalogued SDK folder`. Folders with 3 or more recorded user prompts appear by default. Rows with 0-2 prompts are hidden in the terminal and collapsed in HTML when no recorded client marker starts with `vscode`. This likely-automated label is an inference, not proof. Short folders recorded by a VS Code client stay visible with `possible-orphaned-chat`, which is also only an inference. `--uncatalogued` includes them in terminal, JSON and CSV output.
 - **Cleanup hints** are explicit evidence. `deleted-in-client` records that the Agent Host V2 catalog tombstoned the chat. `one-shot-run` and `possible-orphaned-chat` are inferred. `workspace-missing`, `forked` and `duplicate-content` use recorded paths, counts or exact SHA-256 values. Unknown isn't treated as zero.
 - **SDK folder export** uses the row's `sdk-folder:/<sessionId>` selector or its unique short ID. The existing SDK export path validates the copied log again before export.
 - **The HTML reports** have search boxes and dropdowns, including Workspace, that work together. Open a row's details for the repository, branch, host, recorded folder, folder status, Git root, head commit and export support. The detailed report adds per-chat evidence, charts and storage details.
+
+## Location values
+
+| Value | Meaning |
+| --- | --- |
+| `local-folder` | A local folder is recorded, but no repository root is known. |
+| `local-repo` | The conversation records a local folder and repository root. |
+| `worktree` | The folder is inside a `.worktrees` path or has strong worktree evidence. |
+| `repo-only` | A repository is known, but no existing local folder is available. |
+| `no-workspace` | Neither a local folder nor repository is known. |
+| `cloud-github` | The conversation lives on GitHub. VS Code or the Copilot app stores list metadata only. |
+| `remote-host` | The conversation lives on another host. The local cache has list metadata only. |
 
 `sdkEventLogBytes` means the measured `events.jsonl` file size. It is not a recursive SDK folder size.
 
@@ -108,6 +126,8 @@ The `large-review-only` category uses a 20 MiB threshold and appears as `Large c
 Terminal dates use `MMDD` with one header year when all shown rows share a year. Other rows use `YYMMDD`. Terminal sizes use `b`, `kb`, `mb` and `gb` with a 1024 basis. The summary keeps aligned numeric columns. The tool writes no ANSI codes when output is piped or `NO_COLOR` is set. JSON and CSV keep raw integer bytes and ISO dates. `--report-dir` keeps every candidate and every category, even when the terminal command names one category.
 
 The compact row shows last activity, age, prompts, responses, tool calls, sub-agent count, size and a `RECENT`, `EXPORTED` or `RUNNING` marker. `P/R/T/S` means prompts, responses, tool calls and sub-agents. Cards show a `repo` line, the full recorded folder path and an `exportable` line. Table mode puts a short `repo owner/name@branch`, the full folder path and exportability on line 2.
+
+The summary adds **By repo (top 5)** when a cleanup candidate has a repository. It shows chat count and known source size.
 
 `exportable: yes` means the verified source log parsed during this review. A missing workspace folder doesn't block export. `no` keeps the parse failure reason.
 
@@ -262,6 +282,33 @@ These are known today. Items with a work-item number are tracked for a fix.
 | ℹ️ SDK-folder discovery is bounded | The scan checks only immediate child folders under the resolved Copilot home. It doesn't follow symlinks. A row requires a matching `session.start` ID and a matching `workspace.yaml` ID when that file records one. Cleanup review lists folders without `events.jsonl`. The normal listing still reports only the count. |
 | ℹ️ Catalogued and uncatalogued are factual states | A folder is uncatalogued when no checked VS Code, Agent Host, CLI or app catalog row supplied that SDK session ID. The local files do not prove that a folder is orphaned or historical. |
 | ℹ️ Agent Host V2 authority is per session | For each session, `session_chat_catalogs.authority_version` picks either `chats_v2` or the legacy `session_chats` projection. The exporter doesn't merge the row sets. Private child chats can lack provider data without a warning. |
+
+## Cloud and remote chats: what we can and can't see
+
+The exporter uses local data only. It makes no network request and reads no GitHub token.
+
+| Local source | What the listing can show |
+| --- | --- |
+| VS Code `agentSessions.model.cache` | Provider, resource, title, timing, numeric status, archive flag and, when present, a legacy resource. |
+| VS Code `agentSessions.state.cache` | Read time linked by resource URI. |
+| VS Code `chat.ChatSessionStore.index` | Title, timing and UI state. This isn't a transcript. |
+| Global `sessions.cloudSandbox.inventory...` | Task, cloud session, environment, repository, event type, archive flag and update time. |
+| Copilot app `data.db` | Catalog cloud or remote execution, repository, workspace, branch, PR, remote state and recorded usage columns when present. |
+
+One cloud row can appear in several workspace caches. The exporter groups the same task into one conversation and reports `seen in N workspaces`. It keeps the raw status and event type because local data doesn't define their meanings.
+
+These limits apply:
+
+- The cloud conversation body, prompts and model replies aren't stored in a local journal or transcript.
+- A cloud row has no exportable Markdown conversation. `--info` shows local metadata. A direct export explains that the conversation lives on GitHub and tells you to open it from VS Code's **Chat Sessions** view.
+- Remote-host conversation bodies stay on the remote machine.
+- The unique cache entry on one machine doesn't prove that the cache lists every cloud task.
+- A repository match doesn't prove which local worktree created or last opened the task.
+- Cloud task, environment and cloud-session IDs don't match a local Copilot session unless an exact stored link says so.
+- VS Code and Copilot app storage schemas are private and can change.
+- No local field proves that a GitHub sync completed or records its success time.
+- `remote_session_mode='export'` is a mode hint, not proof of a successful sync. `remoteSteerable=false` means steering wasn't available. It doesn't mean the session wasn't copied.
+- A cloud or remote row may lack PR, branch, model, environment and conversation metadata. Unknown stays unknown.
 
 ### Reports and privacy
 

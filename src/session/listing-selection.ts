@@ -205,6 +205,9 @@ export function listingConversationExportability (
   group: ConversationGroup,
   evidence?: ReadonlyMap<string, ListingEvidence>,
 ): { exportable: boolean; reason: string } {
+  if (group.occurrences.some((row) => row.execution === 'cloud'
+    || row.cloud?.providerType === 'copilot-app'))
+    return { exportable: false, reason: 'The conversation runs in cloud storage on GitHub and has no local exportable backing. Open it from the VS Code Chat Sessions view.' };
   const exact = group.occurrences.some((row) => sessionSourceMetadata(row).selector.value !== null);
   const checkedEvidence = evidence && group.occurrences.some((row) => evidence.has(row.occurrenceId));
   if (exact && !checkedEvidence)
@@ -222,8 +225,8 @@ export function listingConversationExportability (
     return { exportable: false, reason: diagnostics[0]
       ? `The source log did not parse: ${diagnostics[0]}` : 'The source log was not parsed.' };
   }
-  if (group.occurrences.some((row) => row.execution === 'cloud' && row.route !== 'journal-enumeration'))
-    return { exportable: false, reason: 'The conversation runs in cloud storage and has no local exportable backing.' };
+  if (group.occurrences.some((row) => row.execution === 'remote-host'))
+    return { exportable: false, reason: 'The conversation runs on a remote host and is not stored locally.' };
   if (group.occurrences.some((row) => row.route === 'app-catalog'))
     return { exportable: false, reason: 'This Copilot app catalog item has no verified local SDK event log.' };
   const reasons = [...new Set(group.occurrences.flatMap((row) => row.backing.status === 'verified'
@@ -339,6 +342,8 @@ export function selectListingSessions (
   const clients = lowerValues(options.clients);
   const kinds = lowerValues(options.kinds);
   const workspaceQueries = lowerValues(options.workspaces);
+  const repositoryQueries = lowerValues(options.repositories);
+  const requestedLocations = new Set(options.locations ?? []);
   const hints = lowerValues(options.hints);
   const minSize = options.minSize === undefined ? null : parseListingByteSize(options.minSize);
   const maxSize = options.maxSize === undefined ? null : parseListingByteSize(options.maxSize);
@@ -372,6 +377,13 @@ export function selectListingSessions (
       return false;
     if (!matchesClient(group, clients) || !matchesKind(group, kinds)
       || !matchesWorkspace(group, workspaceQueries, metadata) || !matchesHints(group, hints))
+      return false;
+    const rich = metadata.get(group.key)!;
+    if (repositoryQueries.size && (!rich.repository.value
+      || ![...repositoryQueries].some((query) => rich.repository.value!.toLowerCase().includes(query)))) {
+      return false;
+    }
+    if (requestedLocations.size && (!rich.location.value || !requestedLocations.has(rich.location.value)))
       return false;
     const exportable = exportability.get(group.key)!.exportable;
     if (options.exportable === true && !exportable)
@@ -457,6 +469,8 @@ export function listingScopeBanner (selection: ListingSelection, options: Sessio
     options.clients?.length ? `client: ${options.clients.join(',')}` : '',
     options.kinds?.length ? `kind: ${options.kinds.join(',')}` : '',
     options.workspaces?.length ? `workspace: ${options.workspaces.join(',')}` : '',
+    options.repositories?.length ? `repo: ${options.repositories.join(',')}` : '',
+    options.locations?.length ? `location: ${options.locations.join(',')}` : '',
     options.hints?.length ? `hint: ${options.hints.join(',')}` : '',
     options.uncatalogued ? `uncatalogued: ${options.uncatalogued}` : '',
     options.minSize ? `min size ${options.minSize}` : '',

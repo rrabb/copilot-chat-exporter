@@ -4,6 +4,7 @@ export type SessionStorage = 'vscode-journal' | 'sdk-events' | 'remote-only';
 export type SessionClient = 'vscode' | 'copilot-cli' | 'copilot-app' | 'external' | 'unknown';
 export type SessionRoute =
   | 'vscode-index'
+  | 'vscode-cloud-cache'
   | 'agent-host-catalog'
   | 'app-catalog'
   | 'sdk-folder-scan'
@@ -12,6 +13,14 @@ export type SessionRoute =
   | 'derived-event-child';
 export type SessionItemKind = 'chat' | 'agent-session' | 'cli-session' | 'project' | 'sub-agent';
 export type SessionExecution = 'local' | 'remote-host' | 'cloud' | 'unknown';
+export type SessionListLocation =
+  | 'local-folder'
+  | 'local-repo'
+  | 'worktree'
+  | 'repo-only'
+  | 'no-workspace'
+  | 'cloud-github'
+  | 'remote-host';
 export type SessionMetadataConfidence = 'verified' | 'recorded' | 'inferred' | 'unknown';
 
 export type CleanupHintCode = 'deleted-in-client' | 'one-shot-run' | 'possible-orphaned-chat' | 'workspace-missing' | 'empty-sdk-folder' | 'forked' | 'duplicate-content';
@@ -134,6 +143,12 @@ export interface AppCatalogWorkspace {
   workspaceName: string | null;
   path: string | null;
   branch: string | null;
+  sourcePrRepository?: string | null;
+  sourcePrNumber?: number | null;
+  sourcePrUrl?: string | null;
+  createdPrRepository?: string | null;
+  createdPrNumber?: number | null;
+  createdPrUrl?: string | null;
 }
 
 export interface SdkFolderMetadata {
@@ -162,6 +177,40 @@ export interface AppCatalogMetadata {
   updatedAt: string | null;
   workspaces: AppCatalogWorkspace[];
   parentId: string | null;
+  repository?: string | null;
+  model?: string | null;
+  remoteSessionMode?: string | null;
+  remoteAvailability?: string | null;
+  remoteCreateState?: string | null;
+  totalNanoAiu?: number | null;
+  totalInputTokens?: number | null;
+  totalOutputTokens?: number | null;
+}
+
+export interface CloudSessionMetadata {
+  providerType: string;
+  taskId: string;
+  resource: string;
+  legacyResource: string | null;
+  cloudSessionId: string | null;
+  environmentId: string | null;
+  environment: string | null;
+  repository: string | null;
+  branch: string | null;
+  model: string | null;
+  pullRequest: { repository: string | null; number: number | null; url: string | null } | null;
+  status: string | number | boolean | null;
+  statusKnown: boolean | null;
+  eventType: string | null;
+  createdAt: number | null;
+  lastRequestStartedAt: number | null;
+  lastRequestEndedAt: number | null;
+  updatedAt: number | null;
+  readAt: number | null;
+  archived: boolean | null;
+  seenInWorkspaces: number;
+  conversationAvailableLocally: false;
+  sources: string[];
 }
 
 export interface SessionOccurrence {
@@ -187,6 +236,7 @@ export interface SessionOccurrence {
     last: { value: string; source: string; confidence: 'recorded' } | null;
   };
   appCatalog?: AppCatalogMetadata;
+  cloud?: CloudSessionMetadata;
   archived?: boolean;
   provenance: SourceProvenance;
   /** A Local journal found by filename, even when the backing has not been parsed yet. */
@@ -213,6 +263,7 @@ export interface SessionOccurrence {
   sdkSessionId?: string | null;
   parentId?: string | null;
   selector?: string | null;
+  location?: SessionListLocation | null;
   createdByClient?: SessionClient | null;
   lastUsedByClient?: SessionClient | null;
   /** Authoritative normalized evidence. Derived flat fields below are never promoted back into this record. */
