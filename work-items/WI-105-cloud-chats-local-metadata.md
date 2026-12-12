@@ -40,3 +40,11 @@ See [source research](notes/WI-105/research.md) and [local findings](notes/WI-10
 ## Out of scope
 
 Fetching conversations from GitHub. Remote agent hosts beyond marking them.
+
+## Added 261212 (user decisions)
+
+- **`--repo <text>` filter** on the normal listing and `--review-cleanup`. Partial, case-insensitive match on `owner/name` (e.g. `copilot-chat-exporter`).
+- **Repo summary** in `--review-cleanup`: a short "By repo" block (chats, known size), top entries only.
+- **Main folder hint** for chats whose folder is gone: show a local folder of the same repo, found only among paths the tool already knows (other chats' workspace paths). No disk scanning.
+- **Duplicate cache rows:** when the same session appears in several workspace caches (seen: 1 cloud task in 9 caches), show one row with "seen in N workspaces". Check whether Agent Host or Local rows are duplicated the same way, and report counts before and after.
+- Build on WI-104 (repo, branch, folder status).
