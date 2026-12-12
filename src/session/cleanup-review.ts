@@ -914,8 +914,9 @@ function wrappedLines (value: string, width: number): string[] {
     lines.push(current);
   return lines;
 }
+const CARD_LABEL_WIDTH = 11;
 function wrappedValue (label: string, value: string, width: number, color: boolean, dim = false): string[] {
-  const prefix = `    ${label.padEnd(10)} `;
+  const prefix = `    ${label.padEnd(CARD_LABEL_WIDTH)} `;
   const available = Math.max(20, width - prefix.length);
   const lines = wrappedLines(visibleText(value), available);
   return lines.map((line, index) => {
@@ -952,15 +953,19 @@ function styleCallout (value: string, color: boolean): string {
     .join(styled(' · ', color, DIM));
 }
 function categoryReason (candidate: CleanupCandidate, category: CleanupCategory): string {
+  const producer = candidate.producer.label
+    .split('; ')
+    .filter((part) => part.startsWith('producer '))
+    .join('; ') || 'producer unknown';
   if ((category === 'possible-orphaned-chat' || category === 'workspace-missing')
     && candidate.workspaceStatus === 'gone · worktree' && candidate.exportable) {
     return 'Its worktree folder was deleted; the chat log is intact and exportable. '
-      + `Producer/client: ${candidate.producer.label} (${candidate.producer.confidence}).`;
+      + `${producer} (${candidate.producer.confidence}).`;
   }
   const evidence = candidate.evidence.filter((item) =>
     item.code === category || candidate.categories.includes(item.code as CleanupCategory))
     .map((item) => item.text).join(' ');
-  return `${evidence || '?'} Producer/client: ${candidate.producer.label} (${candidate.producer.confidence}).`;
+  return `${evidence || '?'} ${producer} (${candidate.producer.confidence}).`;
 }
 function workspaceMark (exists: boolean | null, unicode: boolean): string {
   if (exists === null)
@@ -1134,11 +1139,11 @@ function formatCleanupCards (
   category: CleanupCategory,
   width: number,
   color: boolean,
-  unicode: boolean,
+  _unicode: boolean,
 ): string[] {
   const lines: string[] = [];
   shown.forEach((candidate, index) => {
-    const number = ` ${String(index + 1).padStart(2)}  `;
+    const number = ` ${String(index + 1).padStart(2)} `;
     const worktreeCallout = candidate.workspaceStatus === 'gone · worktree'
       ? `NOT orphaned · worktree removed · repo ${candidate.repository ?? '?'} · branch ${candidate.branch ?? '?'}`
       : null;
@@ -1168,12 +1173,20 @@ function formatCleanupCards (
     lines.push(...wrappedValue('work',
       `${counted(candidate.prompts, 'prompt')} · ${counted(candidate.responses, 'reply', 'replies')} · ${counted(candidate.toolCalls, 'tool')} · ${counted(candidate.subagents, 'sub-agent')} · ${counted(candidate.filesEdited, 'file edited', 'files edited')} · ${candidate.models.join(', ') || '?'}`,
       width, color));
-    lines.push(...wrappedValue('repo',
-      `${candidate.repository ?? '?'} · branch ${candidate.branch ?? '?'} · ${candidate.repositoryHost ?? candidate.hostType ?? '?'}`,
-      width, color));
-    const mark = workspaceMark(candidate.workspaceExists, unicode);
+    const repository = candidate.repository ?? null;
+    const branch = candidate.branch ?? null;
+    const host = candidate.repositoryHost ?? candidate.hostType ?? null;
+    if (repository || branch || host)
+      lines.push(...wrappedValue('repo',
+        `${repository ?? '?'} · branch ${branch ?? '?'} · ${host ?? '?'}`,
+        width, color));
+    const mark = workspaceMark(candidate.workspaceExists, true);
     const workspace = candidate.workspace ?? '?';
-    const workspaceText = `${mark} ${workspace}  (${candidate.workspaceStatus ?? '?'})`;
+    const folderState = candidate.workspaceStatus === 'gone · worktree' ? 'worktree deleted'
+      : candidate.workspaceStatus === 'gone' ? 'folder gone'
+        : candidate.workspaceStatus === 'exists' ? 'exists'
+          : '?';
+    const workspaceText = `${mark} ${workspace}  (${folderState})`;
     const workspaceLines = wrappedValue('folder', workspaceText, width, color);
     if (color && candidate.workspaceExists !== null)
       workspaceLines[0] = workspaceLines[0]!.replace(mark, styled(mark, true,

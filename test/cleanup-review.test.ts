@@ -93,6 +93,8 @@ test('cleanup review merges overlapping evidence and keeps machine rows distinct
     const item = review.candidates[0]!;
     assert.equal(item.workspaceStatus, 'gone · worktree');
     assert.equal(item.repository, 'owner/project');
+    item.mainFolderHint = 'C:\\main';
+    item.recent = true;
     assert.equal(review.repositories[0]?.repository, 'owner/project');
     assert.equal(review.repositories[0]?.chats, 1);
     assert.equal(item.exportable, true);
@@ -113,7 +115,13 @@ test('cleanup review merges overlapping evidence and keeps machine rows distinct
     assert.ok(calloutIndex >= 0);
     assert.equal(plainLines[calloutIndex]!.search(/\d/u), 2);
     assert.ok(titleIndex > calloutIndex);
+    assert.equal(plainLines.find((line) => line.includes('● RECENT'))!.search(/●/u), 4);
+    assert.equal(plainLines.find((line) => line.includes('when'))!.search(/when/u), 4);
+    const mainFolderIndex = plainLines.findIndex((line) => line.includes('main folder'));
+    assert.equal(plainLines[mainFolderIndex]!.search(/main folder/u), 4);
     assert.match(plainCards, /last opened in copilot-cli/u);
+    assert.doesNotMatch(plainCards, /Producer\/client|client VS Code/u);
+    assert.match(plainCards, /✗ C:\\synthetic\.worktrees\\feature\s+\(worktree deleted\)/u);
     assert.doesNotMatch(plainCards, /\u001b\[/u);
     const colorCards = formatCleanupReview(review, 'workspace-missing', {
       layout: 'cards', unicode: false, color: true,
@@ -196,6 +204,38 @@ test('one-shot source groups normalize prompt whitespace, keep prefixes short an
     assert.equal(review.candidates.find((candidate) => candidate.selector.includes('with-creator'))?.lastOpenedIn,
       'github/cli');
   });
+
+test('cleanup cards omit unknown-only repository rows and use folder status wording', () => {
+  const candidates = [
+    row('unknown-repo', { status: 'hidden', reason: 'confirmed-empty' }, {
+      sdkFolder: {
+        id: 'unknown-repo', cwd: 'C:\\gone', gitRoot: null, repository: null,
+        hostType: null, repositoryHost: null, branch: null, headCommit: null,
+        name: null, forkCount: null, createdAt: null, updatedAt: null,
+        clientName: null, lastClientName: null,
+      },
+    }),
+    row('exists-repo', { status: 'hidden', reason: 'confirmed-empty' }, {
+      sdkFolder: {
+        id: 'exists-repo', cwd: path.resolve('.'), gitRoot: path.resolve('.'), repository: null,
+        hostType: null, repositoryHost: null, branch: null, headCommit: null,
+        name: null, forkCount: null, createdAt: null, updatedAt: null,
+        clientName: null, lastClientName: null,
+      },
+    }),
+  ];
+  const evidenceMap = new Map(candidates.map((candidate) => [candidate.occurrenceId, evidence(10)]));
+  const review = buildCleanupReview(
+    selectListingSessions(candidates, { showIgnored: true }, evidenceMap),
+    {}, evidenceMap,
+  );
+  const cards = formatCleanupReview(review, 'confirmed-empty', {
+    layout: 'cards', unicode: false, color: false,
+  });
+  assert.doesNotMatch(cards, /^\s+repo\s+\? · branch \? · \?/mu);
+  assert.match(cards, /✗ C:\\gone\s+\(folder gone\)|✗ C:\\gone\s+\(\?\)/u);
+  assert.match(cards, /✓ .* \(exists\)/u);
+});
   const second = row('source-two', { status: 'hidden', reason: 'uncatalogued-one-shot' }, {
     route: 'sdk-folder-scan',
     sdkFolder: {
