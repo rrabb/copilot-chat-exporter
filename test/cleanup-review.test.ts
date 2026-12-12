@@ -109,26 +109,21 @@ test('cleanup review merges overlapping evidence and keeps machine rows distinct
       layout: 'cards', unicode: false, color: false,
     });
     const plainLines = plainCards.split('\n');
-    const calloutIndex = plainLines.findIndex((line) =>
-      line.includes('NOT orphaned · worktree removed · repo owner/project · branch agents/feature'));
-    const titleIndex = plainLines.findIndex((line, index) => index > calloutIndex && line.includes('Chat worktree'));
-    assert.ok(calloutIndex >= 0);
-    assert.equal(plainLines[calloutIndex]!.search(/\d/u), 0);
-    assert.ok(titleIndex > calloutIndex);
-    assert.equal(plainLines.find((line) => line.includes('● RECENT'))!.search(/●/u), 11);
+    const titleIndex = plainLines.findIndex((line) => line.includes('Chat worktree'));
+    assert.equal(plainLines[titleIndex]!.search(/\d/u), 0);
+    assert.equal(plainLines[titleIndex]!.search(/●/u), 11);
     assert.equal(plainLines.find((line) => line.includes('when'))!.search(/when/u), 2);
     assert.equal(plainLines.find((line) => line.includes('when'))!.search(/last/u), 11);
     const mainFolderIndex = plainLines.findIndex((line) => /^\s{2}main\s/u.test(line));
     assert.equal(plainLines[mainFolderIndex]!.search(/main/u), 2);
     assert.equal(plainLines[mainFolderIndex]!.search(/C:\\main/u), 11);
-    assert.match(plainCards, /last opened in copilot-cli/u);
+    assert.match(plainCards, /last opened in copilot CLI/u);
     assert.doesNotMatch(plainCards, /Producer\/client|client VS Code/u);
     assert.match(plainCards, /✗ C:\\synthetic\.worktrees\\feature\s+\(worktree deleted\)/u);
     assert.doesNotMatch(plainCards, /\u001b\[/u);
     const colorCards = formatCleanupReview(review, 'workspace-missing', {
       layout: 'cards', unicode: false, color: true,
     });
-    assert.match(colorCards, /\u001b\[36mNOT orphaned/u);
     assert.match(colorCards, /\u001b\[2m · \u001b\[(?:22|0)m/u);
     assert.match(colorCards, /\u001b\[2mmain\u001b\[(?:22|0)m /u);
     assert.equal(colorCards.replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, ''), plainCards);
@@ -137,7 +132,7 @@ test('cleanup review merges overlapping evidence and keeps machine rows distinct
     assert.equal(json.headCommit, 'abc123');
     assert.equal(json.workspaceStatus, 'gone · worktree');
     assert.equal(json.exportable, true);
-    assert.equal(json.lastOpenedIn, 'copilot-cli');
+    assert.equal(json.lastOpenedIn, 'copilot CLI');
   });
   const data = new Map([[candidate.occurrenceId, evidence(500)]]);
   const selection = selectListingSessions([candidate], { showIgnored: true, uncatalogued: 'include' }, data);
@@ -160,8 +155,72 @@ test('cleanup review merges overlapping evidence and keeps machine rows distinct
   assert.equal((text.match(/Not proof a chat is safe to remove/gu) ?? []).length, 1);
   const oneShot = formatCleanupReview(review, 'one-shot-run');
   assert.match(oneShot, /Top recorded source groups \(cwd \+ first-prompt prefix\):/u);
-  assert.match(oneShot, /Producer\/client detail \(secondary\):/u);
+  assert.match(oneShot, /Last-opened client and producer detail:/u);
+  assert.ok(oneShot.indexOf('Recorded source groups and client evidence')
+    > oneShot.indexOf('selector agent-host-copilotcli:/overlap'));
   assert.doesNotMatch(JSON.stringify(JSON.parse(formatCleanupJson(review))), /scriptSources/u);
+});
+
+test('possible-orphaned chats split into worktree removed and possibly orphaned rows', () => {
+  const orphan = row('possibly-orphaned', { status: 'included' }, {
+    route: 'sdk-folder-scan',
+    activityTimestamp: Date.UTC(2026, 11, 2),
+    cleanupHints: [{ code: 'possible-orphaned-chat', text: 'Possible orphan',
+      evidence: ['client marker'], confidence: 'inferred' }],
+    sdkFolder: {
+      id: 'possibly-orphaned', cwd: 'C:\\synthetic\\existing', gitRoot: null,
+      repository: null, hostType: null, repositoryHost: null, branch: null,
+      headCommit: null, name: null, forkCount: null, createdAt: null, updatedAt: null,
+      clientName: 'vscode-agent-host', lastClientName: null,
+    },
+  });
+  const deleted = row('worktree-removed', { status: 'included' }, {
+    route: 'sdk-folder-scan',
+    activityTimestamp: Date.UTC(2026, 11, 1),
+    cleanupHints: [{ code: 'possible-orphaned-chat', text: 'Possible orphan',
+      evidence: ['client marker'], confidence: 'inferred' }],
+    sdkFolder: {
+      id: 'worktree-removed', cwd: 'C:\\synthetic-missing\\feature', gitRoot: null,
+      repository: 'owner/repo', hostType: 'github', repositoryHost: 'github.com', branch: 'agents/feature',
+      headCommit: 'abc123', name: null, forkCount: null, createdAt: null, updatedAt: null,
+      clientName: 'vscode-agent-host', lastClientName: null,
+    },
+  });
+  const evidenceByRow = new Map([
+    [orphan.occurrenceId, evidence(400)],
+    [deleted.occurrenceId, evidence(600)],
+  ]);
+  evidenceByRow.get(deleted.occurrenceId)!.context = [
+    { field: 'cwd', value: 'C:\\synthetic-missing\\feature', source: 'workspace.yaml' },
+    { field: 'repository', value: 'owner/repo', source: 'workspace.yaml' },
+    { field: 'branch', value: 'agents/feature', source: 'workspace.yaml' },
+  ];
+  const review = buildCleanupReview(
+    selectListingSessions([orphan, deleted], { showIgnored: true }, evidenceByRow),
+    {}, evidenceByRow, [], Date.now(), { complete: true, sessionIds: new Set() },
+  );
+  const summary = formatCleanupReview(review);
+  assert.match(summary, /└ worktree removed\s+1\s+600b/u);
+  assert.match(summary, /└ possibly orphaned\s+1\s+400b/u);
+  const cards = formatCleanupReview(review, 'possible-orphaned-chat', {
+    layout: 'cards', unicode: true, color: false,
+  });
+  assert.match(cards, /WORKTREE REMOVED/u);
+  assert.match(cards, /NOT orphaned · worktree removed · repo owner\/repo · branch agents\/feature/u);
+  assert.match(cards, /folder\s+✗ C:\\synthetic-missing\\feature \(worktree deleted\)/u);
+  assert.match(cards, /export\s+yes/u);
+  assert.match(cards, /last opened in VS Code/u);
+  assert.doesNotMatch(cards, /client VS Code \(recorded\)/u);
+  assert.ok(cards.indexOf('2 NOT orphaned') < cards.indexOf('1          '), 'presentation groups rows without changing category row numbers');
+  const cyan = formatCleanupReview(review, 'possible-orphaned-chat', {
+    layout: 'cards', unicode: true, color: true,
+  });
+  assert.match(cyan, /\u001b\[36m.*NOT orphaned/u);
+  const table = formatCleanupReview(review, 'possible-orphaned-chat', {
+    layout: 'table', unicode: true, color: false,
+  });
+  assert.match(table, /WORKTREE REMOVED/u);
+  assert.match(table, /POSSIBLY ORPHANED/u);
 });
 
 test('one-shot source groups normalize prompt whitespace, keep prefixes short and sum counts and bytes', () => {
@@ -202,9 +261,9 @@ test('one-shot source groups normalize prompt whitespace, keep prefixes short an
       {}, evidenceMap,
     );
     assert.equal(review.candidates.find((candidate) => candidate.selector.includes('with-last'))?.lastOpenedIn,
-      'vscode-agent-host');
+      'VS Code');
     assert.equal(review.candidates.find((candidate) => candidate.selector.includes('with-creator'))?.lastOpenedIn,
-      'github/cli');
+      'copilot CLI');
   });
 
 test('cleanup cards omit unknown-only repository rows and use folder status wording', () => {
@@ -285,6 +344,8 @@ test('cleanup cards omit unknown-only repository rows and use folder status word
   assert.equal(firstPromptPrefix(' a\n\t b '), 'a b');
   const text = formatCleanupReview(review, 'one-shot-run');
   assert.match(text, /C:\\project \| "You are an advisory writing reviewer\. Ke…" · 2 · 250b/u);
+  const table = formatCleanupReview(review, 'one-shot-run', { layout: 'table', unicode: false });
+  assert.ok(table.indexOf('Recorded source groups and client evidence') > table.indexOf('selector '));
 });
 
 test('cleanup review keeps hidden candidates and unknown bytes, including exact threshold', () => {

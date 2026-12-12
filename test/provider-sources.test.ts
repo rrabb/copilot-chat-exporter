@@ -284,7 +284,7 @@ test('inventory verifies CLI sources while preserving unresolved diagnostics and
   const rows = new Map(result.occurrences.map((row) => [row.sessionId, row]));
   assert.equal(rows.get('copilotcli:/one')?.backing.status, 'verified');
   assert.equal(rows.get('copilotcli:/one')?.client, 'copilot-cli');
-  assert.equal(rows.get('copilotcli:/one')?.createdByClient, 'copilot-app');
+  assert.equal(rows.get('copilotcli:/one')?.createdByClient, null);
   assert.equal(rows.get('copilotcli:/one')?.lastUsedByClient, 'copilot-cli');
   assert.equal(rows.get('copilotcli:/one')?.selector, 'copilotcli:/one');
   const resolvedCli = rows.get('copilotcli:/one')!;

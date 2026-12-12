@@ -111,7 +111,7 @@ test('folder scan rejects malformed identity and keeps client and cleanup eviden
   discovered.occurrences.forEach(setSessionSourceFields);
   assert.equal(discovered.occurrences.length, 1);
   const row = discovered.occurrences[0]!;
-  assert.equal(row.createdByClient, 'copilot-cli');
+  assert.equal(row.createdByClient, null);
   assert.equal(row.lastUsedByClient, 'vscode');
   assert.deepEqual(new Set(row.cleanupHints?.map((hint) => hint.code)),
     new Set(['possible-orphaned-chat', 'workspace-missing', 'forked']));
@@ -119,7 +119,7 @@ test('folder scan rejects malformed identity and keeps client and cleanup eviden
     uncatalogued: 'include', clients: ['vscode-agent-host'],
   }).selectedConversations, 1);
   assert.ok(discovered.diagnostics.some((item) => item.category === 'ambiguous'
-    && item.description.includes('different created-client')));
+    && item.description.includes('different client_name and last_client_name')));
   assert.ok(discovered.diagnostics.some((item) => item.path === eventPath
     && item.description.includes('does not match')));
 });

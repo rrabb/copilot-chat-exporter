@@ -12,6 +12,13 @@ Every listing view keeps the chat source separate from the recorded project fold
 - Show `exportable: yes` only after the source log parses.
 - Keep cleanup category membership unchanged.
 
+`possible-orphaned-chat` keeps its category code, but the review presentation splits it into:
+
+- `worktree removed`: the folder is gone and classified as a worktree, or the folder is gone and the repository is known.
+- `possibly orphaned`: all other rows.
+
+Presentation can reorder those groups. Row numbers keep the original category order so `--only` and `--exclude` stay stable.
+
 ## Implementation notes
 
 `workspace.yaml` wins over `session.start` for each field. The fallback accepts the observed camel-case and snake-case context keys.
@@ -24,6 +31,8 @@ The worktree classifier uses conservative evidence:
 The classifier doesn't scan the disk for another clone. That search is deferred because it needs repository identity, trust and performance rules.
 
 Local chat journals were checked in the real data scan. No journal used the repository, host, branch, Git root or commit fields. Copilot app rows continue to use their recorded project name, path and branch.
+
+`workspace.yaml:client_name` records the last client that opened a chat. It does not prove which client created it. The implementation no longer writes that value to `createdByClient`. It supplies `lastUsedByClient` when `last_client_name` is absent. This change removes the previous origin inference. The legacy JSON field names stay for compatibility.
 
 ## Real-data evidence
 
@@ -45,10 +54,13 @@ The export used the exact `sdk-folder:/` selector and wrote only under `temp-too
 - Synthetic `session.start` context fallback.
 - Missing worktree classification.
 - Cleanup and normal listing JSON fields.
+- Possible-orphaned subgroup counts, sizes, labels and stable row numbers.
+- Last-opened client labels in cleanup, `--info`, JSON evidence and HTML.
+- Source-group evidence appears after rows in card and table modes.
 - `--info` project, folder and exportability text.
 - Both typechecks.
 - Focused tests pass.
-- Full `node scripts/test.mjs` passed on 261211.
+- Full `node scripts/test.mjs` passed on 261211 and 261212.
 
 ## Deferred
 

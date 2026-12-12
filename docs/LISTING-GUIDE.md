@@ -99,6 +99,7 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 - **Main folder hint** appears when a recorded folder is gone. It uses one existing folder from another listed chat with the same repository. The tool doesn't scan the disk for clones.
 - **Sub-agents** are hidden by default. Exporting a parent chat includes its sub-agents. Add `--subagents` to list them as rows.
 - **Uncatalogued SDK folders** have the factual label `Uncatalogued SDK folder`. Folders with 3 or more recorded user prompts appear by default. Rows with 0-2 prompts are hidden in the terminal and collapsed in HTML when no recorded client marker starts with `vscode`. This likely-automated label is an inference, not proof. Short folders recorded by a VS Code client stay visible with `possible-orphaned-chat`, which is also only an inference. `--uncatalogued` includes them in terminal, JSON and CSV output.
+- **Client markers do not identify a creator.** For SDK chats, `workspace.yaml:client_name` is the last client that opened the chat, not proof of origin. The tool doesn't derive a creating client from it.
 - **Cleanup hints** are explicit evidence. `deleted-in-client` records that the Agent Host V2 catalog tombstoned the chat. `one-shot-run` and `possible-orphaned-chat` are inferred. `workspace-missing`, `forked` and `duplicate-content` use recorded paths, counts or exact SHA-256 values. Unknown isn't treated as zero.
 - **SDK folder export** uses the row's `sdk-folder:/<sessionId>` selector or its unique short ID. The existing SDK export path validates the copied log again before export.
 - **The HTML reports** have search boxes and dropdowns, including Workspace, that work together. Open a row's details for the repository, branch, host, recorded folder, folder status, Git root, head commit and export support. The detailed report adds per-chat evidence, charts and storage details.
@@ -125,11 +126,13 @@ The `large-review-only` category uses a 20 MiB threshold and appears as `Large c
 
 Terminal dates use `MMDD` with one header year when all shown rows share a year. Other rows use `YYMMDD`. Terminal sizes use `b`, `kb`, `mb` and `gb` with a 1024 basis. The summary keeps aligned numeric columns. The tool writes no ANSI codes when output is piped or `NO_COLOR` is set. JSON and CSV keep raw integer bytes and ISO dates. `--report-dir` keeps every candidate and every category, even when the terminal command names one category.
 
-The compact row shows last activity, age, prompts, responses, tool calls, sub-agent count, size and a `RECENT`, `EXPORTED` or `RUNNING` marker. `P/R/T/S` means prompts, responses, tool calls and sub-agents. Cards show a `repo` line, the full recorded folder path and an `exportable` line. Table mode puts a short `repo owner/name@branch`, the full folder path and exportability on line 2.
+The compact row shows last activity, age, prompts, responses, tool calls, sub-agent count, size and a `RECENT`, `EXPORTED` or `RUNNING` marker. `P/R/T/S` means prompts, responses, tool calls and sub-agents. Cards show a `repo` line and the full recorded folder path. The state line combines prior export, current exportability, running state and recency. Table mode puts a short `repo owner/name@branch`, the full folder path and exportability on line 2.
 
 The summary adds **By repo (top 5)** when a cleanup candidate has a repository. It shows chat count and known source size.
 
-`exportable: yes` means the verified source log parsed during this review. A missing workspace folder doesn't block export. `no` keeps the parse failure reason.
+`export yes` means the verified source log parsed during this review. A missing workspace folder doesn't block export. `export no` keeps the parse failure reason.
+
+The `possible-orphaned-chat` category remains one selection category for `--only` and `--exclude`. Its review splits rows into two labelled groups. `worktree removed` has a missing folder that is classified as a worktree, or a missing folder with a recorded repository. `possibly orphaned` contains the rest. Worktree-removed cards start with `NOT orphaned · worktree removed` in cyan and keep the original category row numbers.
 
 Age counts from last activity, not creation. `RECENT` means activity in the last 7 days. It is a warning, not proof that a chat must stay. `RUNNING` means the cleanup source contains an `inuse.*.lock`, using the same recursive check as the generated script.
 
@@ -230,7 +233,7 @@ powershell -File "$env:USERPROFILE\.copilot\cce-quarantine\261210-1812\restore.p
 
 Restore refuses to replace an occupied original path. Recreate a missing `restore.ps1` with `--restore <quarantine-folder>`.
 
-For one-shot runs, the drill-in header and script header group exact recorded `cwd` values with a 40-character first-prompt prefix. Prompt whitespace is normalized. A longer prompt ends with `…`, so the tool doesn't print the full prompt. Counts and measured bytes appear beside each group. Producer/client evidence appears as secondary detail. A `cwd` match below `temp-tool-output` or `.copilot\repos` is labelled as an inferred test sandbox only for producer grouping. Unknown values stay unknown.
+For one-shot runs, the post-row `Recorded source groups and client evidence` section groups exact recorded `cwd` values with a 40-character first-prompt prefix. It appears in both card and table mode. Prompt whitespace is normalized. A longer prompt ends with `…`, so the tool doesn't print the full prompt. Counts and measured bytes appear beside each group. The producer and last-opened client appear as secondary detail. A `cwd` match below `temp-tool-output` or `.copilot\repos` is labelled as an inferred test sandbox only for producer grouping. Unknown values stay unknown.
 
 The script keeps the checkout path used to generate it. It stops with a helpful message if that tool entry no longer exists.
 

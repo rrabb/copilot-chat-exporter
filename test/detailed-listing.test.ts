@@ -165,8 +165,8 @@ test('detailed report keeps internal type filters while showing source labels an
   assert.match(html, /<option value="local">VS Code chat<\/option>/u);
   assert.match(html, /class="tag type-local"[^>]*>💬 VS Code chat/u);
   assert.ok(html.includes('Source model / normalized evidence'));
-  assert.ok(html.includes('Created by client'));
-  assert.ok(html.includes('Last used by client'));
+  assert.ok(html.includes('Catalog client'));
+  assert.ok(html.includes('Last opened in client'));
   assert.match(html, /data-search-refs="1"><th>[^<]*<span class="workspace-ref ref-0"[^>]*>W1<\/span> Route<\/th><td><code>direct-path<\/code>/u);
   assert.match(html, /data-search-refs="2"><th>[^<]*<span class="workspace-ref ref-1"[^>]*>W2<\/span> Route<\/th><td><code>vscode-index<\/code>/u);
   assert.ok(html.includes('<td class="caption">'));

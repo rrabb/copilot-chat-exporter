@@ -452,8 +452,8 @@ test('basic HTML separates readable type labels from stable filter tokens and sh
   assert.deepEqual(sourceCards.map((card) => (card[1]!.match(/<dt>/gu) ?? []).length).sort(), [5, 6]);
   for (const card of sourceCards)
     assert.match(card[1]!, /Storage[\s\S]+Client[\s\S]+Route[\s\S]+Item kind[\s\S]+Execution/u);
-  assert.match(html, /Created by client<\/dt><dd><code>copilot-app<\/code>/);
-  assert.doesNotMatch(html, /Last used by client<\/dt>/u);
+  assert.match(html, /Catalog client<\/dt><dd><code>copilot-app<\/code>/);
+  assert.doesNotMatch(html, /Last opened in client<\/dt>/u);
   assert.doesNotMatch(html, /Item ID<\/dt>|Exact selector<\/dt>|private-item-secret/u);
 });
 
