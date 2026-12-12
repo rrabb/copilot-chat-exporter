@@ -89,11 +89,13 @@ You can combine filters. For example, `--past 7d --client copilot-app --min-size
 - **The banner** at the top shows the selected count, the count that matched before `--limit`, total size and date range. The range uses `MMDD-HH:MM` local time, for example `1201-09:30`.
 - **`ID/PREFIX`** is what you pass to export or `--info`. Copilot app rows also print a copyable `copilot-app:/<itemId>` note. A `-` means no verified local content is available.
 - **`?`** means unknown, not zero.
+- **Repository details** use `workspace.yaml` first, then the SDK `session.start` context. The fields are repository, repository host, branch, Git root and head commit. JSON keeps each field separate. Checked Local journals didn't record equivalent repository fields, so those values remain unknown unless another checked source records them.
+- **Folder status** always keeps the recorded folder path. `exists` means the path resolves. `gone · worktree` means it is missing and has strong worktree evidence. `gone` means it is missing without that evidence. Unknown remains `?`.
 - **Sub-agents** are hidden by default. Exporting a parent chat includes its sub-agents. Add `--subagents` to list them as rows.
 - **Uncatalogued SDK folders** have the factual label `Uncatalogued SDK folder`. Folders with 3 or more recorded user prompts appear by default. Rows with 0-2 prompts are hidden in the terminal and collapsed in HTML when no recorded client marker starts with `vscode`. This likely-automated label is an inference, not proof. Short folders recorded by a VS Code client stay visible with `possible-orphaned-chat`, which is also only an inference. `--uncatalogued` includes them in terminal, JSON and CSV output.
 - **Cleanup hints** are explicit evidence. `deleted-in-client` records that the Agent Host V2 catalog tombstoned the chat. `one-shot-run` and `possible-orphaned-chat` are inferred. `workspace-missing`, `forked` and `duplicate-content` use recorded paths, counts or exact SHA-256 values. Unknown isn't treated as zero.
 - **SDK folder export** uses the row's `sdk-folder:/<sessionId>` selector or its unique short ID. The existing SDK export path validates the copied log again before export.
-- **The HTML reports** have search boxes and dropdowns, including Workspace, that work together. The detailed report adds per-chat evidence, charts and storage details.
+- **The HTML reports** have search boxes and dropdowns, including Workspace, that work together. Open a row's details for the repository, branch, host, recorded folder, folder status, Git root, head commit and export support. The detailed report adds per-chat evidence, charts and storage details.
 
 `sdkEventLogBytes` means the measured `events.jsonl` file size. It is not a recursive SDK folder size.
 
@@ -105,13 +107,22 @@ The `large-review-only` category uses a 20 MiB threshold and appears as `Large c
 
 Terminal dates use `MMDD` with one header year when all shown rows share a year. Other rows use `YYMMDD`. Terminal sizes use `b`, `kb`, `mb` and `gb` with a 1024 basis. The summary keeps aligned numeric columns. The tool writes no ANSI codes when output is piped or `NO_COLOR` is set. JSON and CSV keep raw integer bytes and ISO dates. `--report-dir` keeps every candidate and every category, even when the terminal command names one category.
 
-The compact row shows last activity, age, prompts, responses, tool calls, sub-agent count, size and a `RECENT`, `EXPORTED` or `RUNNING` marker. `P/R/T/S` means prompts, responses, tool calls and sub-agents. The detail lines show the full selector, title, creation time, workspace path and existence, response and edit counts, model, full reason, and source composition.
+The compact row shows last activity, age, prompts, responses, tool calls, sub-agent count, size and a `RECENT`, `EXPORTED` or `RUNNING` marker. `P/R/T/S` means prompts, responses, tool calls and sub-agents. Cards show a `repo` line, the full recorded folder path and an `exportable` line. Table mode puts a short `repo owner/name@branch`, the full folder path and exportability on line 2.
+
+`exportable: yes` means the verified source log parsed during this review. A missing workspace folder doesn't block export. `no` keeps the parse failure reason.
 
 Age counts from last activity, not creation. `RECENT` means activity in the last 7 days. It is a warning, not proof that a chat must stay. `RUNNING` means the cleanup source contains an `inuse.*.lock`, using the same recursive check as the generated script.
 
 Categories with up to 10 rows use cards. Larger categories use a compact table. Add `--details` to force cards, or `--brief` to force the table. Cards wrap full reasons and keep titles to three lines. The table keeps known values on its second line and puts the full selector last. Unknown and repeated values are omitted there. Add `--details` or open the HTML report when you need the full reason and title.
 
-Interactive terminals use `✓` and `✗` for workspace state, plus limited ANSI color. Piped and redirected output uses `ok` and `gone`, with no ANSI codes, including when `NO_COLOR` is set.
+Interactive terminals use `✓` and `✗` for folder state, plus limited ANSI color. Piped and redirected output uses `ok` and `gone`, with no ANSI codes, including when `NO_COLOR` is set. Cards add `gone · worktree` when the missing path has strong worktree evidence.
+
+The worktree label uses two conservative rules:
+
+1. The missing path is below a folder whose name ends in `.worktrees`.
+2. The final branch segment matches the recorded folder or `git_root` basename.
+
+These rules identify recorded worktree-shaped paths. They don't search for another local clone.
 
 The SDK scan accepts only UUID-named immediate children of `session-state`. It skips internal folders such as `.session-operation-locks` and optimistic placeholder folders. The cleanup script refuses a non-UUID SDK target even if a caller creates a review record manually.
 
@@ -223,6 +234,7 @@ These are known today. Items with a work-item number are tracked for a fix.
 | ⚠️ `--archived` and `--active` see few chats | Only the Copilot app records archive state. On one real history, 196 of 210 chats had no recorded state, so they match neither flag. |
 | ℹ️ "Last activity" is a best guess | The tool uses the last recorded event or journal entry, then the app catalog, then the VS Code index. The detailed report shows which one it used for each chat. |
 | ℹ️ Workspace can be empty | Chats with no recorded folder go in the `(no workspace)` group and match no `--workspace` filter. |
+| ℹ️ Other local clones aren't checked | A missing worktree remains `gone · worktree`. The tool doesn't search other folders for the same repository. |
 
 ### Counting and sizes
 

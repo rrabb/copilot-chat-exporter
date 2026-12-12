@@ -139,6 +139,12 @@ export interface AppCatalogWorkspace {
 export interface SdkFolderMetadata {
   id: string | null;
   cwd: string | null;
+  gitRoot: string | null;
+  repository: string | null;
+  hostType: string | null;
+  repositoryHost: string | null;
+  branch: string | null;
+  headCommit: string | null;
   name: string | null;
   forkCount: number | null;
   createdAt: string | null;

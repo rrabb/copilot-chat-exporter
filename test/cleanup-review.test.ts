@@ -67,6 +67,44 @@ test('cleanup review merges overlapping evidence and keeps machine rows distinct
     ],
     sdkEventLogBytes: 500,
   });
+
+  test('cleanup rows report repository, worktree status and parsed-log exportability', () => {
+    const candidate = row('worktree', { status: 'hidden', reason: 'uncatalogued-one-shot' }, {
+      route: 'sdk-folder-scan',
+      cleanupHints: [{
+        code: 'workspace-missing', text: 'The recorded workspace path does not exist.',
+        evidence: ['synthetic'], confidence: 'recorded',
+      }],
+    });
+    const data = new Map([[candidate.occurrenceId, evidence(500)]]);
+    data.get(candidate.occurrenceId)!.context = [
+      { field: 'cwd', value: 'C:\\synthetic.worktrees\\feature', source: 'workspace.yaml' },
+      { field: 'git_root', value: 'C:\\synthetic.worktrees\\feature', source: 'workspace.yaml' },
+      { field: 'repository', value: 'owner/project', source: 'workspace.yaml' },
+      { field: 'host_type', value: 'github', source: 'workspace.yaml' },
+      { field: 'repository_host', value: 'github.com', source: 'session.start' },
+      { field: 'branch', value: 'agents/feature', source: 'workspace.yaml' },
+      { field: 'head_commit', value: 'abc123', source: 'session.start' },
+    ];
+    const review = buildCleanupReview(
+      selectListingSessions([candidate], { showIgnored: true }, data), {}, data,
+    );
+    const item = review.candidates[0]!;
+    assert.equal(item.workspaceStatus, 'gone · worktree');
+    assert.equal(item.repository, 'owner/project');
+    assert.equal(item.exportable, true);
+    assert.match(formatCleanupReview(review, 'workspace-missing', {
+      layout: 'cards', unicode: false,
+    }), /owner\/project · branch agents\/feature · github\.com/u);
+    assert.match(formatCleanupReview(review, 'workspace-missing', {
+      layout: 'cards', unicode: false,
+    }), /Its worktree folder was deleted; the chat log is intact and exportable/u);
+    const json = JSON.parse(formatCleanupJson(review)).candidates[0];
+    assert.equal(json.branch, 'agents/feature');
+    assert.equal(json.headCommit, 'abc123');
+    assert.equal(json.workspaceStatus, 'gone · worktree');
+    assert.equal(json.exportable, true);
+  });
   const data = new Map([[candidate.occurrenceId, evidence(500)]]);
   const selection = selectListingSessions([candidate], { showIgnored: true, uncatalogued: 'include' }, data);
   const review = buildCleanupReview(selection, {}, data, [], Date.UTC(2026, 11, 10));
@@ -96,6 +134,7 @@ test('one-shot source groups normalize prompt whitespace, keep prefixes short an
     route: 'sdk-folder-scan',
     sdkFolder: {
       id: 'source-one', cwd: 'C:\\project', name: null, forkCount: null,
+      gitRoot: null, repository: null, hostType: null, repositoryHost: null, branch: null, headCommit: null,
       createdAt: null, updatedAt: null, clientName: 'github/cli', lastClientName: null,
     },
     listingPrompts: {
@@ -110,6 +149,7 @@ test('one-shot source groups normalize prompt whitespace, keep prefixes short an
     route: 'sdk-folder-scan',
     sdkFolder: {
       id: 'source-two', cwd: 'C:\\project', name: null, forkCount: null,
+      gitRoot: null, repository: null, hostType: null, repositoryHost: null, branch: null, headCommit: null,
       createdAt: null, updatedAt: null, clientName: 'github/cli', lastClientName: null,
     },
     listingPrompts: {
@@ -124,6 +164,7 @@ test('one-shot source groups normalize prompt whitespace, keep prefixes short an
     route: 'sdk-folder-scan',
     sdkFolder: {
       id: 'source-other', cwd: 'C:\\other', name: null, forkCount: null,
+      gitRoot: null, repository: null, hostType: null, repositoryHost: null, branch: null, headCommit: null,
       createdAt: null, updatedAt: null, clientName: 'github/cli', lastClientName: null,
     },
     listingPrompts: {

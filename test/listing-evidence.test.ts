@@ -163,7 +163,7 @@ test('SDK optional metadata retains persisted fork, workspace context and date/t
   await fs.writeFile(file, raw);
   const log = await readSdkEvents(file, id);
   const provenance = { userDataRoot: root, workspaceStoragePath: root };
-  await fs.writeFile(path.join(root, 'workspace.yaml'), `id: ${id}\nname: Workspace title\ncreated_at: 2026-10-08T18:00:00Z\ncwd: 'C:\\Project'\nbranch: main\n`);
+  await fs.writeFile(path.join(root, 'workspace.yaml'), `id: ${id}\nname: Workspace title\ncreated_at: 2026-10-08T18:00:00Z\ncwd: 'C:\\Project'\ngit_root: 'C:\\Project'\nrepository: owner/project\nhost_type: github\nrepository_host: github.example\nbranch: agents/feature\nhead_commit: abc123\n`);
   await fs.writeFile(path.join(root, 'vscode.metadata.json'), JSON.stringify({ customTitle: 'Metadata title', kind: 'forked', parentSessionId: 'parent-id' }));
   const row = occurrence(root, file, raw);
   row.backing = { status: 'verified', source: {
@@ -177,10 +177,41 @@ test('SDK optional metadata retains persisted fork, workspace context and date/t
   assert.ok(evidence.titles.some((item) => item.value === 'Workspace title'));
   assert.ok(evidence.dates.some((item) => item.source === 'sdk.workspace.created_at'));
   assert.ok(evidence.context.some((item) => item.field === 'cwd' && item.value === 'C:\\Project'));
+  assert.ok(evidence.context.some((item) => item.field === 'repository' && item.value === 'owner/project'));
+  assert.ok(evidence.context.some((item) => item.field === 'branch' && item.value === 'agents/feature'));
+  assert.ok(evidence.context.some((item) => item.field === 'head_commit' && item.value === 'abc123'));
   assert.equal(evidence.turns.length, 0);
   assert.equal(evidence.injectedPrompts, 1);
   assert.deepEqual(evidence.models, ['scope-answer-model']);
   assert.equal(evidence.responsePresent, true);
+});
+
+test('SDK session.start context supplies repository metadata when workspace.yaml omits it', async (context) => {
+  const { root } = await fixture(context);
+  const file = path.join(root, 'events.jsonl');
+  const raw = [
+    { type: 'session.start', data: {
+      version: 1, sessionId: id, context: {
+        cwd: 'C:\\deleted\\feature', gitRoot: 'C:\\deleted\\feature',
+        repository: 'owner/fallback', hostType: 'github', repositoryHost: 'github.com',
+        branch: 'agents/feature', headCommit: 'def456',
+      },
+    } },
+  ].map((event) => JSON.stringify(event)).join('\n');
+  await fs.writeFile(file, raw);
+  const log = await readSdkEvents(file, id);
+  const row = occurrence(root, file, raw);
+  row.backing = { status: 'verified', source: {
+    kind: 'sdk-events', provider: 'copilot-cli', sessionId: id, path: file, schemaVersion: 1,
+    producer: 'synthetic', scope: { kind: 'main' }, chatIdentity: 'chat', provenance: row.provenance,
+    identityEvidence: [], identityWarnings: [], scopeWarnings: [], sha256: log.sha256,
+  } };
+  const evidence = (await collectListingEvidence([row])).get('occurrence')!;
+  const values = new Map(evidence.context.map((item) => [item.field, item.value]));
+  assert.equal(values.get('repository'), 'owner/fallback');
+  assert.equal(values.get('repository_host'), 'github.com');
+  assert.equal(values.get('branch'), 'agents/feature');
+  assert.equal(values.get('head_commit'), 'def456');
 });
 test('SDK enrichment and storage composition read an unchanged log once', async (context) => {
   const { root } = await fixture(context);

@@ -15,6 +15,7 @@ import { collectListingStorage, readListingDirectory, type ListingDirectoryCache
 import { createListingFileCache, ListingFileChangedError, readListingFile, type ListingFileCache } from './listing-file-cache.ts';
 import type { ListingMetadataCache } from './listing-metadata-cache.ts';
 import { isCachedLocalSummary, isCachedSdkSummary } from './listing-cache-records.ts';
+import { readFirstLine } from './locate.ts';
 
 function describe (error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -84,6 +85,43 @@ function fields (evidence: ListingEvidence, record: unknown, source: string) {
       timestamp !== null && evidence.dates.push({ source: `${source}.${key}`, timestamp, recordedValue: String(value) });
     }
     key === 'timing' && fields(evidence, value, `${source}.timing`);
+  }
+}
+
+function contextValue (context: Record<string, unknown>, ...keys: string[]): string | null {
+  for (const key of keys) {
+    const value = text(context[key]);
+    if (value)
+      return value;
+  }
+  return null;
+}
+
+function addContext (evidence: ListingEvidence, field: string, value: string | null, source: string): void {
+  if (value && !evidence.context.some((item) => item.field === field))
+    evidence.context.push({ field, value, source });
+}
+
+function sdkStartContext (evidence: ListingEvidence, record: unknown, source: string): void {
+  if (!isRecord(record) || record.type !== 'session.start' || !isRecord(record.data) || !isRecord(record.data.context))
+    return;
+  const context = record.data.context;
+  addContext(evidence, 'cwd', contextValue(context, 'cwd', 'workingDirectory'), `${source}:session.start.context`);
+  addContext(evidence, 'git_root', contextValue(context, 'gitRoot', 'git_root'), `${source}:session.start.context`);
+  addContext(evidence, 'repository', contextValue(context, 'repository'), `${source}:session.start.context`);
+  addContext(evidence, 'host_type', contextValue(context, 'hostType', 'host_type'), `${source}:session.start.context`);
+  addContext(evidence, 'repository_host', contextValue(context, 'repositoryHost', 'repository_host'),
+    `${source}:session.start.context`);
+  addContext(evidence, 'branch', contextValue(context, 'branch'), `${source}:session.start.context`);
+  addContext(evidence, 'head_commit', contextValue(context, 'headCommit', 'head_commit'),
+    `${source}:session.start.context`);
+}
+
+async function sdkStartContextFromFile (evidence: ListingEvidence, source: SdkEventSource): Promise<void> {
+  try {
+    sdkStartContext(evidence, JSON.parse(await readFirstLine(source.path)), source.path);
+  } catch {
+    // The verified inventory and enrichment stages report source errors. Context fallback is optional.
   }
 }
 export function localListingTurn (request: Record<string, unknown>, id: string, prompt: string, includeFiles = true): ListingTurnEvidence {
@@ -339,7 +377,7 @@ async function sdkMetadata (evidence: ListingEvidence, source: SdkEventSource) {
     const raw = await fs.readFile(workspace, 'utf8');
     const scalars = new Map<string, string>();
     for (const line of raw.split(/\r?\n/u)) {
-      const match = /^([a-z_]+):\s*(.*?)\s*$/u.exec(line);
+      const match = /^([a-zA-Z_][a-zA-Z0-9_]*):\s*(.*?)\s*$/u.exec(line);
       if (!match)
         continue;
       if (scalars.has(match[1]))
@@ -367,8 +405,13 @@ async function sdkMetadata (evidence: ListingEvidence, source: SdkEventSource) {
       const timestamp = listingTimestamp(value);
       value && timestamp !== null && evidence.dates.push({ source: `sdk.workspace.${field}`, timestamp, recordedValue: value });
     }
-    for (const field of ['cwd', 'git_root', 'branch']) {
-      const value = scalars.get(field);
+    for (const [field, aliases] of [
+      ['cwd', ['cwd']], ['git_root', ['git_root', 'gitRoot']],
+      ['repository', ['repository']], ['host_type', ['host_type', 'hostType']],
+      ['repository_host', ['repository_host', 'repositoryHost']], ['branch', ['branch']],
+      ['head_commit', ['head_commit', 'headCommit']],
+    ] as const) {
+      const value = aliases.map((alias) => scalars.get(alias)).find(Boolean);
       value && evidence.context.push({ field, value, source: workspace });
     }
   } catch (error) {
@@ -436,15 +479,21 @@ async function cachedCoreEvidence (evidence: ListingEvidence, occurrence: Sessio
     evidence.editTurns = 0;
     scoped.createdTimestamp !== null && stat(scoped.createdTimestamp, 'events.created');
     scoped.activityTimestamp !== null && stat(scoped.activityTimestamp, 'events.lastActivity');
-    if (source.scope.kind === 'main' && occurrence.route !== 'sdk-folder-scan')
+    if (source.scope.kind === 'main' && occurrence.route !== 'sdk-folder-scan') {
       await sdkMetadata(evidence, source);
+      await sdkStartContextFromFile(evidence, source);
+    }
     else if (occurrence.route === 'sdk-folder-scan' && occurrence.sdkFolder) {
       const folder = occurrence.sdkFolder;
       folder.name && evidence.titles.push({ source: 'sdk.workspace.name', value: folder.name });
-      for (const field of ['cwd'] as const) {
-        const value = folder[field];
-        value && evidence.context.push({ field, value, source: `${path.dirname(source.path)}\workspace.yaml` });
+      for (const [field, value] of [
+        ['cwd', folder.cwd], ['git_root', folder.gitRoot], ['repository', folder.repository],
+        ['host_type', folder.hostType], ['repository_host', folder.repositoryHost],
+        ['branch', folder.branch], ['head_commit', folder.headCommit],
+      ] as const) {
+        value && evidence.context.push({ field, value, source: `${path.dirname(source.path)}\\workspace.yaml` });
       }
+      await sdkStartContextFromFile(evidence, source);
     }
   } else {
     return false;
@@ -655,16 +704,23 @@ export async function collectListingEvidence (
           || (event.data.source !== undefined && typeof event.data.source !== 'string')));
         malformed && evidence.flags.push('incomplete-prompt-evidence');
         evidence.flags.push(...source.identityWarnings.map(() => 'identity-fallback'), ...source.scopeWarnings.map(() => 'scope-warning'));
-        if (source.scope.kind === 'main' && occurrence.route !== 'sdk-folder-scan')
-      await sdkMetadata(evidence, source);
-    else if (occurrence.route === 'sdk-folder-scan' && occurrence.sdkFolder) {
-      const folder = occurrence.sdkFolder;
-      folder.name && evidence.titles.push({ source: 'sdk.workspace.name', value: folder.name });
-      for (const field of ['cwd'] as const) {
-        const value = folder[field];
-        value && evidence.context.push({ field, value, source: `${path.dirname(source.path)}\workspace.yaml` });
-      }
-    }
+        if (source.scope.kind === 'main') {
+          if (occurrence.route !== 'sdk-folder-scan')
+            await sdkMetadata(evidence, source);
+          else if (occurrence.sdkFolder) {
+            const folder = occurrence.sdkFolder;
+            folder.name && evidence.titles.push({ source: 'sdk.workspace.name', value: folder.name });
+            for (const [field, value] of [
+              ['cwd', folder.cwd], ['git_root', folder.gitRoot], ['repository', folder.repository],
+              ['host_type', folder.hostType], ['repository_host', folder.repositoryHost],
+              ['branch', folder.branch], ['head_commit', folder.headCommit],
+            ] as const) {
+              addContext(evidence, field, value, `${path.dirname(source.path)}\\workspace.yaml`);
+            }
+          }
+          const start = log.events.find((event) => event.type === 'session.start' && event.agentId === undefined);
+          start && sdkStartContext(evidence, { type: start.type, data: start.data }, source.path);
+        }
         for (const event of new Set([scoped.find((item) => listingTimestamp(item.timestamp) !== null),
           scoped.findLast((item) => listingTimestamp(item.timestamp) !== null)])) {
           if (event)
@@ -729,7 +785,11 @@ export async function collectListingEvidence (
     const data = result.get(occurrence.occurrenceId);
     const parent = occurrence.parentOccurrenceId ? result.get(occurrence.parentOccurrenceId) : undefined;
     if (data && parent) {
-      for (const item of parent.context.filter((item) => item.field === 'cwd' || item.field === 'workingDirectory')) {
+      const locationFields = new Set([
+        'cwd', 'workingDirectory', 'git_root', 'repository', 'host_type',
+        'repository_host', 'branch', 'head_commit',
+      ]);
+      for (const item of parent.context.filter((context) => locationFields.has(context.field))) {
         if (!data.context.some((existing) => existing.field === item.field))
           data.context.push({ ...item, source: `parent.${item.source}` });
       }

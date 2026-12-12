@@ -18,6 +18,7 @@ import type { ListingRelationship } from './listing-relationships.ts';
 import type { ListingSourceMetadata } from './listing-source-metadata.ts';
 import { listingSourceLabel, listingSourceMetadata, sourceMetadataFields } from './listing-source-metadata.ts';
 import { listingSelectionDate } from './listing-selection.ts';
+import { listingFolderStatusText, type ListingFolderStatus } from './listing-location.ts';
 
 export interface ChatInfoTitle { source: string; value: string }
 export interface ChatInfoDate { source: string; timestamp: number; recordedValue: string }
@@ -72,11 +73,13 @@ export interface ChatInfoUsage {
 }
 export interface ChatInfo {
   schemaVersion: 0; unstable: true; title: string; titleSources: ChatInfoTitle[];
-  type: string; status: 'verified' | 'unresolved' | 'unsupported'; exportSupport: 'yes' | 'no';
+  type: string; status: 'verified' | 'unresolved' | 'unsupported'; exportSupport: 'yes' | 'no'; exportReason: string | null;
   source: ListingSourceMetadata; sources: ChatInfoSource[];
   selector: string; fullKey: string; backingId: string; sourceKind: string; sourcePath: string | null;
   identityEvidence: string[]; indexKeys: string[]; occurrenceIds: string[];
-  projects: ChatInfoProject[]; cwd: string | null; branch: string | null;
+  projects: ChatInfoProject[]; cwd: string | null; workspaceStatus: ListingFolderStatus | null;
+  repository: string | null; hostType: string | null; repositoryHost: string | null; branch: string | null;
+  gitRoot: string | null; headCommit: string | null;
   created: number | null; updated: number | null; updatedBasis?: string | null; promptCount: number | null; replyCount: number | null;
   canceledTurns: number; errorTurns: number; subagentCount: number; models: string[]; modelChain: string;
   usage: ChatInfoUsage; editCount: number | null; addedLines: number | null; removedLines: number | null;
@@ -376,9 +379,12 @@ export async function buildChatInfo (inventory: SessionInventory, selected: Sess
   ].map((item) => [item[0], item[1]])).values()].map((item) => ({ source: item.source, timestamp: item.timestamp, recordedValue: item.recordedValue }));
   const root = rootArgument ?? inventory.userDataRoot;
   const mainSelector = sessionType(selected) === 'sub-agent' ? selected.sessionId : shortIds(groups).get(selectedGroup.key) ?? selected.sessionId;
+  const exportSupport = source && data.state === 'read' ? 'yes' : 'no';
+  const exportReason = exportSupport === 'yes' ? null
+    : data.diagnostics[0] ? data.diagnostics[0].description : 'The source log did not parse.';
   return {
     schemaVersion: 0, unstable: true, title, titleSources: titles.map((item) => ({ source: item.source, value: redacted(item.value) })),
-    type: typeFor(selected), status: statusFor(selected), exportSupport: source ? 'yes' : 'no',
+    type: typeFor(selected), status: statusFor(selected), exportSupport, exportReason,
     source: sourceMetadata, sources: sourceOccurrences,
     selector: mainSelector, fullKey: selected.sessionId,
     backingId: source?.sessionId ?? selected.sessionId,
@@ -389,7 +395,13 @@ export async function buildChatInfo (inventory: SessionInventory, selected: Sess
     occurrenceIds: selectedGroup.occurrences.map((row) => row.occurrenceId),
     projects: detailedProjects(selectedGroup).map((project) => ({ name: redacted(project.label), uri: redacted(project.key), kind: project.kind })),
     cwd: normalized.workspace.value ? redacted(normalized.workspace.value) : null,
+    workspaceStatus: normalized.folderStatus.value,
+    repository: normalized.repository.value ? redacted(normalized.repository.value) : null,
+    hostType: normalized.hostType.value ? redacted(normalized.hostType.value) : null,
+    repositoryHost: normalized.repositoryHost.value ? redacted(normalized.repositoryHost.value) : null,
     branch: normalized.branch.value ? redacted(normalized.branch.value) : null,
+    gitRoot: normalized.gitRoot.value ? redacted(normalized.gitRoot.value) : null,
+    headCommit: normalized.headCommit.value ? redacted(normalized.headCommit.value) : null,
     created: metrics.created, updated: metrics.updated, updatedBasis: selectedUpdated.basis, promptCount: counts.promptCount, replyCount: counts.replyCount,
     canceledTurns: turns.filter((turn) => turn.canceled).length, errorTurns: turns.filter((turn) => turn.error).length,
     subagentCount: children.length, models: [...new Set(data.models.map(listingModelLabel))], modelChain: modelSequence(data.turns),
@@ -515,7 +527,9 @@ function sharedHeader (info: ChatInfo, options: ChatInfoFormatOptions, width: nu
   const offset = offsetLabel(now);
   const date = (value: number | null) => dateCell(value, referenceYear, offset);
   const titleLine = `━━ ${info.title} `;
-  const context = [info.projects.map((item) => item.name).join(', '), info.branch].filter((item) => item && item !== '?').join(' · ') || '?';
+  const projectName = info.repository ?? info.projects.map((item) => item.name).join(', ');
+  const context = [projectName, info.branch ? `branch ${info.branch}` : '', info.repositoryHost ?? info.hostType ?? '']
+    .filter(Boolean).join(' · ') || '?';
   const outcomes = [plural(info.promptCount, 'turn'), plural(info.replyCount, 'reply', 'replies'),
     info.canceledTurns ? `${plural(info.canceledTurns, 'canceled turn')} 🚫` : '',
     info.errorTurns ? `${plural(info.errorTurns, 'error')} ⚠️` : '', plural(info.subagentCount, 'sub-agent')].filter(Boolean).join(' · ');
@@ -523,6 +537,8 @@ function sharedHeader (info: ChatInfo, options: ChatInfoFormatOptions, width: nu
     `${effects.bold(titleLine)}${'━'.repeat(Math.max(4, width - Array.from(titleLine).length))}`, `${effects.green(statusText(info.status))} · ${info.type}`,
     noWrap('Select', info.selector, 9), noWrap('Key', info.fullKey, 9),
     noWrap('Backing', `${info.backingId} (${info.sourceKind})`, 9), ...aligned('Project', context, 9, width),
+    ...aligned('Folder', `${info.cwd ?? '?'} · ${listingFolderStatusText(info.workspaceStatus)}`, 9, width),
+    ...aligned('Git root', info.gitRoot ?? '?', 9, width), ...aligned('Commit', info.headCommit ?? '?', 9, width),
     section(`Activity (local, ${offset})`, width, effects),
     ...aligned('Created', `${date(info.created)} · Updated ${date(info.updated)} · Span ${spanText(info.created, info.updated)}`, 9, width),
     ...aligned('Date basis', `listing: ${info.updatedBasis ?? 'unknown'}`, 9, width),
@@ -601,6 +617,8 @@ export function formatChatInfo (info: ChatInfo, options: ChatInfoFormatOptions =
   if (info.warnings.length)
     lines.push(section('Warnings', width, effects), ...info.warnings.slice(0, 4).flatMap((warning) => aligned('⚠', warning, 3, width)));
   lines.push(noWrap('Export', effects.dim(info.exportCommand), 9));
+  lines.push(...aligned('Exportable', info.exportSupport === 'yes' ? 'yes'
+    : `no (${info.exportReason ?? '?'})`, 9, width));
   lines.push(...aligned('More', '--full for turns, files and sources · --json for scripts', 9, width));
   return lines.join('\n');
 }

@@ -735,7 +735,15 @@ test('JSON listing has stable keys, redacts titles and reports scope totals', ()
     route: 'vscode-index', execution: 'local', storage: 'vscode-journal',
   });
   const unknown = localOccurrence('unknown-size');
-  const evidence = new Map([[known.occurrenceId, detailedEvidence({ bytes: 1536 })]]);
+  const evidence = new Map([[known.occurrenceId, detailedEvidence({ bytes: 1536, context: [
+    { field: 'cwd', value: 'C:\\sample.worktrees\\feature', source: 'workspace.yaml' },
+    { field: 'git_root', value: 'C:\\sample.worktrees\\feature', source: 'workspace.yaml' },
+    { field: 'repository', value: 'owner/exporter', source: 'workspace.yaml' },
+    { field: 'host_type', value: 'github', source: 'workspace.yaml' },
+    { field: 'repository_host', value: 'github.com', source: 'workspace.yaml' },
+    { field: 'branch', value: 'agents/feature', source: 'workspace.yaml' },
+    { field: 'head_commit', value: 'abc123', source: 'session.start' },
+  ] })]]);
   const selection = selectListingSessions([known, unknown], {}, evidence);
   const parsed = JSON.parse(formatListingJson(selection));
 
@@ -745,6 +753,13 @@ test('JSON listing has stable keys, redacts titles and reports scope totals', ()
     /api_key=\[REDACTED\]/u);
   assert.equal(parsed.scope.totals.sizeBytes, 1536);
   assert.equal(parsed.scope.totals.unknownSizes, 1);
+  const machineKnown = parsed.conversations.find((row: ListingConversationOutput) => row.title.includes('api_key'));
+  assert.equal(machineKnown.repository, 'owner/exporter');
+  assert.equal(machineKnown.branch, 'agents/feature');
+  assert.equal(machineKnown.repositoryHost, 'github.com');
+  assert.equal(machineKnown.headCommit, 'abc123');
+  assert.equal(machineKnown.workspaceStatus, 'gone · worktree');
+  assert.equal(machineKnown.exportable, true);
   assert.match(parsed.scope.banner, /1.5 KiB \(1 unknown\)/u);
   assert.doesNotMatch(formatListingJson(selection), /\\u001b\[/u);
 });

@@ -3,6 +3,7 @@ import type { ListingCleanupHint } from './sources.ts';
 import type { ListingEvidence } from './listing-evidence-types.ts';
 import { previewListingPrompt, sdkListingPromptOverview } from './listing-preview.ts';
 import { redactText } from '../redaction.ts';
+import { classifyListingFolder, type ListingFolderStatus } from './listing-location.ts';
 
 export type ListingConfidence = 'recorded' | 'inferred' | 'unknown';
 export interface ListingMetadataField<T> {
@@ -16,7 +17,12 @@ export interface ListingMetadata {
   lastPrompt: ListingMetadataField<string>;
   workspace: ListingMetadataField<string>;
   repository: ListingMetadataField<string>;
+  hostType: ListingMetadataField<string>;
+  repositoryHost: ListingMetadataField<string>;
   branch: ListingMetadataField<string>;
+  gitRoot: ListingMetadataField<string>;
+  headCommit: ListingMetadataField<string>;
+  folderStatus: ListingMetadataField<ListingFolderStatus>;
   models: ListingMetadataField<string[]>;
   created: ListingMetadataField<number>;
   updated: ListingMetadataField<number>;
@@ -59,13 +65,27 @@ export function listingMetadata (
   const pathSource = sourcePath ? `${row.route ?? 'inventory'}:${sourcePath}` : row.route ?? 'inventory';
   const context = data?.context ?? [];
   const app = group.occurrences.find((item) => item.appCatalog)?.appCatalog;
+  const sdkFolder = group.occurrences.find((item) => item.sdkFolder)?.sdkFolder;
+  const sdkWorkspace = context.find((item) => item.field === 'cwd' || item.field === 'workingDirectory')?.value
+    ?? sdkFolder?.cwd;
+  const sdkBacking = row.backing.status === 'verified' && row.backing.source.kind === 'sdk-events';
   const workspaceValue = app?.workspaces.find((item) => item.path)?.path
+    ?? (sdkBacking ? sdkWorkspace : null)
     ?? row.provenance.workspaceIdentity?.uri
-    ?? context.find((item) => item.field === 'cwd' || item.field === 'workingDirectory' || item.field === 'git_root')?.value;
-  const repositoryValue = app?.workspaces.find((item) => item.projectName)?.projectName
+    ?? (!sdkBacking ? sdkWorkspace : null)
     ?? context.find((item) => item.field === 'git_root')?.value;
+  const repositoryValue = context.find((item) => item.field === 'repository')?.value
+    ?? sdkFolder?.repository
+    ?? app?.workspaces.find((item) => item.projectName)?.projectName;
   const branchValue = app?.workspaces.find((item) => item.branch)?.branch
-    ?? context.find((item) => item.field === 'branch')?.value;
+    ?? context.find((item) => item.field === 'branch')?.value
+    ?? sdkFolder?.branch;
+  const hostTypeValue = context.find((item) => item.field === 'host_type')?.value ?? sdkFolder?.hostType;
+  const repositoryHostValue = context.find((item) => item.field === 'repository_host')?.value
+    ?? sdkFolder?.repositoryHost;
+  const gitRootValue = context.find((item) => item.field === 'git_root')?.value ?? sdkFolder?.gitRoot;
+  const headCommitValue = context.find((item) => item.field === 'head_commit')?.value ?? sdkFolder?.headCommit;
+  const folderStatusValue = classifyListingFolder(workspaceValue ?? null, gitRootValue ?? null, branchValue ?? null);
   const dates = data?.dates ?? [];
   const creation = dates.find((item) => /(?:creationDate|created_at)$/u.test(item.source));
   const scopedDates = row.backing.status === 'verified' && row.backing.source.kind === 'sdk-events'
@@ -83,8 +103,14 @@ export function listingMetadata (
     firstPrompt: first ? recorded(first, quick?.first?.source ?? pathSource) : unknown(),
     lastPrompt: last ? recorded(last, quick?.last?.source ?? pathSource) : unknown(),
     workspace: workspaceValue ? recorded(workspaceValue, app ? 'copilot-app:data.db:workspace' : context.length ? 'listing.context' : 'vscode:workspaceStorage') : unknown(),
-    repository: repositoryValue ? recorded(repositoryValue, app ? 'copilot-app:data.db:project' : 'listing.context') : unknown(),
+    repository: repositoryValue ? recorded(repositoryValue, context.some((item) => item.field === 'repository')
+      ? 'listing.context:repository' : app ? 'copilot-app:data.db:project' : 'sdk-folder:workspace.yaml:repository') : unknown(),
+    hostType: hostTypeValue ? recorded(hostTypeValue, 'listing.context:host_type') : unknown(),
+    repositoryHost: repositoryHostValue ? recorded(repositoryHostValue, 'listing.context:repository_host') : unknown(),
     branch: branchValue ? recorded(branchValue, app ? 'copilot-app:data.db:branch' : 'listing.context:branch') : unknown(),
+    gitRoot: gitRootValue ? recorded(gitRootValue, 'listing.context:git_root') : unknown(),
+    headCommit: headCommitValue ? recorded(headCommitValue, 'listing.context:head_commit') : unknown(),
+    folderStatus: workspaceValue ? recorded(folderStatusValue, 'filesystem:recorded workspace path') : unknown(),
     models: data?.models.length ? recorded([...data.models], pathSource) : unknown(),
     created: created == null ? unknown() : recorded(created, creation?.source ?? `listing.${row.activitySource}.created`),
     updated: updated == null ? unknown() : recorded(updated, updatedDate?.source ?? `listing.${row.activitySource}`),

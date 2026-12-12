@@ -151,7 +151,8 @@ async function workspaceMetadata (file: string, folderId: string): Promise<{
 }> {
   const diagnostics: InventoryDiagnostic[] = [];
   const empty: SdkFolderMetadata = {
-    id: null, cwd: null, name: null, forkCount: null, createdAt: null, updatedAt: null,
+    id: null, cwd: null, gitRoot: null, repository: null, hostType: null, repositoryHost: null,
+    branch: null, headCommit: null, name: null, forkCount: null, createdAt: null, updatedAt: null,
     clientName: null, lastClientName: null,
   };
   let raw: string;
@@ -184,6 +185,10 @@ async function workspaceMetadata (file: string, folderId: string): Promise<{
     diagnostics.push({ path: file, category: 'invalid-data', description: 'workspace.yaml fork_count is not a safe nonnegative integer.' });
   const metadata: SdkFolderMetadata = {
     id: one(values, 'id'), cwd: one(values, 'cwd'), name: one(values, 'name'), forkCount,
+    gitRoot: one(values, 'git_root'), repository: one(values, 'repository'),
+    hostType: one(values, 'host_type'), repositoryHost: one(values, 'repository_host')
+      ?? one(values, 'repositoryHost'),
+    branch: one(values, 'branch'), headCommit: one(values, 'head_commit') ?? one(values, 'headCommit'),
     createdAt: one(values, 'created_at'), updatedAt: one(values, 'updated_at'),
     clientName: one(values, 'client_name'), lastClientName: one(values, 'last_client_name'),
   };

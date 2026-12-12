@@ -4,12 +4,13 @@ import { listingConversationArchiveState, listingConversationExportability, list
 import type { ListingSelection } from './listing-selection.ts';
 import { formatListingByteSize } from './listing-size.ts';
 import { sessionSourceMetadata } from './session-source-metadata.ts';
-import { listingMetadataMap } from './listing-metadata.ts';
+import { listingFolderStatusText } from './listing-location.ts';
 import type { ListingCleanupHint } from './sources.ts';
 
 export const LISTING_CSV_COLUMNS = [
   'selector', 'itemId', 'chatId', 'sdkSessionId', 'title', 'client', 'kind', 'storage', 'route',
-  'execution', 'workspace', 'created', 'updated', 'dateBasis', 'sizeBytes', 'turns', 'exportable',
+  'execution', 'workspace', 'workspaceStatus', 'repository', 'hostType', 'repositoryHost', 'branch',
+  'gitRoot', 'headCommit', 'created', 'updated', 'dateBasis', 'sizeBytes', 'turns', 'exportable',
   'unavailableReason', 'archived', 'sdkEventLogBytes', 'cleanupHints', 'recordedClient',
   'recordedLastClient', 'stateLabel', 'mainBytes', 'subagentBytes', 'subagentScopes',
 ] as const;
@@ -26,6 +27,13 @@ export interface ListingConversationOutput {
   route: string | null;
   execution: string | null;
   workspace: string | null;
+  workspaceStatus: string | null;
+  repository: string | null;
+  hostType: string | null;
+  repositoryHost: string | null;
+  branch: string | null;
+  gitRoot: string | null;
+  headCommit: string | null;
   created: string | null;
   updated: string | null;
   dateBasis: string | null;
@@ -77,9 +85,9 @@ export function listingConversationOutputs (
   selection: ListingSelection,
   options: SessionListingOptions = {},
 ): ListingConversationOutput[] {
-  const metadata = listingMetadataMap(selection.selectedGroups, new Map());
+  const metadata = selection.metadata;
   return selection.selectedGroups.map((group) => {
-    const availability = listingConversationExportability(group);
+    const availability = selection.exportability.get(group.key) ?? listingConversationExportability(group);
     const rich = metadata.get(group.key)!;
     return {
       selector: selectorFor(group, selection, options),
@@ -93,6 +101,14 @@ export function listingConversationOutputs (
       route: normalized(group, 'route'),
       execution: normalized(group, 'execution'),
       workspace: redactText(selection.workspaces.get(group.key) ?? '').text || null,
+      workspaceStatus: listingFolderStatusText(rich.folderStatus.value) === '?' ? null
+        : listingFolderStatusText(rich.folderStatus.value),
+      repository: rich.repository.value ? redactText(rich.repository.value).text : null,
+      hostType: rich.hostType.value,
+      repositoryHost: rich.repositoryHost.value,
+      branch: rich.branch.value ? redactText(rich.branch.value).text : null,
+      gitRoot: rich.gitRoot.value ? redactText(rich.gitRoot.value).text : null,
+      headCommit: rich.headCommit.value,
       created: iso(selection.createdDates.get(group.key)?.timestamp ?? null),
       updated: iso(selection.updatedDates.get(group.key)?.timestamp ?? null),
       dateBasis: selection.dates.get(group.key)?.basis ?? null,

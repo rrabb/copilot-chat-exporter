@@ -11,7 +11,7 @@ import { applyCleanupHints, discoverUncataloguedSdkFolders } from '../src/sessio
 import type { SessionOccurrence } from '../src/session/sources.ts';
 import { setSessionSourceFields } from '../src/session/session-source-metadata.ts';
 import { inspectSdkSelection } from '../src/session/sdk-export.ts';
-import { buildChatInfo } from '../src/session/chat-info.ts';
+import { buildChatInfo, formatChatInfo } from '../src/session/chat-info.ts';
 
 const ROOT = path.resolve('temp-tool-output', '261209-wi094');
 const start = (id: string) => ({
@@ -158,7 +158,7 @@ test('uncatalogued SDK folders expose background sub-agents in every listing vie
     id: 'background-one-prompt', type: 'user.message', timestamp: '2026-12-09T20:00:03.500Z',
     agentId: 'background-one', data: { content: 'Inspect source A', source: 'agent' },
   });
-  await folder(home, id, 1, `id: ${id}\nname: Background fixture\nclient_name: vscode-agent-host\n`, events);
+  await folder(home, id, 1, `id: ${id}\nname: Background fixture\nclient_name: vscode-agent-host\ncwd: C:\\synthetic.worktrees\\background\ngit_root: C:\\synthetic.worktrees\\background\nrepository: owner/background\nhost_type: github\nbranch: agents/background\n`, events);
 
   const discovered = await discoverUncataloguedSdkFolders('C:\\fixture', [], { copilotHome: home });
   discovered.occurrences.forEach(setSessionSourceFields);
@@ -186,6 +186,12 @@ test('uncatalogued SDK folders expose background sub-agents in every listing vie
   const info = await buildChatInfo(inventory, parent);
   assert.equal(info.subagentCount, 3);
   assert.equal(info.subagents.length, 3);
+  assert.equal(info.repository, 'owner/background');
+  assert.equal(info.branch, 'agents/background');
+  assert.equal(info.workspaceStatus, 'gone-worktree');
+  assert.equal(info.exportSupport, 'yes');
+  assert.match(formatChatInfo(info), /owner\/background · branch agents\/background · github/u);
+  assert.match(formatChatInfo(info), /Exportable yes/u);
   const evidence = await collectListingEvidence(discovered.occurrences, { detail: 'core' });
   const compositionSelection = selectListingSessions(discovered.occurrences, {}, evidence);
   assert.equal(compositionSelection.sizes.get(compositionSelection.selectedGroups[0]!.key)!.subagentScopes, 3);
