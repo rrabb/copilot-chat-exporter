@@ -914,9 +914,11 @@ function wrappedLines (value: string, width: number): string[] {
     lines.push(current);
   return lines;
 }
-const CARD_LABEL_WIDTH = 11;
+const CARD_INDENT = '  ';
+const CARD_LABEL_WIDTH = 8;
+const CARD_VALUE_COLUMN = CARD_INDENT.length + CARD_LABEL_WIDTH + 1;
 function wrappedValue (label: string, value: string, width: number, color: boolean, dim = false): string[] {
-  const prefix = `    ${label.padEnd(CARD_LABEL_WIDTH)} `;
+  const prefix = `${CARD_INDENT}${label.padEnd(CARD_LABEL_WIDTH)} `;
   const available = Math.max(20, width - prefix.length);
   const lines = wrappedLines(visibleText(value), available);
   return lines.map((line, index) => {
@@ -1143,7 +1145,7 @@ function formatCleanupCards (
 ): string[] {
   const lines: string[] = [];
   shown.forEach((candidate, index) => {
-    const number = ` ${String(index + 1).padStart(2)} `;
+    const number = `${String(index + 1)} `;
     const worktreeCallout = candidate.workspaceStatus === 'gone · worktree'
       ? `NOT orphaned · worktree removed · repo ${candidate.repository ?? '?'} · branch ${candidate.branch ?? '?'}`
       : null;
@@ -1151,17 +1153,19 @@ function formatCleanupCards (
       lines.push(`${styled(number, color, '\u001b[1m')}${styleCallout(worktreeCallout, color)}`);
     const markerWidth = '● RECENT  '.length;
     const marker = candidate.recent ? '● RECENT  ' : ' '.repeat(markerWidth);
-    const titleStart = Array.from(number + marker).length;
-    const title = titleLines(candidate.title, width - titleStart);
+    const firstTitlePrefix = worktreeCallout
+      ? `${' '.repeat(CARD_VALUE_COLUMN)}${candidate.recent ? marker : ''}`
+      : `${padVisibleEnd(styled(number, color, '\u001b[1m'), CARD_VALUE_COLUMN)}${candidate.recent ? marker : ''}`;
+    const titleWidth = Math.max(20, width - CARD_VALUE_COLUMN - (candidate.recent ? markerWidth : 0));
+    const title = titleLines(candidate.title, titleWidth);
     title.forEach((line, lineIndex) => {
-      const leading = worktreeCallout
-        ? lineIndex === 0 && candidate.recent ? ' '.repeat(number.length) : ' '.repeat(titleStart)
-        : lineIndex === 0 ? number : ' '.repeat(titleStart);
-      const markerText = lineIndex === 0
-        ? candidate.recent ? styled(marker, color, '\u001b[33m')
-          : worktreeCallout ? '' : marker
-        : '';
-      lines.push(`${styled(leading, color, '\u001b[1m')}${markerText}${styled(line, color, '\u001b[1m')}`);
+      const prefix = lineIndex === 0 ? firstTitlePrefix
+        : ' '.repeat(CARD_VALUE_COLUMN);
+      const markerPrefix = lineIndex === 0 && candidate.recent
+        ? styled(marker, color, '\u001b[33m') : '';
+      const titlePrefix = lineIndex === 0 && candidate.recent
+        ? prefix.slice(0, -markerWidth) : prefix;
+      lines.push(`${titlePrefix}${markerPrefix}${styled(line, color, '\u001b[1m')}`);
     });
     const composition = candidate.byteComposition;
     lines.push(...wrappedValue('when',
@@ -1193,7 +1197,7 @@ function formatCleanupCards (
         candidate.workspaceExists ? '\u001b[32m' : '\u001b[31m'));
     lines.push(...workspaceLines);
     if (candidate.mainFolderHint)
-      lines.push(...wrappedValue('main folder', candidate.mainFolderHint, width, color));
+      lines.push(...wrappedValue('main', candidate.mainFolderHint, width, color));
     const exported = candidate.exported === true ? 'exported'
       : candidate.exported === null ? 'exported ?' : 'not exported';
     const running = candidate.running === true ? 'running' : candidate.running === null ? 'running ?' : 'not running';
@@ -1201,7 +1205,7 @@ function formatCleanupCards (
     lines.push(...wrappedValue('state',
       `${exported} · ${running} · ${recent} · last opened in ${candidate.lastOpenedIn ?? '?'}`,
       width, color, false));
-    lines.push(...wrappedValue('exportable',
+    lines.push(...wrappedValue('export',
       candidate.exportable ? 'yes' : `no (${candidate.exportableReason ?? '?'})`,
       width, color));
     lines.push(...wrappedValue('why', categoryReason(candidate, category), width, color, true));

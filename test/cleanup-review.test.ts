@@ -113,12 +113,14 @@ test('cleanup review merges overlapping evidence and keeps machine rows distinct
       line.includes('NOT orphaned · worktree removed · repo owner/project · branch agents/feature'));
     const titleIndex = plainLines.findIndex((line, index) => index > calloutIndex && line.includes('Chat worktree'));
     assert.ok(calloutIndex >= 0);
-    assert.equal(plainLines[calloutIndex]!.search(/\d/u), 2);
+    assert.equal(plainLines[calloutIndex]!.search(/\d/u), 0);
     assert.ok(titleIndex > calloutIndex);
-    assert.equal(plainLines.find((line) => line.includes('● RECENT'))!.search(/●/u), 4);
-    assert.equal(plainLines.find((line) => line.includes('when'))!.search(/when/u), 4);
-    const mainFolderIndex = plainLines.findIndex((line) => line.includes('main folder'));
-    assert.equal(plainLines[mainFolderIndex]!.search(/main folder/u), 4);
+    assert.equal(plainLines.find((line) => line.includes('● RECENT'))!.search(/●/u), 11);
+    assert.equal(plainLines.find((line) => line.includes('when'))!.search(/when/u), 2);
+    assert.equal(plainLines.find((line) => line.includes('when'))!.search(/last/u), 11);
+    const mainFolderIndex = plainLines.findIndex((line) => /^\s{2}main\s/u.test(line));
+    assert.equal(plainLines[mainFolderIndex]!.search(/main/u), 2);
+    assert.equal(plainLines[mainFolderIndex]!.search(/C:\\main/u), 11);
     assert.match(plainCards, /last opened in copilot-cli/u);
     assert.doesNotMatch(plainCards, /Producer\/client|client VS Code/u);
     assert.match(plainCards, /✗ C:\\synthetic\.worktrees\\feature\s+\(worktree deleted\)/u);
@@ -235,6 +237,10 @@ test('cleanup cards omit unknown-only repository rows and use folder status word
   assert.doesNotMatch(cards, /^\s+repo\s+\? · branch \? · \?/mu);
   assert.match(cards, /✗ C:\\gone\s+\(folder gone\)|✗ C:\\gone\s+\(\?\)/u);
   assert.match(cards, /✓ .* \(exists\)/u);
+  const firstTitle = cards.split('\n').find((line) => line.startsWith('1 ')
+    && line.includes('Chat unknown-repo'));
+  assert.ok(firstTitle);
+  assert.equal(firstTitle!.search(/Chat unknown-repo/u), 11);
 });
   const second = row('source-two', { status: 'hidden', reason: 'uncatalogued-one-shot' }, {
     route: 'sdk-folder-scan',
