@@ -37,7 +37,7 @@ Capture every Copilot chat session, wherever it lives (VS Code Local journals, A
 - Save review reports, runtime captures, and logs under `temp-tool-output/`, in timestamped run folders, and keep earlier outputs. For listing runs, pass `--html-output` explicitly. Don't change the CLI's default working-directory behavior. Automated test folders keep their own cleanup.
 - Keep changes focused. Don't reformat unrelated code or docs.
 - Follow [code-style](.github/instructions/code-style.instructions.md) for TypeScript and JavaScript. Follow [writing-style](.github/instructions/writing-style.instructions.md) for all prose, including chat. That file holds the core rules and all word lists, and it's always loaded. The [full reference](.github/instructions/writing-style-reference.md) isn't auto-loaded. It has worked examples, naming rules and the detailed "shape" and "surface" rules.
-- **Style check (required before sending):** run the checker once on agent-authored prose. Skip chat replies under 3 sentences. Skip it during implementation work and for edits to code or other non-Markdown files.
+- **Style check:** If you are following the `writing-style.instructions.md` and it is loaded, then you don't need to run the checker. Otherwise, run the checker once on agent-authored prose. Skip chat replies under 10 sentences. Skip it during implementation work and for edits to code or other non-Markdown files.
   - Check each draft chat reply, commit message and prose file the agent created or changed in this task.
   - Pipe only the agent's own words. Leave out quoted user text, code blocks and tool output.
   - Don't run the checker on files changed by the user or another session unless the agent edits them.
