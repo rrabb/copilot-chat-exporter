@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { formatSessionListing, formatSessionListingHtml } from '../src/session/listing.ts';
 import { dateCell, groupOccurrences, offsetLabel, shortIds } from '../src/session/listing-model.ts';
 import { listingScopeBanner, selectListingSessions } from '../src/session/listing-selection.ts';
-import { LISTING_CSV_COLUMNS, formatListingCsv, formatListingJson, listingConversationOutputs } from '../src/session/listing-output.ts';
+import { LISTING_CSV_COLUMNS, LISTING_JSON_FORMAT_VERSION, LISTING_JSON_STABLE_FIELDS, formatListingCsv, formatListingJson, listingConversationOutputs } from '../src/session/listing-output.ts';
 import type { SessionOccurrence } from '../src/session/sources.ts';
 import type { ListingConversationOutput } from '../src/session/listing-output.ts';
 import { detailedEvidence } from './detailed-listing-fixture.ts';
@@ -748,7 +748,21 @@ test('JSON listing has stable keys, redacts titles and reports scope totals', ()
   const selection = selectListingSessions([known, unknown], {}, evidence);
   const parsed = JSON.parse(formatListingJson(selection));
 
-  assert.deepEqual(Object.keys(parsed), ['scope', 'conversations']);
+  assert.deepEqual(Object.keys(parsed), ['formatVersion', 'scope', 'conversations']);
+  assert.equal(parsed.formatVersion, LISTING_JSON_FORMAT_VERSION);
+  // Contract: other tools join on these fields. Removing or renaming one needs a new formatVersion.
+  for (const field of LISTING_JSON_STABLE_FIELDS)
+    assert.ok(field in parsed.conversations[0], `stable JSON field ${field} is missing`);
+  // Tripwire: a frozen copy of the contract. If this fails, read SPEC "JSON listing format version"
+  // before you edit it. Renaming or removing a field here means raising LISTING_JSON_FORMAT_VERSION too.
+  assert.deepEqual({ version: LISTING_JSON_FORMAT_VERSION, fields: [...LISTING_JSON_STABLE_FIELDS] }, {
+    version: 1,
+    fields: [
+      'selector', 'itemId', 'chatId', 'sdkSessionId', 'title', 'client', 'kind', 'storage', 'location',
+      'workspace', 'workspaceStatus', 'repository', 'branch', 'created', 'updated', 'sizeBytes', 'turns',
+      'exportable', 'unavailableReason', 'archived', 'cleanupHints',
+    ],
+  }, 'The JSON listing contract changed. Follow SPEC "JSON listing format version", then update this frozen copy.');
   assert.deepEqual(Object.keys(parsed.conversations[0]), [...LISTING_CSV_COLUMNS, 'cloud']);
   assert.match(parsed.conversations.find((row: ListingConversationOutput) => row.title.includes('api_key')).title,
     /api_key=\[REDACTED\]/u);
@@ -853,7 +867,7 @@ test('workspace group JSON has stable group fields and grouped scope', () => {
   const selection = selectListingSessions([row], { groupBy: 'workspace', limit: 1 });
   const parsed = JSON.parse(formatListingGroupsJson(selection, { groupBy: 'workspace', limit: 1 }));
 
-  assert.deepEqual(Object.keys(parsed), ['scope', 'groups']);
+  assert.deepEqual(Object.keys(parsed), ['formatVersion', 'scope', 'groups']);
   assert.equal(parsed.scope.filters.groupBy, 'workspace');
   assert.deepEqual(Object.keys(parsed.groups[0]), [
     'workspace', 'chatCount', 'totalSizeBytes', 'unknownSizeCount', 'incompleteSizeCount',

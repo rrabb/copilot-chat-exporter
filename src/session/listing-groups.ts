@@ -2,7 +2,7 @@ import { redactText } from '../redaction.ts';
 import type { SessionListingOptions } from './listing-model.ts';
 import { dateCell, offsetLabel } from './listing-model.ts';
 import type { ListingSelection } from './listing-selection.ts';
-import { listingScopeObject } from './listing-output.ts';
+import { LISTING_JSON_FORMAT_VERSION, listingScopeObject } from './listing-output.ts';
 import { formatListingByteSize } from './listing-size.ts';
 
 export const LISTING_GROUP_CSV_COLUMNS = [
@@ -105,6 +105,7 @@ export function formatListingGroupsJson (
   options: SessionListingOptions = {},
 ): string {
   return `${JSON.stringify({
+    formatVersion: LISTING_JSON_FORMAT_VERSION,
     scope: listingScopeObject(selection, options),
     groups: listingWorkspaceGroups(selection),
   }, null, 2)}\n`;

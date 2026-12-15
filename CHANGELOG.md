@@ -6,6 +6,7 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- JSON listing output (`--list --format json`, `conversations.json` and `groups.json`) now starts with `formatVersion: 1` (WI-106). Other tools, such as vsc-chat-tool's inventory page, read this output. A test fails if any of the 21 stable conversation fields disappears. Adding a field keeps version 1. Renaming or removing a stable field, or changing its meaning, needs version 2.
 - Terminal listings are easier to scan and copy from (WI-086). Agent chats show a usable selector, not a clipped `agent-hos…`. Sub-agents are hidden behind `--subagents`, with a count and `(+N sub)` on parents. New `--find <text>` filters rows.
 - Terminal listing dates now use compact offsets. Titles are capped at 90 characters. `TURNS` explains its prompt-count rules above the table. Status cells use explained symbols, and `?` means unknown. Long selectors move to notes. The footer shows an export command.
 - Listings now distinguish VS Code chats, VS Code Agent Host chats and Copilot CLI sessions by name. Both HTML reports and `--info` distinguish storage, client, discovery route and IDs for each reference. This changes neither the discovery roots nor the export commands.

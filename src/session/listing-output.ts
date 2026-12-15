@@ -16,6 +16,21 @@ export const LISTING_CSV_COLUMNS = [
   'recordedLastClient', 'stateLabel', 'mainBytes', 'subagentBytes', 'subagentScopes',
 ] as const;
 
+/**
+ * Version of the `--list --format json` document. Adding a field keeps the version.
+ * Renaming or removing a stable field, or changing its type or meaning, raises it.
+ * Before changing either constant, read SPEC "JSON listing format version" and add a CHANGELOG line.
+ * A frozen copy in test/listing.test.ts fails on purpose when the contract changes.
+ */
+export const LISTING_JSON_FORMAT_VERSION = 1;
+
+/** Conversation fields other tools rely on, such as vsc-chat-tool's inventory join. */
+export const LISTING_JSON_STABLE_FIELDS = [
+  'selector', 'itemId', 'chatId', 'sdkSessionId', 'title', 'client', 'kind', 'storage', 'location',
+  'workspace', 'workspaceStatus', 'repository', 'branch', 'created', 'updated', 'sizeBytes', 'turns',
+  'exportable', 'unavailableReason', 'archived', 'cleanupHints',
+] as const satisfies readonly (typeof LISTING_CSV_COLUMNS)[number][];
+
 export interface ListingConversationOutput {
   selector: string;
   itemId: string | null;
@@ -196,6 +211,7 @@ export function formatListingJson (
   options: SessionListingOptions = {},
 ): string {
   return `${JSON.stringify({
+    formatVersion: LISTING_JSON_FORMAT_VERSION,
     scope: listingScopeObject(selection, options),
     conversations: listingConversationOutputs(selection, options),
   }, null, 2)}\n`;

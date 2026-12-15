@@ -54,6 +54,7 @@ test('machine listing formats keep stdout clean and diagnostics on stderr', asyn
   assert.equal(json.status, 0, json.stderr);
   const parsed = JSON.parse(json.stdout);
   assert.equal(parsed.conversations.length, 1);
+  assert.equal(parsed.formatVersion, 1);
   assert.equal(parsed.scope.counts.selectedConversations, 1);
   assert.match(json.stderr, /VS Code user-data root:/u);
   assert.doesNotMatch(json.stdout, /VS Code user-data root:|\u001b\[/u);
@@ -73,7 +74,7 @@ test('grouped listing writes group records and report files', async (context) =>
   assert.ok((await fs.readdir(directory)).includes('groups.json'));
   assert.ok((await fs.readdir(directory)).includes('groups.csv'));
   const grouped = JSON.parse(await fs.readFile(path.join(directory, 'groups.json'), 'utf8'));
-  assert.deepEqual(Object.keys(grouped), ['scope', 'groups']);
+  assert.deepEqual(Object.keys(grouped), ['formatVersion', 'scope', 'groups']);
   assert.equal(grouped.groups.reduce((sum: number, group: { chatCount: number }) => sum + group.chatCount, 0), 2);
   assert.match(await fs.readFile(path.join(directory, 'terminal.txt'), 'utf8'), /group summary replaces the chat rows/u);
   assert.match(await fs.readFile(path.join(directory, 'groups.csv'), 'utf8'), /^workspace,chatCount,totalSizeBytes/u);

@@ -125,6 +125,7 @@ The rules are in SPEC [Agent usage and credits](docs/SPEC.md#agent-usage-and-cre
 | Change | Update |
 | --- | --- |
 | Behavior or rendered Markdown | `docs/SPEC.md` |
+| Fields of `--list --format json` (rename, remove, type or meaning) | Raise `LISTING_JSON_FORMAT_VERSION` per SPEC "JSON listing format version", update the frozen copy in `test/listing.test.ts`, and add a `CHANGELOG.md` line. vsc-chat-tool's inventory reads this output. Adding a field keeps the version. |
 | Storage evidence, parsing, enrichment | `docs/CHAT-SESSION-SCHEMA.md` |
 | Compatibility or migration steps | `docs/UPGRADING.md` |
 | Commands, flags, requirements, package behavior | `README.md` |
