@@ -196,6 +196,7 @@ Format: `YYMMDD [tag] text (from: you|agent)`. Append only. Reread before adding
 - 261210 [idea] Largest parts of large chats: for review-only large chats, show what takes the space (sub-agents, tool output, images). (from: agent, approved for Inbox by you)
 - 261210 [idea] Orphaned chat-editing category for `--review-cleanup`: revisit if Local `chatEditingSessions` leftovers grow past ~100 MB (4.4 MB on 261210). See [WI-101](work-items/WI-101-chat-editing-leftovers-spike.md). (from: you)
 - 261210 [bug] (low) Export of SDK chat `b8d696da…` ("Direct SDK event file", 260507) fails layer-D verification: 1 of 38 tool inputs renders partial, so cleanup skips it. Find the tool-input shape and render it fully. (from: you)
+- 261214 [research] Empty "New Chat" entries in VS Code's sidebar: vsc-chat-tool built a "Remove empty" action, but nobody has applied it to real storage. VS Code removed 10 dead entries by itself after a restart (they were `tombstoned=1` in `agent-host.db`). Decision with the dev: keep the action, labeled unproven, and prefer waiting for VS Code to prune. CCE impact: cleanup hints and review scripts shouldn't push users to delete empty entries. Check what VS Code does across a few restarts first. (from: agent)
 
 
 ## Closed lookup
