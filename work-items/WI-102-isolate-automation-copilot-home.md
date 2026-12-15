@@ -7,7 +7,8 @@
 - **Default home:** one temporary folder under `temp-tool-output/copilot-automation/`.
 - **Cleanup:** remove the whole temporary home when the run ends.
 - **Debug:** `--keep-sessions` keeps session folders and removes the copied auth config.
-- **Override:** `CCE_AUTOMATION_COPILOT_HOME` selects an exact shared home.
+- **Override:** `CCE_AUTOMATION_COPILOT_HOME` selects an exact shared home. Since 261214 (WI-107) it must sit inside `temp-tool-output` or the system temp folder, and never be the real `~\.copilot`.
+- **Stale sweep:** since 261214 (WI-107), each run deletes `home-*` folders older than 24 hours, except ones marked by `--keep-sessions`.
 - **Auth:** copy only the managed `config.json`, which records the active login used with the system credential store.
 - **Cloud history:** AI runs add `--sync-session=off`.
 - **Fallback:** token environment variables or the project-specific home override support machines without keychain auth.
@@ -119,6 +120,19 @@ Validation commands:
 | Direct or inherited `COPILOT_HOME` | Set from `CCE_AUTOMATION_COPILOT_HOME` only | A generic shell override may belong to another project |
 | Session sync | Disable per run | The automation shouldn't leave account-synced prose after local cleanup |
 | Override cleanup | Remove only new session names | The caller owns the selected home and older sessions stay untouched |
+
+## Follow-up 261214: safe override and stale sweep (WI-107)
+
+A vsc-chat-tool review found 3 checker chats that looked like leaks. All 3 were created before commit 98c8a45, so the isolation works. One gap remained, and WI-107 closes it.
+
+| Gap | Fix |
+| --- | --- |
+| The override accepted any folder, including the real `~\.copilot`. With `--keep-sessions`, checker chats landed in the user's history. Shared-home cleanup can't remove their `session-store.db` rows. | `unsafeOverrideReason` refuses the real home, a folder that contains it, and any folder outside `temp-tool-output` or `os.tmpdir()`. The checker prints the reason and exits 2. |
+| An interrupted run leaves its `home-*` folder behind, with a copied `config.json`. | `sweepStaleHomes` deletes `home-*` folders older than 24 hours before each new run. `--keep-sessions` writes a `KEPT-FOR-DEBUGGING.txt` marker, and the sweep skips marked folders. |
+
+**Rejected:** removing the override entirely (it loses a debug option), and moving homes to the system temp folder (the copied `config.json` would sit outside the project).
+
+**Limits:** the check doesn't follow symbolic links. A run longer than 24 hours could have its home swept by a parallel run. Tests: `test/copilot-automation-home.test.ts`.
 
 ## References
 
